@@ -89,6 +89,9 @@ jobs:
           assert p["status"]=="PASS" and p["entries"]==p["services"]==p["exits"]==new["stops"]
           assert p["hard_stop_samples"]==0,"kinematic obstacle stop requires refinement"
           assert p["limit_samples"]==0,"pit overspeed requires refinement"
+          assert p["unsafe_releases"]==0,"unresolved garage merge conflict"
+          assert p["fast_lane_overlap_samples"]==0,"physical pit lane overlap"
+          assert not p["fault_kinds"],"unresolved pit motion faults"
           assert 0.90<=new["ticks"]/old["ticks"]<=1.10,"race pacing regression"
           assert new["passes"]>0
           assert b["tags"].get("recent_pit_exit",0)<a["tags"].get("recent_pit_exit",0),"pit-associated crossings not improved"
