@@ -122,7 +122,7 @@ func _ready() -> void:
 	strategy_choice=CheckBox.new();strategy_choice.text="Física 3.0.6.1 (Estratégia de pneus)";config.add_child(strategy_choice)
 	sector_choice=CheckBox.new();sector_choice.text="Física 3.0.6.2 (Delta por setores)";config.add_child(sector_choice)
 	stewards_choice=CheckBox.new();stewards_choice.text="Física 3.0.6.3 (Comissários)";config.add_child(stewards_choice)
-	wet_racecraft_choice=CheckBox.new();wet_racecraft_choice.text="Física 3.0.6.4 (Disputas na chuva)";config.add_child(wet_racecraft_choice)
+	wet_racecraft_choice=CheckBox.new();wet_racecraft_choice.text="Física 3.0.6.4 (Pilotos na chuva)";config.add_child(wet_racecraft_choice)
 	physics_choice.toggled.connect(func(on:bool):
 		if on:dynamics_choice.set_pressed_no_signal(false);mega_choice.set_pressed_no_signal(false);energy_choice.set_pressed_no_signal(false);geometry_choice.set_pressed_no_signal(false);wet_choice.set_pressed_no_signal(false);tyre_choice.set_pressed_no_signal(false);racecraft_choice.set_pressed_no_signal(false);control_choice.set_pressed_no_signal(false);strategy_choice.set_pressed_no_signal(false);sector_choice.set_pressed_no_signal(false);stewards_choice.set_pressed_no_signal(false);wet_racecraft_choice.set_pressed_no_signal(false))
 	dynamics_choice.toggled.connect(func(on:bool):
