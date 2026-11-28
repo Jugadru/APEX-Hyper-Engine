@@ -97,7 +97,8 @@ static func enter(car:Dictionary,x:Dictionary)->void:
 	car[ACTOR]={"phase":"IN","s_mm":local,"spur_mm":0,"base_mm":base,"speed_mm_s":int(d.speed_mm_s),"remainder":0,"service_left":0,"merge_committed":false}
 	car.pit_stage="PIT_IN";car.hyper.pit_remaining=0
 	x.entries=int(x.entries)+1
-	if int(d.speed_mm_s)>LIMIT:record_fault(x,"ENTRY_OVERSPEED",car[ACTOR],int(d.speed_mm_s),LIMIT)
+	if int(d.speed_mm_s)>LIMIT:
+		x.limit_samples=int(x.limit_samples)+1;record_fault(x,"ENTRY_OVERSPEED",car[ACTOR],int(d.speed_mm_s),LIMIT)
 
 static func projection(net:Dictionary,a:Dictionary,team:String)->int:
 	var s:int=int(a.s_mm)
@@ -232,7 +233,7 @@ static func advance(car:Dictionary,x:Dictionary,field:Array,roster:Array)->Array
 				if not bool(a.merge_committed) and int(a.s_mm)>=hold-5000 and merge_clear(net,car,roster,3500):a.merge_committed=true
 				allowed=bool(a.merge_committed)
 				if not allowed:
-					goal=hold
+					goal=maxi(int(a.s_mm),hold)
 					if goal-int(a.s_mm)<60000:x.merge_yield_ticks=int(x.merge_yield_ticks)+1
 			var gap:int=lane_gap(a,int(car.id),field,net)
 			var traffic_goal:int=maxi(int(a.s_mm),int(a.s_mm)+gap-GAP)
