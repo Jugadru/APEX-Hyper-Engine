@@ -37,3 +37,30 @@ static func reason(car:Dictionary,defender:Dictionary,profile:Array,lap:int,dist
 	# Keep an additional generous corridor constraint in this close band.
 	if mini(Geometry.radius_at(profile,lap,distance),Geometry.radius_at(profile,lap,distance+15000))<350000:return "geometry"
 	return Style.reason(car,profile,lap,distance,gap,closing,water,FOLLOW_FLOOR_MM)
+
+## Candidate C: bounded wet-driver consistency, using the existing error channel.
+## Legacy B remains an explicit resolver fixture/shadow diagnostic, not live policy.
+const Wet303=preload("res://experimental/hyper2/wet_303.gd")
+static func driver_probability(legacy:float,car:Dictionary,water:int)->float:
+	if water<=700 or legacy<=0.0 or bool(car.get("mega_30",{}).get("neutral",false)):return legacy
+	var w:Dictionary=car.wet_303
+	var ability:float=(float(w.wet_skill)*0.6+float(w.control)*0.4)
+	var skill_term:float=clampf((80.0-ability)*0.035,-0.45,0.60)
+	var fatigue:float=clampf(float(car.driver.fatigue)/1000.0,0.0,1.0)*0.15
+	var adaptation:float=clampf(float(absi(water-int(w.observed_water)))/6000.0,0.0,1.0)*0.20
+	var uncertainty:float=clampf(float(1000-int(w.confidence))/1000.0,0.0,1.0)*0.10
+	var scale:float=clampf(1.0+float(Wet303.blend(water))/1000.0*(skill_term+fatigue+adaptation+uncertainty),0.55,1.60)
+	return clampf(legacy*scale,0.0,0.0009)
+
+static func skill_band(car:Dictionary)->String:
+	var w:Dictionary=car.wet_303
+	var ability:int=(int(w.wet_skill)*6+int(w.control)*4)/10
+	return "low" if ability<75 else ("mid" if ability<85 else "high")
+
+static func record_risk(audit:Dictionary,car:Dictionary,water:int,probability:float,occurred:bool)->void:
+	if not audit.has("enabled"):return
+	var key:String=climate(water)+":"+skill_band(car)
+	count_sample(audit,"risk_exposure:"+key)
+	var expected_key:String="risk_nano:"+key
+	audit[expected_key]=int(audit.get(expected_key,0))+int(round(probability*1000000000.0))
+	if occurred:count_sample(audit,"driver_errors:"+key)
