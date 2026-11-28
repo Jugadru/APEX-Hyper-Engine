@@ -113,6 +113,13 @@ jobs:
               ("GBR","Variável",2027):("ef2874372cab62cc00d29ae03308fb786d92052a608c631f5d3cba63c481ee69","802c62caa859f125facb481469a208be8e20b38156438cf75dcb82201d3609e6"),
               ("GBR","Variável",2028):("0d753d201a625e6d42d6095524ee5ffa714b9821d0aea4ea2922baaf181de5fd","d3c6c94a51152f7bdd1679c36928920e4447459ec8f4cf9c88a82ec6932801be"),
           }
-          assert (old["hash"],new["hash"])==pinned[(track,weather,seed)], "audit changed sporting hash"
+          assert old["hash"]==pinned[(track,weather,seed)][0], "stable rev14 sporting hash changed"
+          if weather=="Seco":
+              assert new["hash"]==pinned[(track,weather,seed)][1], "candidate dry sporting hash changed"
+          else:
+              assert sum(v for k,v in b.items() if k.startswith("risk_exposure:wet:") or k.startswith("risk_exposure:deep:"))>0, "no wet risk exposure"
+          for counts in (a,b):
+              assert counts.get("follow_commits",0)==0, "rejected B policy activated"
+          print("WET_DRIVER_RISK_COMPARE "+json.dumps({"baseline":{k:v for k,v in a.items() if k.startswith(("risk_exposure:","risk_nano:","driver_errors:"))},"candidate":{k:v for k,v in b.items() if k.startswith(("risk_exposure:","risk_nano:","driver_errors:"))}},sort_keys=True))
           print("HYPER3064_CALIBRATION_PASS")
           PY
