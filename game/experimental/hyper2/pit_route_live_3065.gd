@@ -145,8 +145,11 @@ static func lane_gap(a:Dictionary,id:int,field:Array)->int:
 # hard_stop_samples rather than claim collision-free physical integration.
 static func move(a:Dictionary,key:String,limit:int,cap:int,stop:bool,x:Dictionary)->bool:
 	var remaining:int=maxi(0,limit-int(a[key]))
-	var target:int=mini(cap,D.isqrt(2*BRAKE*remaining)) if stop else cap
 	var old:int=int(a.speed_mm_s)
+	# Discrete trapezoidal stopping budget includes distance consumed this tick.
+	var half:int=BRAKE/10
+	var safe_next:int=maxi(0,D.isqrt(maxi(0,half*half+2*BRAKE*remaining-2*half*old))-half)
+	var target:int=mini(cap,safe_next) if stop else cap
 	var next:int=mini(old+ACCEL/5,target) if old<=target else maxi(target,old-BRAKE/5)
 	var numerator:int=(old+next)*100+int(a.remainder)
 	var ds:int=numerator/1000
@@ -206,6 +209,9 @@ static func advance(car:Dictionary,x:Dictionary,field:Array,roster:Array)->Array
 				car.mega_30.lateral_mm=0
 				car.erase(ACTOR);x.exits=int(x.exits)+1;events.append("hyper_pit_exit")
 				return events
+			elif arrived and a.phase=="OUT" and int(a.s_mm)==int(net.pit.length_mm):
+				if int(a.speed_mm_s)>0:x.hard_stop_samples=int(x.hard_stop_samples)+1
+				a.speed_mm_s=0
 		"DOCK":
 			if move(a,"spur_mm",int(spur.dock_mm),GARAGE_SPEED,true,x):
 				a.phase="SERVICE";car.pit_stage="PIT_SERVICE"
@@ -224,6 +230,7 @@ static func advance(car:Dictionary,x:Dictionary,field:Array,roster:Array)->Array
 		"UNDOCK":
 			# Reserve garage connector until its lane merge point remains clear.
 			if not release_clear(net,car,field,roster):
+				if int(a.speed_mm_s)>0:x.hard_stop_samples=int(x.hard_stop_samples)+1
 				a.speed_mm_s=0;x.prevented_release_ticks=int(x.prevented_release_ticks)+1
 			elif move(a,"spur_mm",int(spur.length_mm),GARAGE_SPEED,false,x):
 				a.phase="OUT";a.s_mm=int(spur.out_mm)
