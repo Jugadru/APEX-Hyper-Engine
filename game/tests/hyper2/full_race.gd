@@ -25,6 +25,7 @@ func run() -> void:
 	if "hyper3062" in args: scenario.hyper3062_physics=true
 	if "hyper3063" in args: scenario.hyper3063_physics=true
 	if "hyper3064" in args: scenario.hyper3064_physics=true
+	if "hyper3065" in args: scenario.hyper3065_physics=true
 	if not k.initialize(scenario): quit(1); return
 	if "wet_audit" in args:k.wet_racecraft_audit={"enabled":true}
 	var begin: int = Time.get_ticks_msec()
@@ -79,4 +80,9 @@ func run() -> void:
 		consistent=consistent and errors==audited_errors
 		print("WET_CAUSAL_AUDIT ",JSON.stringify({"status":"PASS" if consistent else "FAIL","counts":audit,"seed":race_seed,"weather":weather}))
 		ok=ok and consistent
+	if int(k.state.hyper_evolution_revision)==16:
+		var contact:Dictionary=k.state.contact_3065
+		var valid:bool=k.Contact3065.valid(contact,k.state.cars,int(k.state.tick))
+		print("CONTACT_AUDIT "+JSON.stringify({"status":"PASS" if valid else "FAIL","total":contact.total,"evicted":contact.evicted,"retained":contact.history.size(),"active":contact.active.size(),"skipped_motion":contact.skipped_motion,"projected_hash":k.contact_projected_hash()}))
+		ok=ok and valid
 	quit(0 if ok else 1)
