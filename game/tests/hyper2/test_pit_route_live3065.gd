@@ -52,6 +52,24 @@ func run()->void:
 	ck(not P.release_clear(net,subject,pit_busy,[subject]),"fast lane traffic prevents unsafe garage release")
 	opponent.pit_stage="TRACK";opponent.dynamics.distance_mm=int(net.track_exit_mm)-2000
 	ck(not P.merge_clear(net,subject,[subject,opponent]),"downstream merge detects actual track conflict")
+	ck(int(x.hard_stop_samples)==0 and int(x.limit_samples)==0,"solo pit cycle without hard stops or overspeed")
+	ck(P.entry_target(0)<P.LIMIT and P.entry_target(400000)>P.entry_target(100000),"conservative continuous entry envelope")
+	var late:Dictionary=subject.duplicate(true)
+	late.dynamics.distance_mm=int(net.track_entry_mm)-10000;late.dynamics.speed_mm_s=65000
+	ck(not P.entry_eligible(late,net,1) and P.entry_eligible(late,net,2),"late high-speed entry rejected, next lap available")
+	var fault:Dictionary=P.initial(net)
+	var motion:Dictionary={"phase":"DOCK","s_mm":0,"spur_mm":0,"speed_mm_s":P.GARAGE_SPEED,"remainder":0}
+	var arrived:bool=false
+	for i in range(500):
+		arrived=P.move(motion,"spur_mm",10308,P.GARAGE_SPEED,true,fault)
+		if arrived:break
+	ck(arrived and motion.speed_mm_s==0 and fault.hard_stop_samples==0,"finite docking stop without emergency clamp")
+	var impossible:Dictionary={"phase":"DOCK","s_mm":0,"spur_mm":0,"speed_mm_s":P.LIMIT,"remainder":0}
+	P.move(impossible,"spur_mm",100,P.LIMIT,true,fault)
+	ck(fault.hard_stop_samples==1 and fault.fault_kinds.has("TERMINAL_BRAKE_DOCK"),"impossible stop is recorded not hidden")
+	var follower:Dictionary={"s_mm":int(spur.out_mm)-20000}
+	var reservation:Array=[{"id":opponent.id,"route":"garage","phase":"UNDOCK","team":subject.team}]
+	ck(P.lane_gap(follower,int(subject.id),reservation,net)==20000,"undocking reservation visible to fast lane")
 	var replay=K.new();var mirror=K.new()
 	ck(replay.initialize(esp) and mirror.initialize(esp),"network replay initialization")
 	replay.step_ticks(400);mirror.step_ticks(400)
