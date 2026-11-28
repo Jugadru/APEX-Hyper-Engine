@@ -14,11 +14,13 @@ const CONTROL_REV := 11
 const STRATEGY_REV := 12
 const SECTOR_REV := 13
 const STEWARDS_REV := 14
+const WET_RACECRAFT_REV := 15
 const SectorControl = preload("res://experimental/hyper2/sector_control_3062.gd")
 const PitStrategy = preload("res://experimental/hyper2/pit_strategy_3061.gd")
 const RaceControl = preload("res://experimental/hyper2/race_control_306.gd")
 const Style = preload("res://experimental/hyper2/racecraft_305.gd")
 const Tyres = preload("res://experimental/hyper2/tyres_304.gd")
+const WetDriver3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 const Wet = preload("res://experimental/hyper2/wet_303.gd")
 const Geometry = preload("res://experimental/hyper2/geometry_302.gd")
 const Energy = preload("res://experimental/hyper2/energy_301.gd")
@@ -27,17 +29,17 @@ const Dynamics = preload("res://experimental/hyper2/dynamics_23.gd")
 const Powertrain = preload("res://experimental/hyper2/powertrain_22.gd")
 func initialize(scenario: Dictionary) -> bool:
 	var route:Array=[]
-	if bool(scenario.get("hyper302_physics",false)) or bool(scenario.get("hyper303_physics",false)) or bool(scenario.get("hyper304_physics",false)) or bool(scenario.get("hyper305_physics",false)) or bool(scenario.get("hyper306_physics",false)) or bool(scenario.get("hyper3061_physics",false)) or bool(scenario.get("hyper3062_physics",false)) or bool(scenario.get("hyper3063_physics",false)):
+	if bool(scenario.get("hyper302_physics",false)) or bool(scenario.get("hyper303_physics",false)) or bool(scenario.get("hyper304_physics",false)) or bool(scenario.get("hyper305_physics",false)) or bool(scenario.get("hyper306_physics",false)) or bool(scenario.get("hyper3061_physics",false)) or bool(scenario.get("hyper3062_physics",false)) or bool(scenario.get("hyper3063_physics",false)) or bool(scenario.get("hyper3064_physics",false)):
 		route=Geometry.build(scenario.get("geometry_points",[]),int(scenario.get("lap_length_mm",0)))
 		if route.is_empty():return false
 	if not super.initialize(scenario): return false
 	state["hyper_evolution_revision"]=ENERGY_REV if bool(scenario.get("hyper301_physics",false)) else (MEGA_REV if bool(scenario.get("hyper30_physics",false)) else (DYNAMICS_REV if bool(scenario.get("hyper23_physics",false)) else (PHYSICS_REV if bool(scenario.get("hyper22_physics",false)) else EVOLUTION_REV)))
 	if not route.is_empty():
-		state.hyper_evolution_revision=STEWARDS_REV if bool(scenario.get("hyper3063_physics",false)) else (SECTOR_REV if bool(scenario.get("hyper3062_physics",false)) else (STRATEGY_REV if bool(scenario.get("hyper3061_physics",false)) else (CONTROL_REV if bool(scenario.get("hyper306_physics",false)) else (RACECRAFT_REV if bool(scenario.get("hyper305_physics",false)) else (TYRE_REV if bool(scenario.get("hyper304_physics",false)) else (WET_REV if bool(scenario.get("hyper303_physics",false)) else GEOMETRY_REV))))));state.track_profile=route
+		state.hyper_evolution_revision=WET_RACECRAFT_REV if bool(scenario.get("hyper3064_physics",false)) else (STEWARDS_REV if bool(scenario.get("hyper3063_physics",false)) else (SECTOR_REV if bool(scenario.get("hyper3062_physics",false)) else (STRATEGY_REV if bool(scenario.get("hyper3061_physics",false)) else (CONTROL_REV if bool(scenario.get("hyper306_physics",false)) else (RACECRAFT_REV if bool(scenario.get("hyper305_physics",false)) else (TYRE_REV if bool(scenario.get("hyper304_physics",false)) else (WET_REV if bool(scenario.get("hyper303_physics",false)) else GEOMETRY_REV)))))));state.track_profile=route
 	if int(state.hyper_evolution_revision)>=WET_REV:state["wet_attack_reasons"]=Wet.counters()
 	if int(state.hyper_evolution_revision)>=MEGA_REV:state["mega_control"]=Mega.control()
 	if int(state.hyper_evolution_revision)>=CONTROL_REV:state[RaceControl.KEY]=RaceControl.initial()
-	if int(state.hyper_evolution_revision)==STEWARDS_REV:state[Stewards3063.KEY]=Stewards3063.initial()
+	if int(state.hyper_evolution_revision)>=STEWARDS_REV:state[Stewards3063.KEY]=Stewards3063.initial()
 	state["hyper_errors_enabled"]=bool(scenario.get("hyper_errors_enabled",true))
 	var skill_by_name: Dictionary={}
 	var historical: Variant=JSON.parse_string(FileAccess.get_file_as_string("res://data/season_2012.json"))
@@ -91,8 +93,12 @@ func step_tick() -> bool:
 		if int(state.hyper_evolution_revision)>=GEOMETRY_REV:radius=Geometry.radius_at(state.track_profile,int(state.lap_length_mm),int(own[0]))
 		var probability: float=Intelligence.risk(car,int(state.water_microns),radius,front_gap)*0.2
 		if car.has(Wet.KEY):probability=clampf(probability*Wet.risk_multiplier(car[Wet.KEY],int(state.water_microns)),0.0,0.0009)
+		if int(state.hyper_evolution_revision)==WET_RACECRAFT_REV:probability=WetDriver3064.driver_probability(probability,car,int(state.water_microns))
 		var next_tick: int=int(state.tick)+1
-		if probability>0.0 and Intelligence.sample(int(state.seed),int(car.id),next_tick,1,1)<probability:
+		var occurred:bool=probability>0.0 and Intelligence.sample(int(state.seed),int(car.id),next_tick,1,1)<probability
+		if car.has(Wet.KEY) and wet_racecraft_audit.has("enabled"):
+			WetDriver3064.record_risk(wet_racecraft_audit,car,int(state.water_microns),probability,occurred)
+		if occurred:
 			e.error_kind=Intelligence.choose_kind(radius,int(state.water_microns),Intelligence.sample(int(state.seed),int(car.id),next_tick,1,2))
 			var severity: float=Intelligence.sample(int(state.seed),int(car.id),next_tick,1,3)
 			e.error_total=10+int(severity*18.0)+(25 if e.error_kind=="SPIN" else 0); e.error_left=e.error_total; e.error_ref_speed=int(car.dynamics.speed_mm_s); e.error_count=int(e.error_count)+1; e.cooldown=100
@@ -199,7 +205,7 @@ func strategy_report(id: int) -> Dictionary:
 	return report
 func restore(data: Dictionary) -> bool:
 	var candidate: Variant=data.get("state",null)
-	if not candidate is Dictionary or int(candidate.get("hyper_evolution_revision",0)) not in [EVOLUTION_REV,PHYSICS_REV,DYNAMICS_REV,MEGA_REV,ENERGY_REV,GEOMETRY_REV,WET_REV,TYRE_REV,RACECRAFT_REV,CONTROL_REV,STRATEGY_REV,SECTOR_REV,STEWARDS_REV] or typeof(candidate.get("hyper_errors_enabled"))!=TYPE_BOOL: return false
+	if not candidate is Dictionary or int(candidate.get("hyper_evolution_revision",0)) not in [EVOLUTION_REV,PHYSICS_REV,DYNAMICS_REV,MEGA_REV,ENERGY_REV,GEOMETRY_REV,WET_REV,TYRE_REV,RACECRAFT_REV,CONTROL_REV,STRATEGY_REV,SECTOR_REV,STEWARDS_REV,WET_RACECRAFT_REV] or typeof(candidate.get("hyper_errors_enabled"))!=TYPE_BOOL: return false
 	if int(candidate.hyper_evolution_revision)>=GEOMETRY_REV:
 		if not Geometry.valid(candidate.get("track_profile"),int(candidate.get("lap_length_mm",0))):return false
 	elif candidate.get("track_profile") is Array:
@@ -265,7 +271,7 @@ func restore(data: Dictionary) -> bool:
 		if int(e.error_left)>0 and str(e.error_kind)=="": return false
 		for time in e.lap_times:
 			if typeof(time)!=TYPE_INT or int(time)<=0: return false
-	if int(candidate.hyper_evolution_revision)==STEWARDS_REV:
+	if int(candidate.hyper_evolution_revision)>=STEWARDS_REV:
 		if not Stewards3063.valid(candidate.get(Stewards3063.KEY),candidate.cars,int(candidate.tick),int(candidate.mega_control.deployments)):return false
 	elif candidate.has(Stewards3063.KEY):return false
 	return super.restore(data)
