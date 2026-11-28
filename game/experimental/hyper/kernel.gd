@@ -2,6 +2,7 @@ extends "res://experimental/apex2/driver_kernel_12.gd"
 ## Hyper Evolution: isolated playable successor to Racecraft 1.3.
 const PitRoute3065 = preload("res://experimental/hyper2/pit_route_live_3065.gd")
 var pit_field_3065:Array=[]
+var track_lateral_steps_3065:Dictionary={}
 const ContactAudit3065 = preload("res://experimental/hyper2/contact_3065.gd")
 const WetAudit3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 # External test-only telemetry, not part of sporting state or checkpoint.
@@ -77,7 +78,11 @@ func step_tick() -> bool:
 	if state.has(PitRoute3065.KEY):
 		for car in state.cars:
 			car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),PitRoute3065.entry_cap(car,state[PitRoute3065.KEY].net,pit_field_3065))
-	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY],contact_forensics)
+	track_lateral_steps_3065={}
+	var network:Dictionary=state.get(PitRoute3065.KEY,{})
+	if not network.is_empty():
+		track_lateral_steps_3065=ContactAudit3065.plan_lateral(state.cars,int(state.lap_length_mm),network)
+	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY],contact_forensics,network,track_lateral_steps_3065)
 	if state.has(ContactAudit3065.KEY) and contact_forensics.has("enabled"):ContactAudit3065.plan_forensics(contact_forensics,state.cars,int(state.tick)+1,int(state.water_microns))
 	_wake_grid(action.wake_gaps)
 	for car in state.cars:
