@@ -10,6 +10,21 @@ func ck(ok:bool,label:String)->void:
 	checks+=1
 	if not ok:failures.append(label);printerr("FAIL ",label)
 func _initialize()->void:call_deferred("run")
+# Synthetic braking oracle inspired by the accident mechanism, not historical telemetry.
+# Uses the production rear_cap/sweep and bounded trapezoidal motion.
+func braking_fixture(delay:int,brake:int,lateral:int=0)->Dictionary:
+	var rear:int=0;var front:int=40000;var vr:int=70000;var vf:int=55000
+	var min_gap:int=front;var impact:Dictionary={}
+	for i in range(50):
+		var next_front:int=maxi(18000,vf-2400)
+		var cap:int=106000 if i<delay else C.rear_cap(front-rear,maxi(0,vf-(2400 if i>0 else 0)),brake,400)
+		var next_rear:int=mini(vr,maxi(cap,vr-brake/5))
+		var ar:int=rear+(vr+next_rear)/10;var bf:int=front+(vf+next_front)/10
+		impact=C.sweep([rear,lateral],[ar,lateral],[front,0],[bf,0],LAP)
+		min_gap=mini(min_gap,bf-ar)
+		if not impact.is_empty():return {"hit":true,"min_gap":min_gap,"tick":i+1,"evidence":impact.evidence}
+		rear=ar;front=bf;vr=next_rear;vf=next_front
+	return {"hit":false,"min_gap":min_gap,"tick":50}
 func run()->void:
 	var hit:Dictionary=C.sweep([0,0],[20000,0],[10000,0],[10000,0],LAP)
 	ck(hit.get("kind")=="LONGITUDINAL" and hit.get("enter_ppm")==250000 and hit.get("exit_ppm")==750000,"swept rear approach between endpoints")
@@ -19,6 +34,21 @@ func run()->void:
 	ck(C.sweep([0,0],[2000,0],[6000,1600],[6000,2600],LAP).is_empty(),"axis overlap at different times is not contact")
 	hit=C.sweep([LAP-7000,0],[LAP-1000,0],[1000,0],[1000,0],LAP)
 	ck(hit.get("kind")=="LONGITUDINAL","finish line wrap")
+	ck(C.sweep([0,0],[20000,0],[10000,0],[10000,0],LAP).evidence=="CENTER_CROSSING","center crossing distinct from impact")
+	var late:Dictionary=braking_fixture(3,16000)
+	var timely:Dictionary=braking_fixture(0,16000)
+	var low_grip:Dictionary=braking_fixture(0,6500)
+	var separate_lane:Dictionary=braking_fixture(3,16000,2200)
+	ck(late.hit and not timely.hit and timely.min_gap>C.LENGTH_MM,"BARCELONA_2012_REAR_END late vs timely reaction")
+	ck(low_grip.hit,"same reaction with insufficient braking can collide")
+	ck(not separate_lane.hit,"separate lateral corridor")
+	ck(C.rear_cap(40000,55000,6500,400)<C.rear_cap(40000,55000,16000,400),"lower available braking requires earlier caution")
+	ck(C.rear_cap(40000,55000,16000,600)<C.rear_cap(40000,55000,16000,200),"larger reaction horizon reduces target")
+	print("BARCELONA_2012_REAR_END ",JSON.stringify({"synthetic":true,"late":late,"timely":timely,"low_grip":low_grip,"separate_lane":separate_lane}))
+	var crossing:Dictionary=C.initial()
+	C.observe(crossing,{1:[10000,0],2:[16000,0]},{1:[12000,0],2:[16000,0]},LAP,1)
+	C.observe(crossing,{1:[12000,0],2:[16000,0]},{1:[18000,0],2:[16000,0]},LAP,2)
+	ck(crossing.total==1 and crossing.crossing_samples==1 and crossing.evidence.BOUNDARY_ENTRY==1,"penetration counted inside existing episode")
 	var a:Dictionary={1:[10000,0],2:[14000,0]}
 	var b:Dictionary={2:[15000,0],1:[11000,0]}
 	var ledger:Dictionary=C.initial()
@@ -47,9 +77,9 @@ func run()->void:
 		C.observe(bounded,a,b,LAP,i*2+1)
 		C.observe(bounded,b,{},LAP,i*2+2)
 	ck(bounded.total==300 and bounded.history.size()==256 and bounded.evicted==44 and C.valid(bounded,roster,600),"bounded history and accounting")
-	var s:Dictionary=S.create("GBR","Chuva intensa",2026);s.hyper3065_physics=true
+	var s:Dictionary=S.create("GBR","Chuva intensa",2026);s.hyper3065_physics=true;s.hyper3065_shadow=true
 	var k=K.new();ck(k.initialize(s) and int(k.state.hyper_evolution_revision)==16,"opt-in revision")
-	var legacy_s:Dictionary=s.duplicate(true);legacy_s.erase("hyper3065_physics");legacy_s.hyper3064_physics=true
+	var legacy_s:Dictionary=s.duplicate(true);legacy_s.erase("hyper3065_physics");legacy_s.erase("hyper3065_shadow");legacy_s.hyper3064_physics=true
 	var legacy=K.new();ck(legacy.initialize(legacy_s),"stable revision")
 	ck(not legacy.state.has(C.KEY),"legacy state unchanged")
 	k.step_ticks(900);legacy.step_ticks(900)
@@ -58,11 +88,26 @@ func run()->void:
 	k.step_ticks(50);copy.step_ticks(50);legacy.step_ticks(50)
 	ck(k.sporting_hash()==copy.sporting_hash(),"deterministic continuation")
 	ck(k.contact_projected_hash()==legacy.sporting_hash(),"continued sporting parity")
+	var live_s:Dictionary=s.duplicate(true);live_s.erase("hyper3065_shadow")
+	var live=K.new();ck(live.initialize(live_s) and live.state.contact_3065.prevention,"live mode enables prevention")
+	var rear_car:Dictionary=live.state.cars[0].duplicate(true);var front_car:Dictionary=live.state.cars[1].duplicate(true)
+	for row in [rear_car,front_car]:
+		row.finished=false;row.pit_stage="TRACK";row.progress_units=10000;row.racecraft.lane="CENTER";row.mega_30.lateral_mm=0;row.traffic_speed_cap_mm_s=106000
+	rear_car.dynamics.distance_mm=100000;rear_car.dynamics.speed_mm_s=70000
+	front_car.dynamics.distance_mm=140000;front_car.dynamics.speed_mm_s=55000
+	var control:Dictionary=C.initial();C.apply_caps([front_car,rear_car],LAP,control)
+	ck(rear_car.traffic_speed_cap_mm_s<70000 and front_car.traffic_speed_cap_mm_s==106000 and control.brake_demands==1,"live traffic cap only restricts approaching car")
+	rear_car.traffic_speed_cap_mm_s=106000;rear_car.mega_30.lateral_mm=-2200;rear_car.racecraft.lane="LEFT"
+	C.apply_caps([rear_car,front_car],LAP,control)
+	ck(rear_car.traffic_speed_cap_mm_s==106000,"clear side corridor not artificially slowed")
+	live.step_ticks(950);var live_copy=K.new();ck(live_copy.restore(live.checkpoint()),"live prevention checkpoint")
+	live.step_ticks(50);live_copy.step_ticks(50)
+	ck(live.sporting_hash()==live_copy.sporting_hash(),"live prevention deterministic continuation")
 	var ui=UI.instantiate();root.add_child(ui);await process_frame
 	ui.wet_racecraft_choice.button_pressed=true;ui.contact_choice.button_pressed=true
 	ck(not ui.wet_racecraft_choice.button_pressed,"exclusive mode")
 	ui._start();ui.running=false;ui.k.step_ticks(100);ui._redraw()
-	ck(int(ui.k.state.hyper_evolution_revision)==16 and ui.checkpoint_path==ui.SAVE3065,"independent UI mode")
+	ck(int(ui.k.state.hyper_evolution_revision)==16 and ui.checkpoint_path==ui.SAVE3065 and ui.k.state.contact_3065.prevention,"independent UI mode")
 	ui.queue_free();await process_frame
 	print("HYPER3065_CONTACT ",JSON.stringify({"checks":checks,"failures":failures,"status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
