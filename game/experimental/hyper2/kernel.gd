@@ -41,6 +41,7 @@ func initialize(scenario: Dictionary) -> bool:
 	if bool(scenario.get("hyper3065_physics",false)):
 		state.hyper_evolution_revision=CONTACT_REV
 		state[Contact3065.KEY]=Contact3065.initial(not bool(scenario.get("hyper3065_shadow",false)))
+		if bool(scenario.get("hyper3065_pit_release",false)) and bool(state[Contact3065.KEY].prevention):state[PitRelease3065.KEY]=PitRelease3065.initial()
 	if int(state.hyper_evolution_revision)>=WET_REV:state["wet_attack_reasons"]=Wet.counters()
 	if int(state.hyper_evolution_revision)>=MEGA_REV:state["mega_control"]=Mega.control()
 	if int(state.hyper_evolution_revision)>=CONTROL_REV:state[RaceControl.KEY]=RaceControl.initial()
@@ -299,4 +300,6 @@ func restore(data: Dictionary) -> bool:
 	if int(candidate.hyper_evolution_revision)>=CONTACT_REV:
 		if not Contact3065.valid(candidate.get(Contact3065.KEY),candidate.cars,int(candidate.tick)):return false
 	elif candidate.has(Contact3065.KEY):return false
+	if candidate.has(PitRelease3065.KEY):
+		if int(candidate.hyper_evolution_revision)!=CONTACT_REV or not bool(candidate[Contact3065.KEY].prevention) or not PitRelease3065.valid(candidate[PitRelease3065.KEY],candidate.cars,int(candidate.tick)):return false
 	return super.restore(data)
