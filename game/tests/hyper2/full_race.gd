@@ -25,7 +25,8 @@ func run() -> void:
 	if "hyper3062" in args: scenario.hyper3062_physics=true
 	if "hyper3063" in args: scenario.hyper3063_physics=true
 	if "hyper3064" in args: scenario.hyper3064_physics=true
-	if "hyper3065" in args: scenario.hyper3065_physics=true
+	if "hyper3065" in args or "hyper3065shadow" in args: scenario.hyper3065_physics=true
+	if "hyper3065shadow" in args:scenario.hyper3065_shadow=true
 	if not k.initialize(scenario): quit(1); return
 	if "wet_audit" in args:k.wet_racecraft_audit={"enabled":true}
 	var begin: int = Time.get_ticks_msec()
@@ -87,6 +88,6 @@ func run() -> void:
 		for row in contact.history:
 			kinds[row.kind]=int(kinds.get(row.kind,0))+1
 			max_relative=maxi(max_relative,int(row.relative_long_mm_s))
-		print("CONTACT_AUDIT "+JSON.stringify({"retained_kinds":kinds,"retained_max_long_mm_s":max_relative,"status":"PASS" if valid else "FAIL","total":contact.total,"evicted":contact.evicted,"retained":contact.history.size(),"active":contact.active.size(),"skipped_motion":contact.skipped_motion,"projected_hash":k.contact_projected_hash()}))
+		print("CONTACT_AUDIT "+JSON.stringify({"prevention":contact.prevention,"evidence":contact.evidence,"crossing_samples":contact.crossing_samples,"cap_samples":contact.cap_samples,"brake_demands":contact.brake_demands,"retained_kinds":kinds,"retained_max_long_mm_s":max_relative,"status":"PASS" if valid else "FAIL","total":contact.total,"evicted":contact.evicted,"retained":contact.history.size(),"active":contact.active.size(),"skipped_motion":contact.skipped_motion,"projected_hash":k.contact_projected_hash()}))
 		ok=ok and valid
 	quit(0 if ok else 1)
