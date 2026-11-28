@@ -29,6 +29,7 @@ func run() -> void:
 	if "hyper3065shadow" in args:scenario.hyper3065_shadow=true
 	if not k.initialize(scenario): quit(1); return
 	if "wet_audit" in args:k.wet_racecraft_audit={"enabled":true}
+	if "contact_forensics" in args:k.contact_forensics={"enabled":true}
 	var begin: int = Time.get_ticks_msec()
 	var resume_checked: bool = false
 	var last_report: int = 0
@@ -90,4 +91,15 @@ func run() -> void:
 			max_relative=maxi(max_relative,int(row.relative_long_mm_s))
 		print("CONTACT_AUDIT "+JSON.stringify({"prevention":contact.prevention,"evidence":contact.evidence,"crossing_samples":contact.crossing_samples,"cap_samples":contact.cap_samples,"brake_demands":contact.brake_demands,"retained_kinds":kinds,"retained_max_long_mm_s":max_relative,"status":"PASS" if valid else "FAIL","total":contact.total,"evicted":contact.evicted,"retained":contact.history.size(),"active":contact.active.size(),"skipped_motion":contact.skipped_motion,"projected_hash":k.contact_projected_hash()}))
 		ok=ok and valid
+		if "contact_forensics" in args:
+			var audit:Dictionary=k.contact_forensics
+			var rows:Array=audit.get("rows",[])
+			var counts:Dictionary={}
+			var consistent:bool=int(audit.get("count",0))==int(contact.crossing_samples) and rows.size()==int(contact.crossing_samples) and int(audit.get("dropped",0))==0
+			for row in rows:
+				consistent=consistent and row.has_all(["a_settled","b_settled"]) and not row.a_plan.is_empty() and not row.b_plan.is_empty()
+				for tag in row.tags:counts[tag]=int(counts.get(tag,0))+1
+				print("CONTACT_CROSSING_DETAIL "+JSON.stringify(row))
+			print("CONTACT_FORENSICS "+JSON.stringify({"status":"PASS" if consistent else "FAIL","count":rows.size(),"tags":counts,"track":code,"weather":weather,"seed":race_seed,"hash":k.sporting_hash()}))
+			ok=ok and consistent
 	quit(0 if ok else 1)
