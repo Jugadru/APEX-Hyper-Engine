@@ -271,7 +271,7 @@ static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={},net
 				var lead_target:int=mini(v,int(original_caps[int(lead.id)]))
 				# Near-stationary queues, rapidly closing traffic and pit-bound
 				# braking are visible even outside the previous 180 m preview.
-				if lead_target<=30000 and speed>=lead_target:
+				if lead_target<=30000 and speed>=lead_target and (lead_target<=20000 or speed-lead_target>=12000):
 					var qcap:int=queue_cap(gap,lead_target,brake,reaction)
 					if qcap<proposed:proposed=qcap;queue_limited=true
 			if proposed<cap:cap=proposed;binding=int(lead.id);queue_bound=queue_limited
