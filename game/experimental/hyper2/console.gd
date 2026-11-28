@@ -21,6 +21,8 @@ var strategy_choice: CheckBox
 var sector_choice: CheckBox
 var stewards_choice: CheckBox
 var contact_choice: CheckBox
+var pit_route_choice: CheckBox
+const SAVE3065_ROUTE: String = "user://hyper_engine_3065_route_checkpoint.bin"
 const SAVE3065: String = "user://hyper_engine_3065_checkpoint.bin"
 var wet_racecraft_choice: CheckBox
 const SAVE3064: String = "user://hyper_engine_3064_checkpoint.bin"
@@ -125,6 +127,9 @@ func _ready() -> void:
 	sector_choice=CheckBox.new();sector_choice.text="Física 3.0.6.2 (Delta por setores)";config.add_child(sector_choice)
 	stewards_choice=CheckBox.new();stewards_choice.text="Física 3.0.6.3 (Comissários)";config.add_child(stewards_choice)
 	contact_choice=CheckBox.new();contact_choice.text="3.0.6.5 (Auditoria de contatos)";config.add_child(contact_choice)
+	pit_route_choice=CheckBox.new();pit_route_choice.text="Boxes independentes (experimental)";config.add_child(pit_route_choice)
+	pit_route_choice.toggled.connect(func(on:bool):
+		if on:contact_choice.button_pressed=true)
 	wet_racecraft_choice=CheckBox.new();wet_racecraft_choice.text="Física 3.0.6.4 (Pilotos na chuva)";config.add_child(wet_racecraft_choice)
 	physics_choice.toggled.connect(func(on:bool):
 		if on:dynamics_choice.set_pressed_no_signal(false);mega_choice.set_pressed_no_signal(false);energy_choice.set_pressed_no_signal(false);geometry_choice.set_pressed_no_signal(false);wet_choice.set_pressed_no_signal(false);tyre_choice.set_pressed_no_signal(false);racecraft_choice.set_pressed_no_signal(false);control_choice.set_pressed_no_signal(false);strategy_choice.set_pressed_no_signal(false);sector_choice.set_pressed_no_signal(false);stewards_choice.set_pressed_no_signal(false);wet_racecraft_choice.set_pressed_no_signal(false);contact_choice.set_pressed_no_signal(false))
@@ -224,7 +229,8 @@ func _start() -> void:
 	s.hyper3063_physics=stewards_choice.button_pressed
 	s.hyper3064_physics=wet_racecraft_choice.button_pressed
 	s.hyper3065_physics=contact_choice.button_pressed
-	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065]: checkpoint_path=SAVE3065 if contact_choice.button_pressed else (SAVE3064 if wet_racecraft_choice.button_pressed else (SAVE3063 if stewards_choice.button_pressed else (SAVE3062 if sector_choice.button_pressed else (SAVE3061 if strategy_choice.button_pressed else (SAVE306 if control_choice.button_pressed else (SAVE305 if racecraft_choice.button_pressed else (SAVE304 if tyre_choice.button_pressed else (SAVE303 if wet_choice.button_pressed else (SAVE302 if geometry_choice.button_pressed else (SAVE301 if energy_choice.button_pressed else (SAVE30 if mega_choice.button_pressed else (SAVE23 if dynamics_choice.button_pressed else (SAVE22 if physics_choice.button_pressed else SAVE)))))))))))))
+	s.hyper3065_pit_network=contact_choice.button_pressed and pit_route_choice.button_pressed
+	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065,SAVE3065_ROUTE]: checkpoint_path=SAVE3065_ROUTE if contact_choice.button_pressed and pit_route_choice.button_pressed else (SAVE3065 if contact_choice.button_pressed else (SAVE3064 if wet_racecraft_choice.button_pressed else (SAVE3063 if stewards_choice.button_pressed else (SAVE3062 if sector_choice.button_pressed else (SAVE3061 if strategy_choice.button_pressed else (SAVE306 if control_choice.button_pressed else (SAVE305 if racecraft_choice.button_pressed else (SAVE304 if tyre_choice.button_pressed else (SAVE303 if wet_choice.button_pressed else (SAVE302 if geometry_choice.button_pressed else (SAVE301 if energy_choice.button_pressed else (SAVE30 if mega_choice.button_pressed else (SAVE23 if dynamics_choice.button_pressed else (SAVE22 if physics_choice.button_pressed else SAVE))))))))))))))
 	var selected_count:int=0
 	for car in s.get("cars",[]):
 		if str(car.team)==team.get_item_text(team.selected):
@@ -275,7 +281,7 @@ func _redraw() -> void:
 		var interval: String = "LÍDER" if i == 0 else ("+%d V" % [int(rows[0].laps)-int(row.laps)] if int(rows[0].laps)-int(row.laps)>1 else "%.1fs*" % (float(int(rows[0].progress)-int(row.progress))*float(k.state.lap_length_mm)/1000000.0/maxf(1000.0,float(row.speed))))
 		if bool(row.finished): interval = "FIM" if not bool(row.retired) else "DNF"
 		lines.append("%02d %s%s  |  V%d  |  %s  %d%%  |  %s  %d box  |  %s%s" % [i+1,prefix,row.name,row.laps,row.tire,100-int(row.wear/10000),state_name,row.stops,interval," • DRS" if bool(row.drs) else ""])
-	ranking.text = "\n".join(lines); map_view.update_rows(rows,selected_id)
+	ranking.text = "\n".join(lines); map_view.feed_pit(k.state); map_view.update_rows(rows,selected_id)
 	if is_instance_valid(view_3d): view_3d.feed(k.state.cars,selected_id,0.25)
 	var selected: Dictionary = k._lookup_car(selected_id)
 	if not selected.is_empty():
@@ -346,7 +352,7 @@ func _pit() -> void:
 func _cancel() -> void: _command({"type":"cancel_pit"})
 func _save() -> void:
 	if not k.initialized: return
-	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065]: checkpoint_path=SAVE3065 if int(k.state.hyper_evolution_revision)==Kernel.CONTACT_REV else (SAVE3064 if int(k.state.hyper_evolution_revision)==Kernel.WET_RACECRAFT_REV else (SAVE3063 if int(k.state.hyper_evolution_revision)==Kernel.STEWARDS_REV else (SAVE3062 if int(k.state.hyper_evolution_revision)==Kernel.SECTOR_REV else (SAVE3061 if int(k.state.hyper_evolution_revision)==Kernel.STRATEGY_REV else (SAVE306 if int(k.state.hyper_evolution_revision)==Kernel.CONTROL_REV else (SAVE305 if int(k.state.hyper_evolution_revision)==Kernel.RACECRAFT_REV else (SAVE304 if int(k.state.hyper_evolution_revision)==Kernel.TYRE_REV else (SAVE303 if int(k.state.hyper_evolution_revision)==Kernel.WET_REV else (SAVE302 if int(k.state.hyper_evolution_revision)==Kernel.GEOMETRY_REV else (SAVE301 if int(k.state.hyper_evolution_revision)==Kernel.ENERGY_REV else (SAVE30 if int(k.state.hyper_evolution_revision)==Kernel.MEGA_REV else (SAVE23 if int(k.state.hyper_evolution_revision)==Kernel.DYNAMICS_REV else (SAVE22 if int(k.state.hyper_evolution_revision)==Kernel.PHYSICS_REV else SAVE)))))))))))))
+	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065,SAVE3065_ROUTE]: checkpoint_path=SAVE3065_ROUTE if k.state.has("pit_network_3065") else (SAVE3065 if int(k.state.hyper_evolution_revision)==Kernel.CONTACT_REV else (SAVE3064 if int(k.state.hyper_evolution_revision)==Kernel.WET_RACECRAFT_REV else (SAVE3063 if int(k.state.hyper_evolution_revision)==Kernel.STEWARDS_REV else (SAVE3062 if int(k.state.hyper_evolution_revision)==Kernel.SECTOR_REV else (SAVE3061 if int(k.state.hyper_evolution_revision)==Kernel.STRATEGY_REV else (SAVE306 if int(k.state.hyper_evolution_revision)==Kernel.CONTROL_REV else (SAVE305 if int(k.state.hyper_evolution_revision)==Kernel.RACECRAFT_REV else (SAVE304 if int(k.state.hyper_evolution_revision)==Kernel.TYRE_REV else (SAVE303 if int(k.state.hyper_evolution_revision)==Kernel.WET_REV else (SAVE302 if int(k.state.hyper_evolution_revision)==Kernel.GEOMETRY_REV else (SAVE301 if int(k.state.hyper_evolution_revision)==Kernel.ENERGY_REV else (SAVE30 if int(k.state.hyper_evolution_revision)==Kernel.MEGA_REV else (SAVE23 if int(k.state.hyper_evolution_revision)==Kernel.DYNAMICS_REV else (SAVE22 if int(k.state.hyper_evolution_revision)==Kernel.PHYSICS_REV else SAVE))))))))))))))
 	if checkpoint_path==SAVE30 and k.state.has("hyper_career_token"):checkpoint_path=CAREER_SAVE30
 	if checkpoint_path==SAVE30:
 		var prior=_read_checkpoint(SAVE30)
@@ -373,19 +379,20 @@ func _read_checkpoint(path: String):
 	var saved: Variant = f.get_var(false); f.close()
 	var candidate = Kernel.new()
 	if not saved is Dictionary or not candidate.restore(saved): return null
-	var expected_rev:int=16 if path in [SAVE3065,SAVE3065+".bak"] else (15 if path in [SAVE3064,SAVE3064+".bak"] else (14 if path in [SAVE3063,SAVE3063+".bak"] else (13 if path in [SAVE3062,SAVE3062+".bak"] else (12 if path in [SAVE3061,SAVE3061+".bak"] else (11 if path in [SAVE306,SAVE306+".bak"] else (10 if path in [SAVE305,SAVE305+".bak"] else (9 if path in [SAVE304,SAVE304+".bak"] else (8 if path in [SAVE303,SAVE303+".bak"] else (7 if path in [SAVE302,SAVE302+".bak"] else (6 if path in [SAVE301,SAVE301+".bak"] else (5 if path in [SAVE30,SAVE30+".bak",CAREER_SAVE30,CAREER_SAVE30+".bak"] else (4 if path in [SAVE23,SAVE23+".bak"] else (3 if path in [SAVE22,SAVE22+".bak"] else (2 if path in [SAVE,SAVE+".bak"] else 0))))))))))))))
+	var expected_rev:int=16 if path in [SAVE3065,SAVE3065+".bak",SAVE3065_ROUTE,SAVE3065_ROUTE+".bak"] else (15 if path in [SAVE3064,SAVE3064+".bak"] else (14 if path in [SAVE3063,SAVE3063+".bak"] else (13 if path in [SAVE3062,SAVE3062+".bak"] else (12 if path in [SAVE3061,SAVE3061+".bak"] else (11 if path in [SAVE306,SAVE306+".bak"] else (10 if path in [SAVE305,SAVE305+".bak"] else (9 if path in [SAVE304,SAVE304+".bak"] else (8 if path in [SAVE303,SAVE303+".bak"] else (7 if path in [SAVE302,SAVE302+".bak"] else (6 if path in [SAVE301,SAVE301+".bak"] else (5 if path in [SAVE30,SAVE30+".bak",CAREER_SAVE30,CAREER_SAVE30+".bak"] else (4 if path in [SAVE23,SAVE23+".bak"] else (3 if path in [SAVE22,SAVE22+".bak"] else (2 if path in [SAVE,SAVE+".bak"] else 0))))))))))))))
 	if expected_rev!=0 and int(candidate.state.hyper_evolution_revision)!=expected_rev: return null
+	if candidate.state.has("pit_network_3065")!=(path in [SAVE3065_ROUTE,SAVE3065_ROUTE+".bak"]):return null
 	if path in [CAREER_SAVE30,CAREER_SAVE30+".bak"] and not candidate.state.has("hyper_career_token"):return null
 	return candidate
 func _load() -> void:
-	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065]: checkpoint_path=SAVE3065 if contact_choice.button_pressed else (SAVE3064 if wet_racecraft_choice.button_pressed else (SAVE3063 if stewards_choice.button_pressed else (SAVE3062 if sector_choice.button_pressed else (SAVE3061 if strategy_choice.button_pressed else (SAVE306 if control_choice.button_pressed else (SAVE305 if racecraft_choice.button_pressed else (SAVE304 if tyre_choice.button_pressed else (SAVE303 if wet_choice.button_pressed else (SAVE302 if geometry_choice.button_pressed else (SAVE301 if energy_choice.button_pressed else (SAVE30 if mega_choice.button_pressed else (SAVE23 if dynamics_choice.button_pressed else (SAVE22 if physics_choice.button_pressed else SAVE)))))))))))))
+	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065,SAVE3065_ROUTE]: checkpoint_path=SAVE3065_ROUTE if contact_choice.button_pressed and pit_route_choice.button_pressed else (SAVE3065 if contact_choice.button_pressed else (SAVE3064 if wet_racecraft_choice.button_pressed else (SAVE3063 if stewards_choice.button_pressed else (SAVE3062 if sector_choice.button_pressed else (SAVE3061 if strategy_choice.button_pressed else (SAVE306 if control_choice.button_pressed else (SAVE305 if racecraft_choice.button_pressed else (SAVE304 if tyre_choice.button_pressed else (SAVE303 if wet_choice.button_pressed else (SAVE302 if geometry_choice.button_pressed else (SAVE301 if energy_choice.button_pressed else (SAVE30 if mega_choice.button_pressed else (SAVE23 if dynamics_choice.button_pressed else (SAVE22 if physics_choice.button_pressed else SAVE))))))))))))))
 	var candidate = _read_checkpoint(checkpoint_path)
 	var from_backup: bool = false
 	if candidate == null:
 		candidate = _read_checkpoint(checkpoint_path+".bak"); from_backup = candidate != null
 	if candidate == null: status.text = "Checkpoint ausente, inválido ou incompatível."; return
 	if checkpoint_path==SAVE30 and candidate.state.has("hyper_career_token"):status.text="Este é um checkpoint de carreira. Abra Living Factory 3.0.";return
-	k = candidate; physics_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.PHYSICS_REV); dynamics_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.DYNAMICS_REV); mega_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.MEGA_REV); energy_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.ENERGY_REV); geometry_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.GEOMETRY_REV); wet_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.WET_REV); tyre_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.TYRE_REV); racecraft_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.RACECRAFT_REV); control_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.CONTROL_REV); strategy_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.STRATEGY_REV); sector_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.SECTOR_REV); stewards_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.STEWARDS_REV); wet_racecraft_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.WET_RACECRAFT_REV); contact_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.CONTACT_REV); running = false; _bind_session(); pause_button.text = "RETOMAR"; status.text = "Checkpoint restaurado do backup." if from_backup else "Checkpoint restaurado."
+	k = candidate; physics_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.PHYSICS_REV); dynamics_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.DYNAMICS_REV); mega_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.MEGA_REV); energy_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.ENERGY_REV); geometry_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.GEOMETRY_REV); wet_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.WET_REV); tyre_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.TYRE_REV); racecraft_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.RACECRAFT_REV); control_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.CONTROL_REV); strategy_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.STRATEGY_REV); sector_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.SECTOR_REV); stewards_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.STEWARDS_REV); wet_racecraft_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.WET_RACECRAFT_REV); contact_choice.set_pressed_no_signal(int(k.state.hyper_evolution_revision)==Kernel.CONTACT_REV); pit_route_choice.set_pressed_no_signal(k.state.has("pit_network_3065")); running = false; _bind_session(); pause_button.text = "RETOMAR"; status.text = "Checkpoint restaurado do backup." if from_backup else "Checkpoint restaurado."
 func _close() -> void:
 	if get_parent() is Window and get_parent() != get_tree().root: get_parent().queue_free()
 	else: get_tree().change_scene_to_file("res://scenes/main.tscn")
@@ -519,7 +526,8 @@ func _career_gp() -> void:
 	stewards_choice.set_pressed_no_signal(false)
 	wet_racecraft_choice.set_pressed_no_signal(false)
 	contact_choice.set_pressed_no_signal(false)
-	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065]: checkpoint_path=CAREER_SAVE30 if career.mega_mode else SAVE
+	pit_route_choice.set_pressed_no_signal(false)
+	if checkpoint_path in [SAVE,SAVE22,SAVE23,SAVE30,CAREER_SAVE30,SAVE301,SAVE302,SAVE303,SAVE304,SAVE305,SAVE306,SAVE3061,SAVE3062,SAVE3063,SAVE3064,SAVE3065,SAVE3065_ROUTE]: checkpoint_path=CAREER_SAVE30 if career.mega_mode else SAVE
 	if career.mega_mode and not s.is_empty():
 		var resumed=_reserved_mega_checkpoint(s)
 		if resumed!=null:
@@ -573,6 +581,7 @@ func _configure_3d()->void:
 			if int(k.state.hyper_evolution_revision)>=Kernel.GEOMETRY_REV:view_3d.configure_profile(k.state.track_profile,int(k.state.lap_length_mm),str(t.name),data.teams,team_colors)
 			else:view_3d.configure(t.points,str(t.name),data.teams,team_colors)
 			break
+	view_3d.configure_pit(k.state.get("pit_network_3065",{}).get("net",{}))
 	view_3d.feed(k.state.cars,selected_id)
 
 func _replay_window()->void:
