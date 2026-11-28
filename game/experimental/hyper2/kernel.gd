@@ -158,7 +158,7 @@ func step_tick() -> bool:
 			if not car.finished and car.pit_stage=="TRACK":
 				Mega.condition_tick(x,int(d.distance_mm)-int(old_distances[int(car.id)]),str(car.pace)=="Atacar")
 				var grip:Dictionary=d[Dynamics.KEY]
-				Mega.lane(x,str(car.racecraft.lane),int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n))
+				Mega.lane(x,str(car.racecraft.lane),int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n),int(track_lateral_steps_3065.get(int(car.id),9999)))
 				if bool(x.failure) and int(d.speed_mm_s)<=1000:
 					car.finished=true;car.hyper.retired=true;car.hyper.finish_tick=int(state.tick)
 					car.hyper.drs_active=false;car.hyper.drs_armed=[]
