@@ -72,6 +72,11 @@ func run() -> void:
 	if "wet_audit" in args:
 		var audit:Dictionary=k.wet_racecraft_audit
 		var consistent:bool=int(audit.get("attempts",0))==int(k.state.racecraft_attempts) and int(audit.get("passes",0))==int(k.state.racecraft_passes)
+		var errors:int=0;var audited_errors:int=0
+		for car in k.state.cars:errors+=int(car.evolution.error_count)
+		for key in audit:
+			if str(key).begins_with("driver_errors:"):audited_errors+=int(audit[key])
+		consistent=consistent and errors==audited_errors
 		print("WET_CAUSAL_AUDIT ",JSON.stringify({"status":"PASS" if consistent else "FAIL","counts":audit,"seed":race_seed,"weather":weather}))
 		ok=ok and consistent
 	quit(0 if ok else 1)
