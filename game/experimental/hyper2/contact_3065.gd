@@ -14,7 +14,7 @@ const MAX_SPEED:=106000
 const D=preload("res://experimental/hyper2/dynamics_23.gd")
 const EVIDENCE:=["INITIAL_OVERLAP","BOUNDARY_ENTRY","CENTER_CROSSING"]
 static func initial(prevention:bool=true)->Dictionary:
-	return {"schema":2,"prevention":prevention,"total":0,"evicted":0,"active":{},"history":[],"skipped_motion":0,"evidence":{"INITIAL_OVERLAP":0,"BOUNDARY_ENTRY":0,"CENTER_CROSSING":0},"cap_samples":0,"brake_demands":0}
+	return {"schema":2,"prevention":prevention,"total":0,"evicted":0,"active":{},"history":[],"skipped_motion":0,"evidence":{"INITIAL_OVERLAP":0,"BOUNDARY_ENTRY":0,"CENTER_CROSSING":0},"cap_samples":0,"brake_demands":0,"crossing_samples":0}
 
 
 static func snapshot(roster:Array)->Dictionary:
@@ -79,6 +79,7 @@ static func observe(x:Dictionary,before:Dictionary,after:Dictionary,lap:int,tick
 		var pair:Array=pairs[key];var a:int=int(pair[0]);var b:int=int(pair[1])
 		var hit:Dictionary=sweep(before[a],after[a],before[b],after[b],lap)
 		if hit.is_empty():continue
+		if hit.evidence=="CENTER_CROSSING":x.crossing_samples=int(x.crossing_samples)+1
 		if bool(hit.end_overlap):active[key]=pair
 		if x.active.has(key) and int(hit.enter_ppm)==0:continue
 		x.total=int(x.total)+1
@@ -91,7 +92,7 @@ static func observe(x:Dictionary,before:Dictionary,after:Dictionary,lap:int,tick
 static func valid(x:Variant,roster:Array,tick:int)->bool:
 	if not x is Dictionary or not x.has_all(initial().keys()):return false
 	if typeof(x.get("schema"))!=TYPE_INT or int(x.schema)!=2 or typeof(x.get("prevention"))!=TYPE_BOOL:return false
-	for key in ["total","evicted","skipped_motion","cap_samples","brake_demands"]:
+	for key in ["total","evicted","skipped_motion","cap_samples","brake_demands","crossing_samples"]:
 		if typeof(x[key])!=TYPE_INT or int(x[key])<0:return false
 	if not x.history is Array or not x.active is Dictionary or x.history.size()>MAX_HISTORY or x.active.size()>435:return false
 	if int(x.total)!=int(x.evicted)+x.history.size() or int(x.total)>tick*435 or int(x.skipped_motion)>tick*30:return false
@@ -102,7 +103,7 @@ static func valid(x:Variant,roster:Array,tick:int)->bool:
 	for key in EVIDENCE:
 		if typeof(x.evidence[key])!=TYPE_INT or int(x.evidence[key])<0:return false
 		sum+=int(x.evidence[key])
-	if sum!=int(x.total):return false
+	if sum!=int(x.total) or int(x.crossing_samples)<int(x.evidence.CENTER_CROSSING) or int(x.crossing_samples)>tick*435:return false
 	var ids:Dictionary={}
 	for car in roster:
 		if not car is Dictionary or typeof(car.get("id"))!=TYPE_INT:return false
