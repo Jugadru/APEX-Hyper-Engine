@@ -76,7 +76,7 @@ func step_tick() -> bool:
 		if not control_snapshot.is_empty():car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),int(control_snapshot.caps.get(id,Control306.CAP_MM_S)))
 	if state.has(PitRoute3065.KEY):
 		for car in state.cars:
-			car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),PitRoute3065.entry_cap(car,state[PitRoute3065.KEY].net))
+			car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),PitRoute3065.entry_cap(car,state[PitRoute3065.KEY].net,pit_field_3065))
 	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY],contact_forensics)
 	if state.has(ContactAudit3065.KEY) and contact_forensics.has("enabled"):ContactAudit3065.plan_forensics(contact_forensics,state.cars,int(state.tick)+1,int(state.water_microns))
 	_wake_grid(action.wake_gaps)
