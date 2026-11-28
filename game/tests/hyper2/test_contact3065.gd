@@ -131,6 +131,20 @@ func run()->void:
 	C.apply_caps([fast,slow],LAP,queue,{},safety,steps)
 	ck(int(fast.traffic_speed_cap_mm_s)<70000 and int(slow.traffic_speed_cap_mm_s)==10000 and int(safety.queue_cap_samples)>0,"anticipate slow queue outside legacy 180m preview")
 	ck(C.queue_cap(10000,0,6000,400)==0,"stationary queue clearance retained")
+	ck(C.queue_preview(80000,5000,400,4655000)>800000,"high speed weak braking extends preview")
+	ck(C.queue_preview(80000,5000,400,4655000)>C.queue_preview(80000,12000,400,4655000),"preview grows with reduced braking")
+	# Bounded kinematic scenario starts at the new physically determined
+	# preview distance; checks the production cap, not a position clamp.
+	var vr:int=80000;var vf:int=10000;var pos_r:int=0
+	var pos_f:int=C.queue_preview(vr,5000,400,4655000)
+	var min_gap:int=pos_f
+	for tick in range(180):
+		var nr:int=mini(vr,maxi(C.queue_cap(pos_f-pos_r,vf,5000,400),vr-1000))
+		var nf:int=maxi(0,vf-3600)
+		pos_r+=(vr+nr)/10;pos_f+=(vf+nf)/10
+		vr=nr;vf=nf;min_gap=mini(min_gap,pos_f-pos_r)
+	ck(min_gap>=C.LENGTH_MM and vr==0,"fast car stops behind braking queue without overlap")
+	print("HYPER3065_QUEUE_FIXTURE "+JSON.stringify({"minimum_gap_mm":min_gap,"end_speed_mm_s":vr,"synthetic":true}))
 	ck(C.queue_cap(100000,0,4000,400)<C.queue_cap(100000,0,8000,400),"weaker brakes increase caution")
 	ck(C.queue_cap(100000,0,8000,600)<C.queue_cap(100000,0,8000,200),"queue reaction reserve")
 	var physical:Dictionary=fast.mega_30.duplicate(true);physical.lateral_mm=-2200
