@@ -2,6 +2,24 @@ extends SubViewportContainer
 ## Adapter reusing the original procedural cars, scenery, cameras and visual solver.
 ## No writable reference to the kernel. Hyper pits use stationary loss, not pit geometry.
 const Track=preload("res://scripts/track_3d.gd")
+const PitRoute=preload("res://experimental/hyper2/pit_route_live_3065.gd")
+const PitTopo=preload("res://experimental/hyper2/pit_topology_3065.gd")
+var pit_net:Dictionary={}
+func configure_pit(net:Dictionary)->void:
+	pit_net=net
+	if pit_net.is_empty():return
+	if is_instance_valid(track_3d.pit_complex):track_3d.pit_complex.hide()
+	var root3:=Node3D.new();root3.name="IndependentPitRoad";track_3d.course_root.add_child(root3)
+	var routes:Array=[pit_net.pit];routes.append_array(pit_net.spurs.values())
+	var scale_value:float=float(net.profile_scale_milli)/1000000.0
+	for route in routes:
+		for i in range(route.points.size()-1):
+			var a:Vector3=track_3d._to_world(Vector2(route.points[i])*scale_value)
+			var b:Vector3=track_3d._to_world(Vector2(route.points[i+1])*scale_value)
+			var mesh:=BoxMesh.new();mesh.size=Vector3(5.5,0.035,a.distance_to(b))
+			var node:=MeshInstance3D.new();node.mesh=mesh;root3.add_child(node);node.position=(a+b)*0.5+Vector3(0,0.02,0)
+			node.rotation.y=atan2(b.x-a.x,b.z-a.z)
+			var material:=StandardMaterial3D.new();material.albedo_color=Color("414952");node.material_override=material
 var viewport_3d: SubViewport
 var track_3d: Node3D
 var points: PackedVector2Array=[]
@@ -19,6 +37,7 @@ func _ready()->void:
 	viewport_3d=SubViewport.new(); viewport_3d.own_world_3d=true; viewport_3d.render_target_update_mode=SubViewport.UPDATE_WHEN_VISIBLE; add_child(viewport_3d)
 	track_3d=Track.new(); viewport_3d.add_child(track_3d)
 func configure(raw: Array,title_text: String,teams: Array,colors: Dictionary)->void:
+	pit_net={}
 	points.clear(); lengths.clear(); total=0; previous.clear(); targets.clear(); team_colors=colors.duplicate()
 	for p in raw:
 		if p is Array and p.size()==2:
@@ -37,6 +56,7 @@ func configure(raw: Array,title_text: String,teams: Array,colors: Dictionary)->v
 		lengths.append(total); total+=points[i].distance_to(points[(i+1)%points.size()])
 	var route: PackedVector2Array=points.duplicate(); route.append(points[0]); track_3d.set_track_data(route,title_text,teams)
 func configure_profile(profile:Array,lap:int,title_text:String,teams:Array,colors:Dictionary)->void:
+	pit_net={}
 	points.clear();lengths.clear();previous.clear();targets.clear();team_colors=colors.duplicate();total=float(lap)
 	for sample in profile:
 		points.append(Vector2(float(sample.x)/1000.0,float(sample.y)/1000.0));lengths.append(float(sample.start_mm))
@@ -51,10 +71,20 @@ func point(progress: float)->Vector2:
 func feed(cars: Array,id: int,interval: float=0.25)->void:
 	previous=targets; targets={}; age=0.0; duration=maxf(0.01,interval); selected_id=id
 	for car in cars:
-		if car.finished or car.pit_stage!="TRACK": continue
+		if car.finished or (car.pit_stage!="TRACK" and (pit_net.is_empty() or not car.has(PitRoute.ACTOR))): continue
 		var lane: float=float({"LEFT":-2.2,"RIGHT":2.2,"CENTER":0.0}.get(str(car.racecraft.lane),0.0))
 		if car.has("mega_30"):lane=float(car.mega_30.lateral_mm)/1000.0
 		targets[int(car.id)]={"id":int(car.id),"team":str(car.team),"color":str(team_colors.get(str(car.team),"#bbbbbb")),"progress":float(car.progress_units)/1000000.0,"race_lane":lane,"grid":int(car.grid),"tire":str(car.tire),"drs_active":bool(car.hyper.drs_active),"combat_target_id":int(car.racecraft.target_id),"combat_state":str({"ATTACK":"attacking","SIDE_BY_SIDE":"duel","PREPARE":"preparing"}.get(str(car.racecraft.phase),"clear")),"finished":false}
+		if not pit_net.is_empty() and car.has(PitRoute.ACTOR):
+			var a:Dictionary=car[PitRoute.ACTOR]
+			var r:Dictionary=pit_net.spurs[str(car.team)] if a.phase in ["DOCK","SERVICE","RELEASE","UNDOCK"] else pit_net.pit
+			var s:int=int(a.spur_mm) if a.phase in ["DOCK","SERVICE","RELEASE","UNDOCK"] else int(a.s_mm)
+			var row:Dictionary=targets[int(car.id)]
+			row["physical_pit"]=true
+			row["pit_position"]=PitTopo.point_at(r,s)*float(pit_net.profile_scale_milli)/1000000.0
+			row["pit_direction"]=(PitTopo.point_at(r,s+1000)-PitTopo.point_at(r,s-1000)).normalized()
+			row["pit_stage"]="service" if a.phase=="SERVICE" else ("safety_hold" if a.phase=="RELEASE" else ("queue" if a.phase=="QUEUE" else "exit"))
+			row["race_lane"]=0.0
 func _process(delta:float)->void:
 	if not is_visible_in_tree() or total<=0:return
 	if targets.is_empty():
@@ -70,6 +100,10 @@ func _process(delta:float)->void:
 			row.progress=lerpf(float(old.progress),float(row.progress),alpha)
 			row.race_lane=lerpf(float(old.race_lane),float(row.race_lane),alpha)
 		row.route_point=point(float(row.progress)); row.route_direction=(point(float(row.progress)+0.0008)-point(float(row.progress)-0.0008)).normalized()
+		if bool(row.get("physical_pit",false)):
+			row.route_point=row.pit_position
+			if bool(old.get("physical_pit",false)):row.route_point=Vector2(old.pit_position).lerp(Vector2(row.pit_position),alpha)
+			row.route_direction=row.pit_direction
 		field.append(row)
 		if int(id)==selected_id: selected=row
 	track_3d.set_race_cars(field,selected_id,delta)
