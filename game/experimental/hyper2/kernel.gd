@@ -20,6 +20,7 @@ const PitStrategy = preload("res://experimental/hyper2/pit_strategy_3061.gd")
 const RaceControl = preload("res://experimental/hyper2/race_control_306.gd")
 const Style = preload("res://experimental/hyper2/racecraft_305.gd")
 const Tyres = preload("res://experimental/hyper2/tyres_304.gd")
+const WetDriver3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 const Wet = preload("res://experimental/hyper2/wet_303.gd")
 const Geometry = preload("res://experimental/hyper2/geometry_302.gd")
 const Energy = preload("res://experimental/hyper2/energy_301.gd")
@@ -92,8 +93,12 @@ func step_tick() -> bool:
 		if int(state.hyper_evolution_revision)>=GEOMETRY_REV:radius=Geometry.radius_at(state.track_profile,int(state.lap_length_mm),int(own[0]))
 		var probability: float=Intelligence.risk(car,int(state.water_microns),radius,front_gap)*0.2
 		if car.has(Wet.KEY):probability=clampf(probability*Wet.risk_multiplier(car[Wet.KEY],int(state.water_microns)),0.0,0.0009)
+		if int(state.hyper_evolution_revision)==WET_RACECRAFT_REV:probability=WetDriver3064.driver_probability(probability,car,int(state.water_microns))
 		var next_tick: int=int(state.tick)+1
-		if probability>0.0 and Intelligence.sample(int(state.seed),int(car.id),next_tick,1,1)<probability:
+		var occurred:bool=probability>0.0 and Intelligence.sample(int(state.seed),int(car.id),next_tick,1,1)<probability
+		if car.has(Wet.KEY) and wet_racecraft_audit.has("enabled"):
+			WetDriver3064.record_risk(wet_racecraft_audit,car,int(state.water_microns),probability,occurred)
+		if occurred:
 			e.error_kind=Intelligence.choose_kind(radius,int(state.water_microns),Intelligence.sample(int(state.seed),int(car.id),next_tick,1,2))
 			var severity: float=Intelligence.sample(int(state.seed),int(car.id),next_tick,1,3)
 			e.error_total=10+int(severity*18.0)+(25 if e.error_kind=="SPIN" else 0); e.error_left=e.error_total; e.error_ref_speed=int(car.dynamics.speed_mm_s); e.error_count=int(e.error_count)+1; e.cooldown=100
