@@ -103,6 +103,33 @@ func run()->void:
 	live.step_ticks(950);var live_copy=K.new();ck(live_copy.restore(live.checkpoint()),"live prevention checkpoint")
 	live.step_ticks(50);live_copy.step_ticks(50)
 	ck(live.sporting_hash()==live_copy.sporting_hash(),"live prevention deterministic continuation")
+	# Forensic observation must preserve the sporting hash and capture crossings
+	# inside an existing episode, not merely at episode creation.
+	var forensic:Dictionary={"enabled":true}
+	var aa:Dictionary=rear_car.duplicate(true);var bb:Dictionary=front_car.duplicate(true)
+	aa.dynamics.distance_mm=10000;bb.dynamics.distance_mm=16000
+	aa.mega_30.lateral_mm=0;bb.mega_30.lateral_mm=0
+	aa.racecraft.lane="CENTER";bb.racecraft.lane="CENTER"
+	var field:Array=[aa,bb]
+	var ledger2:Dictionary=C.initial()
+	C.begin_forensics(forensic,field,0)
+	C.apply_caps(field,LAP,ledger2,forensic);C.plan_forensics(forensic,field,1,0)
+	var initial_rows:Dictionary=C.snapshot(field)
+	aa.dynamics.distance_mm=12000
+	C.observe(ledger2,initial_rows,C.snapshot(field),LAP,1,forensic)
+	ck(int(forensic.get("count",0))==0,"forensics excludes mere overlap entry")
+	C.begin_forensics(forensic,field,0)
+	C.apply_caps(field,LAP,ledger2,forensic);C.plan_forensics(forensic,field,2,0)
+	initial_rows=C.snapshot(field);aa.dynamics.distance_mm=18000
+	C.observe(ledger2,initial_rows,C.snapshot(field),LAP,2,forensic)
+	C.finish_forensics(forensic,field,2)
+	ck(int(forensic.get("count",0))==1 and ledger2.crossing_samples==1 and ledger2.total==1,"forensics retains crossing inside episode")
+	ck(forensic.get("rows",[]).size()==1 and forensic.rows[0].already_active and forensic.rows[0].has_all(["a_settled","b_settled"]),"individual evidence complete")
+	var observe_a=K.new();var observe_b=K.new()
+	ck(observe_a.initialize(live_s) and observe_b.initialize(live_s),"forensic parity initialization")
+	observe_a.contact_forensics={"enabled":true}
+	observe_a.step_ticks(300);observe_b.step_ticks(300)
+	ck(observe_a.sporting_hash()==observe_b.sporting_hash(),"external forensic state does not change simulation")
 	var ui=UI.instantiate();root.add_child(ui);await process_frame
 	ui.wet_racecraft_choice.button_pressed=true;ui.contact_choice.button_pressed=true
 	ck(not ui.wet_racecraft_choice.button_pressed,"exclusive mode")

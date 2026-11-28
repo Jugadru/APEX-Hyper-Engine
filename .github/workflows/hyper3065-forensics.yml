@@ -1,0 +1,100 @@
+name: Hyper 3.0.6.5 residual crossing forensics
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'game/**'
+      - '.github/workflows/hyper3065-forensics.yml'
+      - 'docs/HYPER3065_FORENSICS.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  forensics:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - track: ITA
+            weather: Seco
+            crossings: 13
+            hash: ea5a4779d5eb1a9d27281bef526f21a4e5834c3f68e751513781f3c11c40d735
+          - track: GBR
+            weather: Variável
+            crossings: 6
+            hash: 512d42008bbcef10da0517c187c6d34b28af953100607155962178e77e401a46
+          - track: GBR
+            weather: Chuva intensa
+            crossings: 3
+            hash: 44cb26b6e4490b503f98f329ec743ffb845d9619c0a2cc0c53dd9af542dc4f28
+          - track: ESP
+            weather: Seco
+            crossings: 8
+            hash: ff4cd343287b89b3046e245f2d6871208049d8ae3ead8f6ef488db6f88bd3fbf
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify identity and inventory
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 tools/verify_evolution_inventory.py
+          mkdir -p "$RUNNER_TEMP/forensic-user"
+          echo "XDG_DATA_HOME=$RUNNER_TEMP/forensic-user" >> "$GITHUB_ENV"
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Import
+        run: |
+          set -euo pipefail
+          timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > /tmp/import.log 2>&1 || { tail -150 /tmp/import.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' /tmp/import.log; then exit 1; fi
+      - name: Reproduce exact stable race and retain every crossing
+        env:
+          TRACK: ${{ matrix.track }}
+          WEATHER: ${{ matrix.weather }}
+          COUNT: ${{ matrix.crossings }}
+          HASH: ${{ matrix.hash }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results
+          timeout 600s godot --headless --path game --rendering-method gl_compatibility --script res://tests/hyper2/full_race.gd -- "$TRACK" "$WEATHER" hyper3065 seed=2026 contact_forensics 2>&1 | tee ci-results/race.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' ci-results/race.log; then exit 1; fi
+          python3 - <<'PY'
+          import os,json
+          from pathlib import Path
+          from collections import Counter
+          lines=Path("ci-results/race.log").read_text().splitlines()
+          def parse(tag):
+              return [json.loads(x[len(tag)+1:]) for x in lines if x.startswith(tag+" ")]
+          reports=parse("CONTACT_FORENSICS")
+          rows=parse("CONTACT_CROSSING_DETAIL")
+          races=parse("HYPER_FULL")
+          assert len(reports)==len(races)==1
+          report,race=reports[0],races[0]
+          assert report["status"]=="PASS" and race["status"]=="PASS"
+          assert race["hash"]==report["hash"]==os.environ["HASH"], "sporting state altered"
+          assert len(rows)==report["count"]==int(os.environ["COUNT"]), "crossing accounting mismatch"
+          assert len({(r["tick"],r["a"],r["b"]) for r in rows})==len(rows)
+          counts=Counter(tag for r in rows for tag in r["tags"])
+          assert dict(counts)==report["tags"]
+          for r in rows:
+              assert r["hit"]["evidence"]=="CENTER_CROSSING"
+              assert r["a_before"]["id"]==r["a_settled"]["id"]==r["a"]
+              assert r["b_before"]["id"]==r["b_settled"]["id"]==r["b"]
+          Path("ci-results/crossings.json").write_text(json.dumps({"report":report,"rows":rows},ensure_ascii=False,indent=2))
+          print("CONTACT_FORENSICS_VERIFIED "+json.dumps(report,ensure_ascii=False))
+          PY
+      - name: Retain individual evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crossing-forensics-${{ matrix.track }}-${{ matrix.crossings }}
+          path: ci-results/
+          if-no-files-found: error
+          retention-days: 7

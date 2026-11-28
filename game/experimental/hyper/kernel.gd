@@ -4,6 +4,7 @@ const ContactAudit3065 = preload("res://experimental/hyper2/contact_3065.gd")
 const WetAudit3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 # External test-only telemetry, not part of sporting state or checkpoint.
 var wet_racecraft_audit:Dictionary={}
+var contact_forensics:Dictionary={}
 const Resolver = preload("res://experimental/hyper/traffic.gd")
 const Control306 = preload("res://experimental/hyper2/race_control_306.gd")
 const Stewards3063 = preload("res://experimental/hyper2/race_stewards_3063.gd")
@@ -70,7 +71,8 @@ func step_tick() -> bool:
 		car.racecraft = action.states[id]
 		car.traffic_speed_cap_mm_s = int(action.speed_caps[id])
 		if not control_snapshot.is_empty():car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),int(control_snapshot.caps.get(id,Control306.CAP_MM_S)))
-	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY])
+	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY],contact_forensics)
+	if state.has(ContactAudit3065.KEY) and contact_forensics.has("enabled"):ContactAudit3065.plan_forensics(contact_forensics,state.cars,int(state.tick)+1,int(state.water_microns))
 	_wake_grid(action.wake_gaps)
 	for car in state.cars:
 		Env.drs_update(car,state.hyper_drs_zones,int(action.physical_front_gaps.get(int(car.id),state.lap_length_mm)),int(state.water_microns))

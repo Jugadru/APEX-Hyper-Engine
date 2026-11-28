@@ -55,7 +55,7 @@ static func sweep(a0:Array,a1:Array,b0:Array,b1:Array,lap:int)->Dictionary:
 	var evidence:String="CENTER_CROSSING" if crossed else ("INITIAL_OVERLAP" if enter==0 else "BOUNDARY_ENTRY")
 	return {"evidence":evidence,"start_long_mm":longitudinal,"end_long_mm":end_long,"enter_ppm":enter,"exit_ppm":leave,"kind":"INITIAL_OVERLAP" if enter==0 else ("LONGITUDINAL" if int(ix[0])>int(iy[0]) else ("LATERAL" if int(iy[0])>int(ix[0]) else "COMBINED")),"relative_long_mm_s":absi(dx)*5,"relative_lat_mm_s":absi(dy)*5,"end_overlap":leave==FRACTION}
 
-static func observe(x:Dictionary,before:Dictionary,after:Dictionary,lap:int,tick:int)->void:
+static func observe(x:Dictionary,before:Dictionary,after:Dictionary,lap:int,tick:int,audit:Dictionary={})->void:
 	var rows:Array=[]
 	for id in before:
 		if not after.has(id):continue
@@ -79,7 +79,9 @@ static func observe(x:Dictionary,before:Dictionary,after:Dictionary,lap:int,tick
 		var pair:Array=pairs[key];var a:int=int(pair[0]);var b:int=int(pair[1])
 		var hit:Dictionary=sweep(before[a],after[a],before[b],after[b],lap)
 		if hit.is_empty():continue
-		if hit.evidence=="CENTER_CROSSING":x.crossing_samples=int(x.crossing_samples)+1
+		if hit.evidence=="CENTER_CROSSING":
+			x.crossing_samples=int(x.crossing_samples)+1
+			if audit.has("enabled"):record_crossing(audit,hit,a,b,before,after,lap,tick,x.active.has(key))
 		if bool(hit.end_overlap):active[key]=pair
 		if x.active.has(key) and int(hit.enter_ppm)==0:continue
 		x.total=int(x.total)+1
@@ -160,7 +162,7 @@ static func brake_available(car:Dictionary)->int:
 	# With no prior wheel sample use conservative 6 m/s².
 	return 6000 if int(d.tyres_304.normal_n)<=0 else clampi(force*1000/mass,1500,18000)
 
-static func apply_caps(roster:Array,lap:int,x:Dictionary)->void:
+static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={})->void:
 	if not bool(x.prevention):return
 	var rows:Array=[]
 	for car in roster:
@@ -171,6 +173,7 @@ static func apply_caps(roster:Array,lap:int,x:Dictionary)->void:
 		var car:Dictionary=rows[i][2]
 		var original:int=int(car.traffic_speed_cap_mm_s)
 		var cap:int=original
+		var binding:int=-1
 		var speed:int=int(car.dynamics.speed_mm_s)
 		for offset in range(1,rows.size()):
 			var j:int=(i+offset)%rows.size()
@@ -181,8 +184,71 @@ static func apply_caps(roster:Array,lap:int,x:Dictionary)->void:
 			if not corridors_conflict(car,lead):continue
 			# Only use observed deceleration, not future commands.
 			var v:int=maxi(0,int(lead.dynamics.speed_mm_s)+mini(0,int(lead.dynamics.dynamics_23.accel_mm_s2))/5)
-			cap=mini(cap,rear_cap(gap,v,brake_available(car),int(car.evolution.reaction_ticks)*200))
+			var proposed:int=rear_cap(gap,v,brake_available(car),int(car.evolution.reaction_ticks)*200)
+			if proposed<cap:cap=proposed;binding=int(lead.id)
+		if audit.has("enabled"):
+			audit.plan[int(car.id)]={"original_cap":original,"selected_cap":cap,"binding_id":binding,"brake_estimate":brake_available(car)}
 		if cap<original:
 			car.traffic_speed_cap_mm_s=cap
 			x.cap_samples=int(x.cap_samples)+1
 			if cap<speed:x.brake_demands=int(x.brake_demands)+1
+
+# External opt-in forensic telemetry. Never stored in state/checkpoints.
+# Keep only current pre-tick / plan rows plus last pit-exit tick per actor.
+static func forensic_row(car:Dictionary)->Dictionary:
+	var d:Dictionary=car.dynamics
+	var e:Dictionary=car.evolution
+	return {"id":int(car.id),"name":str(car.name),"distance_mm":int(d.distance_mm),"lateral_mm":int(car.mega_30.lateral_mm),"speed_mm_s":int(d.speed_mm_s),"accel_mm_s2":int(d.dynamics_23.accel_mm_s2),"target_mm_s":int(d.dynamics_23.target_mm_s),"brake_limit_n":int(d.tyres_304.brake_limit_n),"brake_used_n":int(d.last_brake_n),"mass_kg":int(d.dry_mass_kg)+int(d.fuel_g)/1000,"tire":str(car.tire),"wear_micro":int(d.wear_micro),"lane":str(car.racecraft.lane),"phase":str(car.racecraft.phase),"target_id":int(car.racecraft.target_id),"pit_stage":str(car.pit_stage),"error_left":int(e.error_left),"error_kind":str(e.error_kind),"reaction_ticks":int(e.reaction_ticks),"neutral":bool(car.mega_30.neutral),"lap":int(car.laps_done),"finished":bool(car.finished),"progress_units":int(car.progress_units)}
+
+static func begin_forensics(audit:Dictionary,roster:Array,control:int)->void:
+	audit["before"]={};audit["plan"]={};audit["planned"]={};audit["control_before"]=control
+	if not audit.has("last_exit"):audit["last_exit"]={}
+	for car in roster:audit.before[int(car.id)]=forensic_row(car)
+
+static func plan_forensics(audit:Dictionary,roster:Array,tick:int,water:int)->void:
+	audit["water"]=water
+	for car in roster:
+		var id:int=int(car.id)
+		audit.planned[id]=forensic_row(car)
+		if str(audit.before[id].pit_stage)!="TRACK" and str(car.pit_stage)=="TRACK":
+			audit.last_exit[id]=tick
+
+static func record_crossing(audit:Dictionary,hit:Dictionary,a:int,b:int,before:Dictionary,after:Dictionary,lap:int,tick:int,already_active:bool)->void:
+	# Keep each crossing sample, even in an existing overlap episode.
+	var ar:Dictionary=audit.before.get(a,{})
+	var br:Dictionary=audit.before.get(b,{})
+	var ap:Dictionary=audit.planned.get(a,{})
+	var bp:Dictionary=audit.planned.get(b,{})
+	var ac:Dictionary=audit.plan.get(a,{})
+	var bc:Dictionary=audit.plan.get(b,{})
+	var rear:int=a if int(hit.start_long_mm)>0 else b
+	var front:int=b if rear==a else a
+	var rp:Dictionary=audit.planned.get(rear,{})
+	var fp:Dictionary=audit.planned.get(front,{})
+	var rc:Dictionary=audit.plan.get(rear,{})
+	var tags:Array[String]=[]
+	var age_a:int=tick-int(audit.last_exit.get(a,-1000000))
+	var age_b:int=tick-int(audit.last_exit.get(b,-1000000))
+	if mini(age_a,age_b)<=10:tags.append("recent_pit_exit")
+	if int(audit.control_before)>0:tags.append("neutralized")
+	if int(ar.get("error_left",0))>0 or int(br.get("error_left",0))>0 or int(ap.get("error_left",0))>0 or int(bp.get("error_left",0))>0:tags.append("driver_error_active")
+	if int(after[a][1])!=int(before[a][1]) or int(after[b][1])!=int(before[b][1]):tags.append("lateral_motion")
+	if absi(int(hit.start_long_mm))<=LENGTH_MM:tags.append("initial_longitudinal_overlap")
+	if not rc.is_empty() and int(rc.selected_cap)<int(rp.speed_mm_s):tags.append("rear_brake_demand")
+	if int(fp.get("accel_mm_s2",0))<0:tags.append("leader_prior_deceleration")
+	if int(rc.get("binding_id",-1))==front:tags.append("pair_binding_cap")
+	if absi(int(ar.get("distance_mm",0))-int(br.get("distance_mm",0)))>lap/2:tags.append("wrapped_lap_traffic")
+	var row:Dictionary={"tick":tick,"a":a,"b":b,"rear":rear,"front":front,"hit":hit.duplicate(true),"already_active":already_active,"water":int(audit.water),"control_before":int(audit.control_before),"tags":tags,"a_before":ar,"b_before":br,"a_plan":ap,"b_plan":bp,"a_cap":ac,"b_cap":bc,"a_after_motion":after[a],"b_after_motion":after[b],"a_pit_exit_age":age_a,"b_pit_exit_age":age_b}
+	audit["count"]=int(audit.get("count",0))+1
+	if not audit.has("rows"):audit["rows"]=[]
+	if audit.rows.size()<1024:audit.rows.append(row)
+	else:audit["dropped"]=int(audit.get("dropped",0))+1
+
+static func finish_forensics(audit:Dictionary,roster:Array,tick:int)->void:
+	var rows:Array=audit.get("rows",[])
+	for i in range(rows.size()-1,-1,-1):
+		var row:Dictionary=rows[i]
+		if int(row.tick)!=tick:break
+		for car in roster:
+			if int(car.id)==int(row.a):row["a_settled"]=forensic_row(car)
+			elif int(car.id)==int(row.b):row["b_settled"]=forensic_row(car)

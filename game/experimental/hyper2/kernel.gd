@@ -70,6 +70,7 @@ func step_tick() -> bool:
 	if not initialized or bool(state.finished) or int(state.tick)>=MAX_TICKS: return false
 	var contact_enabled:bool=int(state.hyper_evolution_revision)>=CONTACT_REV
 	var contact_before:Dictionary=Contact3065.snapshot(state.cars) if contact_enabled else {}
+	if contact_enabled and contact_forensics.has("enabled"):Contact3065.begin_forensics(contact_forensics,state.cars,int(state.mega_control.remaining))
 	var mega:bool=int(state.hyper_evolution_revision)>=MEGA_REV
 	var old_distances:Dictionary={}
 	if mega:
@@ -166,7 +167,8 @@ func step_tick() -> bool:
 		if not bool(state.finished) and state.cars.all(func(actor:Dictionary)->bool:return bool(actor.finished)):
 			state.finished=true;_event("race_finished",-1)
 	if contact_enabled:
-		Contact3065.observe(state[Contact3065.KEY],contact_before,Contact3065.snapshot(state.cars),int(state.lap_length_mm),int(state.tick))
+		Contact3065.observe(state[Contact3065.KEY],contact_before,Contact3065.snapshot(state.cars),int(state.lap_length_mm),int(state.tick),contact_forensics)
+		if contact_forensics.has("enabled"):Contact3065.finish_forensics(contact_forensics,state.cars,int(state.tick))
 	return true
 
 # Audit-only candidate must reproduce every legacy state byte after normalization.
