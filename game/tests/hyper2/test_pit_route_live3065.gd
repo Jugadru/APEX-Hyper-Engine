@@ -83,6 +83,26 @@ func run()->void:
 	ck(P.entry_cap(entering,net,blocked_entry)<P.entry_cap(entering,net),"entry queue is anticipated before route switch")
 	var far_entry:Array=[{"id":opponent.id,"route":"pit","s_mm":500000,"speed_mm_s":0}]
 	ck(P.entry_cap(entering,net,far_entry)==P.entry_cap(entering,net),"distant pit traffic does not block entry")
+	# Reproduce the circular wait: serviced car holds the garage, teammate
+	# waits at its upstream entrance. Neither may be teleported or time-released.
+	var serviced:Dictionary=subject.duplicate(true)
+	var queued:Dictionary=opponent.duplicate(true);queued.team=serviced.team
+	var queue_x:Dictionary=P.initial(net)
+	for actor_car in [serviced,queued]:
+		actor_car.pit_requested_lap=1;actor_car.pit_target=str(actor_car.tire)
+		actor_car.dynamics.distance_mm=int(net.track_entry_mm);actor_car.dynamics.speed_mm_s=0
+		P.enter(actor_car,queue_x)
+	serviced[P.ACTOR].phase="RELEASE";serviced[P.ACTOR].s_mm=int(spur.in_mm)
+	serviced[P.ACTOR].spur_mm=int(spur.dock_mm);serviced.pit_stage="PIT_OUT"
+	queued[P.ACTOR].phase="QUEUE";queued[P.ACTOR].s_mm=int(spur.in_mm);queued.pit_stage="PIT_WAIT"
+	var queue_roster:Array=[serviced,queued]
+	var cleared:bool=false
+	for i in range(300):
+		var queue_field:Array=P.freeze(queue_roster)
+		for actor_car in queue_roster:
+			if actor_car.has(P.ACTOR):P.advance(actor_car,queue_x,queue_field,queue_roster)
+		if serviced[P.ACTOR].phase=="OUT" and queued[P.ACTOR].phase=="DOCK":cleared=true;break
+	ck(cleared and queue_x.hard_stop_samples==0 and queue_x.unsafe_releases==0,"double stack cycle makes progress without forced release")
 	var replay=K.new();var mirror=K.new()
 	ck(replay.initialize(esp) and mirror.initialize(esp),"network replay initialization")
 	replay.step_ticks(400);mirror.step_ticks(400)
