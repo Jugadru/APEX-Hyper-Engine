@@ -108,6 +108,13 @@ func run() -> void:
 		var pv:bool=K.PitRoute3065.valid(p,k.state.track_profile,int(k.state.lap_length_mm),str(k.state.track_code),k.state.cars,int(k.state.tick))
 		var stats:Dictionary=p.duplicate();stats.erase("net");stats["status"]="PASS" if pv else "FAIL"
 		stats["pit_length_mm"]=p.net.pit.length_mm;stats["entry_track_mm"]=p.net.track_entry_mm;stats["exit_track_mm"]=p.net.track_exit_mm
+		var actors:Array=[]
+		for car in k.state.cars:
+			if car.has(K.PitRoute3065.ACTOR):
+				var actor:Dictionary=car[K.PitRoute3065.ACTOR].duplicate(true)
+				actor["id"]=int(car.id);actor["team"]=str(car.team);actor["pit_stage"]=str(car.pit_stage)
+				actors.append(actor)
+		print("PIT_NETWORK_ACTIVE "+JSON.stringify(actors))
 		print("PIT_NETWORK_AUDIT "+JSON.stringify(stats))
 		ok=ok and pv
 	quit(0 if ok else 1)
