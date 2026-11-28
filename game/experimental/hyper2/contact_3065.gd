@@ -233,7 +233,9 @@ static func queue_cap(gap:int,leader_speed:int,brake:int,reaction_ms:int)->int:
 	var free:int=maxi(0,gap-BUFFER_MM-2000)
 	var leader_stop:int=v*v/36000
 	var reserve:int=a*clampi(reaction_ms+400,600,1000)/1000
-	return clampi(D.isqrt(reserve*reserve+2*a*(free+leader_stop))-reserve,0,MAX_SPEED)
+	var cap:int=clampi(D.isqrt(reserve*reserve+2*a*(free+leader_stop))-reserve,0,MAX_SPEED)
+	# Integer-resolution standstill target, not an actual speed clamp.
+	return 0 if cap<50 else cap
 
 static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={},network:Dictionary={},steps:Dictionary={})->void:
 	if not bool(x.prevention):return
