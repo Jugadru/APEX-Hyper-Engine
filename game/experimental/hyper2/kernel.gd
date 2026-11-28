@@ -40,7 +40,7 @@ func initialize(scenario: Dictionary) -> bool:
 		state.hyper_evolution_revision=WET_RACECRAFT_REV if bool(scenario.get("hyper3064_physics",false)) else (STEWARDS_REV if bool(scenario.get("hyper3063_physics",false)) else (SECTOR_REV if bool(scenario.get("hyper3062_physics",false)) else (STRATEGY_REV if bool(scenario.get("hyper3061_physics",false)) else (CONTROL_REV if bool(scenario.get("hyper306_physics",false)) else (RACECRAFT_REV if bool(scenario.get("hyper305_physics",false)) else (TYRE_REV if bool(scenario.get("hyper304_physics",false)) else (WET_REV if bool(scenario.get("hyper303_physics",false)) else GEOMETRY_REV)))))));state.track_profile=route
 	if bool(scenario.get("hyper3065_physics",false)):
 		state.hyper_evolution_revision=CONTACT_REV
-		state[Contact3065.KEY]=Contact3065.initial()
+		state[Contact3065.KEY]=Contact3065.initial(not bool(scenario.get("hyper3065_shadow",false)))
 	if int(state.hyper_evolution_revision)>=WET_REV:state["wet_attack_reasons"]=Wet.counters()
 	if int(state.hyper_evolution_revision)>=MEGA_REV:state["mega_control"]=Mega.control()
 	if int(state.hyper_evolution_revision)>=CONTROL_REV:state[RaceControl.KEY]=RaceControl.initial()
