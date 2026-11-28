@@ -12,7 +12,7 @@ func ck(ok:bool,label:String)->void:
 	if not ok:failures.append(label);printerr("FAIL ",label)
 func _initialize()->void:call_deferred("run")
 func run()->void:
-	var s:Dictionary=S.create("GBR","Chuva intensa",2026);s.hyper3064_physics=true;s.hyper_errors_enabled=false
+	var s:Dictionary=S.create("GBR","Chuva intensa",2026);s.hyper3064_physics=true
 	var k=K.new();ck(k.initialize(s) and int(k.state.hyper_evolution_revision)==15,"rev15 init")
 	var car:Dictionary=k.state.cars[0].duplicate(true)
 	var defender:Dictionary=k.state.cars[1].duplicate(true)
@@ -60,6 +60,27 @@ func run()->void:
 		blocker.finished=false;blocker.pit_stage="TRACK";blocker.pace="Conservar";blocker.racecraft=T.initial_state();blocker.dynamics.distance_mm=100000;blocker.dynamics.speed_mm_s=40000
 	left.racecraft.lane="LEFT";right.racecraft.lane="RIGHT"
 	ck(T.plan([car,defender,left,right],profile,lap,10,5000,true).states[int(car.id)].phase!="ATTACK","occupied corridors block close-follow attack")
+	# Equal vehicle and conditions: only wet ability differs.
+	var low:Dictionary=car.duplicate(true);var high:Dictionary=car.duplicate(true)
+	for row in [low,high]:
+		row.driver.fatigue=0;row.wet_303.observed_water=3500;row.wet_303.confidence=1000;row.mega_30.neutral=false
+	low.wet_303.wet_skill=60;low.wet_303.control=60
+	high.wet_303.wet_skill=95;high.wet_303.control=95
+	var base:float=0.0003
+	var low_p:float=W.driver_probability(base,low,3500)
+	var high_p:float=W.driver_probability(base,high,3500)
+	ck(low_p>base and high_p<base and low_p>high_p,"wet ability separates error risk")
+	ck(W.driver_probability(base,low,0)==base and W.driver_probability(base,high,700)==base,"dry and threshold parity")
+	ck(W.driver_probability(0.0,low,3500)==0.0,"no error where base probability is zero")
+	ck(W.driver_probability(0.0009,low,6000)<=0.0009,"existing probability cap")
+	ck(W.driver_probability(base,high,3500)<W.driver_probability(base,high,2200),"stronger skill effect with water in this controlled case")
+	high.driver.fatigue=800;ck(W.driver_probability(base,high,3500)>high_p,"fatigue raises risk")
+	high.driver.fatigue=0;high.wet_303.observed_water=1000;high.wet_303.confidence=500
+	ck(W.driver_probability(base,high,3500)>high_p,"weather uncertainty raises risk")
+	high.mega_30.neutral=true;ck(W.driver_probability(base,high,3500)==base,"neutralization keeps existing error probability")
+	var risk_audit:Dictionary={"enabled":true}
+	W.record_risk(risk_audit,low,3500,low_p,true);W.record_risk(risk_audit,high,3500,high_p,false)
+	ck(int(risk_audit.get("risk_exposure:wet:low",0))==1 and int(risk_audit.get("driver_errors:wet:low",0))==1 and int(risk_audit.get("risk_nano:wet:low",0))>int(risk_audit.get("risk_nano:wet:high",0)),"risk exposure and error accounting")
 	var mirror=K.new();ck(mirror.initialize(s),"audit parity mirror")
 	k.wet_racecraft_audit={"enabled":true}
 	var replay=R.new();replay.attach(k)
@@ -67,6 +88,13 @@ func run()->void:
 	mirror.step_ticks(900)
 	ck(k.sporting_hash()==mirror.sporting_hash(),"audit excluded from sporting state")
 	ck(int(k.wet_racecraft_audit.get("attempts",0))==int(k.state.racecraft_attempts) and int(k.wet_racecraft_audit.get("passes",0))==int(k.state.racecraft_passes),"audit reconciles sporting totals")
+	var exposure:int=0;var audit_errors:int=0;var errors:int=0
+	for key in k.wet_racecraft_audit:
+		if str(key).begins_with("risk_exposure:"):exposure+=int(k.wet_racecraft_audit[key])
+		if str(key).begins_with("driver_errors:"):audit_errors+=int(k.wet_racecraft_audit[key])
+	for row in k.state.cars:errors+=int(row.evolution.error_count)
+	ck(exposure>0 and audit_errors==errors,"live kernel driver risk audit")
+	ck(int(k.wet_racecraft_audit.get("follow_commits",0))==0,"candidate B inactive in live kernel")
 	var copy=K.new();ck(copy.restore(k.checkpoint()),"checkpoint")
 	var sought=replay.seek(900);ck(sought!=null and sought.sporting_hash()==k.sporting_hash(),"replay")
 	k.step_ticks(50);copy.step_ticks(50);ck(k.sporting_hash()==copy.sporting_hash(),"continuation")
