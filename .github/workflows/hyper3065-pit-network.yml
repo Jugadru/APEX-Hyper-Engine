@@ -92,9 +92,11 @@ jobs:
           assert p["unsafe_releases"]==0,"unresolved garage merge conflict"
           assert p["fast_lane_overlap_samples"]==0,"physical pit lane overlap"
           assert not p["fault_kinds"],"unresolved pit motion faults"
+          assert p["schema"]==4 and p["queue_cap_samples"]>0,"new queue prevention was not exercised"
           assert 0.90<=new["ticks"]/old["ticks"]<=1.10,"race pacing regression"
           assert new["passes"]>0
           assert b["tags"].get("recent_pit_exit",0)<a["tags"].get("recent_pit_exit",0),"pit-associated crossings not improved"
+          assert b["tags"].get("recent_pit_exit",0)==0,"pit-associated crossings returned after REV3G"
           assert b["count"]<a["count"],"total crossings not improved"
           assert ob["total"]<=oa["total"],"overlaps increased"
           print("PIT_NETWORK_CALIBRATION_PASS")
