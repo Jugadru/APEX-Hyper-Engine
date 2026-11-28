@@ -27,6 +27,7 @@ func run() -> void:
 	if "hyper3064" in args: scenario.hyper3064_physics=true
 	if "hyper3065" in args or "hyper3065shadow" in args: scenario.hyper3065_physics=true
 	if "hyper3065shadow" in args:scenario.hyper3065_shadow=true
+	if "hyper3065pit" in args:scenario.hyper3065_physics=true;scenario.hyper3065_pit_release=true
 	if not k.initialize(scenario): quit(1); return
 	if "wet_audit" in args:k.wet_racecraft_audit={"enabled":true}
 	if "contact_forensics" in args:k.contact_forensics={"enabled":true}
@@ -102,4 +103,9 @@ func run() -> void:
 				print("CONTACT_CROSSING_DETAIL "+JSON.stringify(row))
 			print("CONTACT_FORENSICS "+JSON.stringify({"status":"PASS" if consistent else "FAIL","count":rows.size(),"tags":counts,"track":code,"weather":weather,"seed":race_seed,"hash":k.sporting_hash()}))
 			ok=ok and consistent
+	if k.state.has("pit_release_3065"):
+		var release:Dictionary=k.state.pit_release_3065
+		var valid_release:bool=K.PitRelease3065.valid(release,k.state.cars,int(k.state.tick))
+		print("PIT_RELEASE_AUDIT "+JSON.stringify({"status":"PASS" if valid_release else "FAIL","held_ticks":release.held_ticks,"released":release.released,"max_hold_ticks":release.max_hold_ticks,"waiting":release.waiting.size()}))
+		ok=ok and valid_release
 	quit(0 if ok else 1)
