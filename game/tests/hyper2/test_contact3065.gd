@@ -130,6 +130,26 @@ func run()->void:
 	observe_a.contact_forensics={"enabled":true}
 	observe_a.step_ticks(300);observe_b.step_ticks(300)
 	ck(observe_a.sporting_hash()==observe_b.sporting_hash(),"external forensic state does not change simulation")
+	var P=K.PitRelease3065
+	var exiting:Dictionary={"id":1,"finished":false,"pit_stage":"PIT_OUT","hyper":{"pit_remaining":0},"dynamics":{"distance_mm":200000,"speed_mm_s":0}}
+	var approaching:Dictionary={"id":2,"finished":false,"pit_stage":"TRACK","hyper":{"pit_remaining":0},"dynamics":{"distance_mm":150000,"speed_mm_s":40000}}
+	var release:Dictionary=P.initial()
+	ck(not P.request(release,exiting,[exiting,approaching],LAP) and release.held_ticks==1,"hold on approaching traffic")
+	ck(P.valid(release,[exiting,approaching],1),"valid waiting state")
+	approaching.dynamics.distance_mm=220000
+	ck(P.request(release,exiting,[exiting,approaching],LAP) and release.released==1 and release.waiting.is_empty(),"release after clearance")
+	exiting.dynamics.distance_mm=10000;approaching.dynamics.distance_mm=LAP-30000
+	ck(not P.clearance(exiting,[exiting,approaching],LAP),"wrapped rear traffic")
+	approaching.dynamics.distance_mm=10000
+	ck(not P.clearance(exiting,[exiting,approaching],LAP),"equal position blocked")
+	approaching.pit_stage="PIT_OUT"
+	ck(P.clearance(exiting,[exiting,approaching],LAP),"pit actors not on track")
+	var pit_s:Dictionary=live_s.duplicate(true);pit_s.hyper3065_pit_release=true
+	var pit_k=K.new();ck(pit_k.initialize(pit_s) and pit_k.state.has(P.KEY),"isolated pit release opt-in")
+	pit_k.step_ticks(300);var pit_copy=K.new()
+	ck(pit_copy.restore(pit_k.checkpoint()),"pit release checkpoint")
+	pit_k.step_ticks(50);pit_copy.step_ticks(50)
+	ck(pit_k.sporting_hash()==pit_copy.sporting_hash(),"pit release replay")
 	var ui=UI.instantiate();root.add_child(ui);await process_frame
 	ui.wet_racecraft_choice.button_pressed=true;ui.contact_choice.button_pressed=true
 	ck(not ui.wet_racecraft_choice.button_pressed,"exclusive mode")
