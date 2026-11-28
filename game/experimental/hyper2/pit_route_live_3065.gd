@@ -87,7 +87,7 @@ static func build(profile:Array,lap:int,code:String,roster:Array)->Dictionary:
 	return net
 
 static func initial(net:Dictionary)->Dictionary:
-	return {"schema":3,"net":net,"entries":0,"exits":0,"services":0,"prevented_release_ticks":0,"unsafe_releases":0,"merge_yield_ticks":0,"limit_samples":0,"hard_stop_samples":0,"fault_kinds":{},"fault_examples":[],"fast_lane_overlap_samples":0}
+	return {"schema":4,"net":net,"entries":0,"exits":0,"services":0,"prevented_release_ticks":0,"unsafe_releases":0,"merge_yield_ticks":0,"limit_samples":0,"hard_stop_samples":0,"fault_kinds":{},"fault_examples":[],"fast_lane_overlap_samples":0,"lateral_hold_samples":0,"queue_cap_samples":0}
 
 static func enter(car:Dictionary,x:Dictionary)->void:
 	var net:Dictionary=x.net
@@ -327,10 +327,10 @@ static func audit_lane(x:Dictionary,roster:Array)->void:
 			record_fault(x,"PIT_FAST_LANE_OVERLAP",rows[i-1][2],int(rows[i-1][2].speed_mm_s),int(rows[i][2].speed_mm_s))
 
 static func valid(x:Variant,profile:Array,lap:int,code:String,roster:Array,tick:int)->bool:
-	if not x is Dictionary or typeof(x.get("schema"))!=TYPE_INT or x.schema!=3:return false
+	if not x is Dictionary or typeof(x.get("schema"))!=TYPE_INT or x.schema!=4:return false
 	var expected:Dictionary=build(profile,lap,code,roster)
 	if expected.is_empty() or x.get("net")!=expected:return false
-	for key in ["entries","exits","services","prevented_release_ticks","unsafe_releases","merge_yield_ticks","limit_samples","hard_stop_samples","fast_lane_overlap_samples"]:
+	for key in ["entries","exits","services","prevented_release_ticks","unsafe_releases","merge_yield_ticks","limit_samples","hard_stop_samples","fast_lane_overlap_samples","lateral_hold_samples","queue_cap_samples"]:
 		if typeof(x.get(key))!=TYPE_INT or int(x[key])<0 or int(x[key])>tick*30:return false
 	if int(x.exits)>int(x.services) or int(x.services)>int(x.entries):return false
 	if not x.get("fault_kinds") is Dictionary or not x.get("fault_examples") is Array or x.fault_examples.size()>32:return false
