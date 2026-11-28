@@ -278,6 +278,10 @@ static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={},net
 		if queue_bound:network.queue_cap_samples=int(network.queue_cap_samples)+1
 		if audit.has("enabled"):
 			audit.plan[int(car.id)]={"original_cap":original,"selected_cap":cap,"binding_id":binding,"brake_estimate":brake_available(car)}
+			if not network.is_empty():
+				audit.plan[int(car.id)]["queue_bound"]=queue_bound
+				audit.plan[int(car.id)]["preview_mm"]=preview
+				audit.plan[int(car.id)]["lateral_step_mm"]=int(steps.get(int(car.id),0))
 		if cap<original:
 			car.traffic_speed_cap_mm_s=cap
 			x.cap_samples=int(x.cap_samples)+1
