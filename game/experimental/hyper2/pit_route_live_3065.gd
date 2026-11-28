@@ -17,7 +17,8 @@ const ENTRY_BRAKE:=1800
 const ENTRY_TARGET:=21500
 const PLAN_BRAKE:=5500
 const SUBSTEP_MS:=20
-const RELEASE_HORIZON_MS:=4500
+const RELEASE_REACTION_MS:=400
+const ENTRY_QUEUE_PREVIEW:=350000
 const MERGE_HOLD_MM:=12000
 
 static func build(profile:Array,lap:int,code:String,roster:Array)->Dictionary:
@@ -86,7 +87,7 @@ static func build(profile:Array,lap:int,code:String,roster:Array)->Dictionary:
 	return net
 
 static func initial(net:Dictionary)->Dictionary:
-	return {"schema":2,"net":net,"entries":0,"exits":0,"services":0,"prevented_release_ticks":0,"unsafe_releases":0,"merge_yield_ticks":0,"limit_samples":0,"hard_stop_samples":0,"fault_kinds":{},"fault_examples":[],"fast_lane_overlap_samples":0}
+	return {"schema":3,"net":net,"entries":0,"exits":0,"services":0,"prevented_release_ticks":0,"unsafe_releases":0,"merge_yield_ticks":0,"limit_samples":0,"hard_stop_samples":0,"fault_kinds":{},"fault_examples":[],"fast_lane_overlap_samples":0}
 
 static func enter(car:Dictionary,x:Dictionary)->void:
 	var net:Dictionary=x.net
@@ -127,18 +128,35 @@ static func entry_eligible(car:Dictionary,net:Dictionary,lap_number:int)->bool:
 	var gap:int=(lap_number-1)*int(net.lap_mm)+int(net.track_entry_mm)-int(car.dynamics.distance_mm)
 	return gap>0 and int(car.dynamics.speed_mm_s)<=entry_target(maxi(0,gap-22000))
 
-static func entry_cap(car:Dictionary,net:Dictionary)->int:
+static func entry_cap(car:Dictionary,net:Dictionary,field:Array=[])->int:
 	if int(car.pit_requested_lap)<=0 or car.pit_stage!="TRACK":return 106000
 	var entry:int=(int(car.pit_requested_lap)-1)*int(net.lap_mm)+int(net.track_entry_mm)
 	var gap:int=entry-int(car.dynamics.distance_mm)
 	if gap<0:return 106000
-	return entry_target(gap)
+	var cap:int=entry_target(gap)
+	# Approach to the one shared entry lane: include cars already on it and
+	# other pit-bound cars approaching the same entrance. No general track hold.
+	if gap>ENTRY_QUEUE_PREVIEW:return cap
+	for row in field:
+		if int(row.id)==int(car.id):continue
+		var separation:int=-1
+		if row.route=="pit":
+			separation=gap+int(row.s_mm)
+		elif row.route=="main" and int(row.get("requested_lap",0))==int(car.pit_requested_lap):
+			var ahead:int=int(row.distance_mm)-int(car.dynamics.distance_mm)
+			if ahead>0 and ahead<=gap:separation=ahead
+		if separation<0 or separation>ENTRY_QUEUE_PREVIEW:continue
+		# Fixed conservative stopping envelope; do not assume the next car
+		# keeps moving through the connector.
+		var free:int=maxi(0,separation-GAP-3000)
+		cap=mini(cap,D.isqrt(2*ENTRY_BRAKE*free))
+	return cap
 
 static func freeze(roster:Array)->Array:
 	var result:Array=[]
 	for car in roster:
 		if bool(car.finished):continue
-		var row:Dictionary={"id":int(car.id),"team":str(car.team),"route":"main","distance_mm":int(car.dynamics.distance_mm),"speed_mm_s":int(car.dynamics.speed_mm_s),"lateral_mm":int(car.mega_30.lateral_mm)}
+		var row:Dictionary={"id":int(car.id),"team":str(car.team),"route":"main","distance_mm":int(car.dynamics.distance_mm),"speed_mm_s":int(car.dynamics.speed_mm_s),"lateral_mm":int(car.mega_30.lateral_mm),"requested_lap":int(car.pit_requested_lap)}
 		if car.has(ACTOR):
 			var a:Dictionary=car[ACTOR]
 			row["route"]="pit" if a.phase in ["IN","QUEUE","OUT"] else "garage"
@@ -215,7 +233,15 @@ static func release_clear(net:Dictionary,car:Dictionary,field:Array,roster:Array
 	for row in field:
 		if int(row.id)==int(car.id) or row.route!="pit":continue
 		var s:int=int(row.s_mm);var speed:int=int(row.speed_mm_s)
-		if s<=station+GAP and s+speed*RELEASE_HORIZON_MS/1000+ACCEL*RELEASE_HORIZON_MS*RELEASE_HORIZON_MS/2000000>=station-GAP:return false
+		var delta:int=station-s
+		if absi(delta)<GAP:return false
+		if delta<=-GAP:continue
+		# A reservation is a virtual stationary leader at the merge station.
+		# An upstream car may yield only if it already has enough room to
+		# brake. A stopped queue behind a free station must not block release.
+		var reaction:int=speed*RELEASE_REACTION_MS/1000
+		var braking:int=(speed*speed+2*PLAN_BRAKE-1)/(2*PLAN_BRAKE)
+		if delta<GAP+reaction+braking+1000:return false
 	for other in roster:
 		if int(other.id)==int(car.id) or bool(other.finished) or not other.has(ACTOR):continue
 		if other[ACTOR].phase=="UNDOCK" and absi(int(net.spurs[str(other.team)].out_mm)-station)<2*GAP:return false
@@ -301,7 +327,7 @@ static func audit_lane(x:Dictionary,roster:Array)->void:
 			record_fault(x,"PIT_FAST_LANE_OVERLAP",rows[i-1][2],int(rows[i-1][2].speed_mm_s),int(rows[i][2].speed_mm_s))
 
 static func valid(x:Variant,profile:Array,lap:int,code:String,roster:Array,tick:int)->bool:
-	if not x is Dictionary or typeof(x.get("schema"))!=TYPE_INT or x.schema!=2:return false
+	if not x is Dictionary or typeof(x.get("schema"))!=TYPE_INT or x.schema!=3:return false
 	var expected:Dictionary=build(profile,lap,code,roster)
 	if expected.is_empty() or x.get("net")!=expected:return false
 	for key in ["entries","exits","services","prevented_release_ticks","unsafe_releases","merge_yield_ticks","limit_samples","hard_stop_samples","fast_lane_overlap_samples"]:
