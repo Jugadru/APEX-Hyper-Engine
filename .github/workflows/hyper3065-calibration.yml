@@ -1,0 +1,111 @@
+name: Hyper 3.0.6.5 contact observation calibration
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'game/**'
+      - 'tools/**'
+      - '.github/workflows/hyper3065-calibration.yml'
+      - 'docs/HYPER3065_CONTACT.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - track: ITA
+            weather: Seco
+            seed: 2026
+          - track: GBR
+            weather: Variável
+            seed: 2026
+          - track: GBR
+            weather: Chuva intensa
+            seed: 2026
+          - track: ESP
+            weather: Seco
+            seed: 2026
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Isolate test user data
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/hyper-calibration-data"
+          echo "XDG_DATA_HOME=$RUNNER_TEMP/hyper-calibration-data" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and test contracts
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 tools/verify_evolution_inventory.py
+          python3 -m unittest discover -s tools/tests -p test_compare_hyper_gp.py -v
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Import Godot
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > /tmp/import.log 2>&1 || { tail -150 /tmp/import.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' /tmp/import.log; then exit 1; fi
+      - name: Paired complete GP runs
+        shell: bash
+        env:
+          TRACK: ${{ matrix.track }}
+          WEATHER: ${{ matrix.weather }}
+          RACE_SEED: ${{ matrix.seed }}
+        run: |
+          set -euo pipefail
+          for mode in hyper3064 hyper3065shadow hyper3065; do
+            echo "MODE=$mode TRACK=$TRACK WEATHER=$WEATHER SEED=$RACE_SEED"
+            timeout 480s godot --headless --path game --rendering-method gl_compatibility --script res://tests/hyper2/full_race.gd -- "$TRACK" "$WEATHER" "$mode" "seed=$RACE_SEED" 2>&1 | tee "/tmp/$mode.log"
+            if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' "/tmp/$mode.log"; then exit 1; fi
+          done
+          PYTHONPATH=tools python3 - <<'PY'
+          import os, json
+          from pathlib import Path
+          from compare_hyper_gp import load, compare
+          track,weather=os.environ["TRACK"],os.environ["WEATHER"]
+          old,shadow,new=(load("/tmp/"+mode+".log") for mode in ("hyper3064","hyper3065shadow","hyper3065"))
+          seed=int(os.environ["RACE_SEED"])
+          assert old["seed"]==shadow["seed"]==new["seed"]==seed
+          for row in (shadow,new):
+              result=compare(old,row,track,weather)
+              assert result["status"]=="PASS", result["failures"]
+          pinned={
+              ("ITA","Seco"):"aae5166defb37edfb73a3b453837bba86516ba3f96c32bf5a5ca075f18a2ca3d",
+              ("GBR","Chuva intensa"):"66c83dc609cad0a6c4d2e6613d47cbed23656ab55d80e8647735a566d37dc177",
+              ("GBR","Variável"):"d2b216e3aeb8aae6410d73b1b64d9208bd1e12a1e2591eaf4333dbdc16c3bb4e",
+          }
+          if (track,weather) in pinned:
+              assert old["hash"]==pinned[(track,weather)], "rev15 regression"
+          def audit(mode):
+              rows=[json.loads(line.split("CONTACT_AUDIT ",1)[1]) for line in Path("/tmp/"+mode+".log").read_text().splitlines() if line.startswith("CONTACT_AUDIT ")]
+              assert len(rows)==1
+              row=rows[0]
+              assert row["status"]=="PASS" and row["total"]==row["evicted"]+row["retained"]
+              assert sum(row["evidence"].values())==row["total"] and row["skipped_motion"]==0
+              return row
+          a,b=audit("hyper3065shadow"),audit("hyper3065")
+          assert not a["prevention"] and a["cap_samples"]==a["brake_demands"]==0
+          assert a["projected_hash"]==old["hash"], "shadow changed sporting state"
+          for key in ("ticks","complete","retired","stops","passes","attempts","winner"):
+              assert old[key]==shadow[key], key
+          original_counts={("ITA","Seco"):1347,("GBR","Variável"):872,("GBR","Chuva intensa"):116}
+          if (track,weather) in original_counts:
+              assert a["total"]==original_counts[(track,weather)], "raw overlap oracle changed"
+          assert b["prevention"] and b["cap_samples"]>0 and b["brake_demands"]>0, "prevention not exercised"
+          print("HYPER3065_COMPARE "+json.dumps({"track":track,"weather":weather,"seed":seed,"baseline":old,"shadow":shadow,"candidate":new,"shadow_contact":a,"candidate_contact":b},ensure_ascii=False))
+          assert b["total"]<a["total"] if a["total"] else b["total"]==0, "raw overlap count not improved"
+          assert b["crossing_samples"]<a["crossing_samples"] if a["crossing_samples"] else b["crossing_samples"]==0, "center crossings not improved"
+          print("HYPER3065_CALIBRATION_PASS")
+          PY

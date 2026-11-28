@@ -1,5 +1,6 @@
 extends "res://experimental/apex2/driver_kernel_12.gd"
 ## Hyper Evolution: isolated playable successor to Racecraft 1.3.
+const ContactAudit3065 = preload("res://experimental/hyper2/contact_3065.gd")
 const WetAudit3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 # External test-only telemetry, not part of sporting state or checkpoint.
 var wet_racecraft_audit:Dictionary={}
@@ -69,6 +70,7 @@ func step_tick() -> bool:
 		car.racecraft = action.states[id]
 		car.traffic_speed_cap_mm_s = int(action.speed_caps[id])
 		if not control_snapshot.is_empty():car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),int(control_snapshot.caps.get(id,Control306.CAP_MM_S)))
+	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY])
 	_wake_grid(action.wake_gaps)
 	for car in state.cars:
 		Env.drs_update(car,state.hyper_drs_zones,int(action.physical_front_gaps.get(int(car.id),state.lap_length_mm)),int(state.water_microns))
