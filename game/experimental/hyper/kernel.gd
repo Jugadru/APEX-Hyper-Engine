@@ -1,5 +1,6 @@
 extends "res://experimental/apex2/driver_kernel_12.gd"
 ## Hyper Evolution: isolated playable successor to Racecraft 1.3.
+const PitRelease3065 = preload("res://experimental/hyper2/pit_release_3065.gd")
 const ContactAudit3065 = preload("res://experimental/hyper2/contact_3065.gd")
 const WetAudit3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 # External test-only telemetry, not part of sporting state or checkpoint.
@@ -210,6 +211,7 @@ func _pit_service() -> void:
 						h.pit_remaining = int(state.hyper_pit_transit) - int(int(state.hyper_pit_transit) / 2)
 						_event("hyper_pit_serviced", int(car.id), {"compound": str(car.tire), "lap": int(h.last_pit_lap)})
 					else:
+						if state.has(PitRelease3065.KEY) and not PitRelease3065.request(state[PitRelease3065.KEY],car,state.cars,int(state.lap_length_mm)):continue
 						car.pit_stage = "TRACK"
 						car.pit_requested_lap = 0
 						car.pit_order_source = ""
