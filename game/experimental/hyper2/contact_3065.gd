@@ -168,7 +168,7 @@ static func brake_available(car:Dictionary)->int:
 const LATERAL_GUARD_MM:=2100
 const LATERAL_LOOK_MS:=1600
 const LATERAL_LONG_MARGIN:=13000
-const QUEUE_LOOK_MM:=450000
+const QUEUE_LOOK_MIN_MM:=450000
 
 static func eligible(car:Dictionary)->bool:
 	return not bool(car.finished) and str(car.pit_stage)=="TRACK" and int(car.progress_units)>0
@@ -219,6 +219,14 @@ static func physical_corridors_conflict(a:Dictionary,b:Dictionary,steps:Dictiona
 # following. Reserve the leader's stopping distance under stronger braking
 # and the follower's reaction distance under a conservative available budget.
 # This is a target-speed envelope only, never a force/position override.
+static func queue_preview(speed:int,brake:int,reaction_ms:int,lap:int)->int:
+	var a:int=clampi(brake*65/100,1200,6000)
+	var v:int=clampi(speed,0,MAX_SPEED)
+	var stop:int=v*v/(2*a)+v*clampi(reaction_ms+400,600,1000)/1000+BUFFER_MM+2000
+	# Limit to the forward half-lap: the other half is ambiguous local
+	# traffic. A weak grip budget requires a much longer preview than 180 m.
+	return mini(lap/2,maxi(QUEUE_LOOK_MIN_MM,stop+22000))
+
 static func queue_cap(gap:int,leader_speed:int,brake:int,reaction_ms:int)->int:
 	var a:int=clampi(brake*65/100,1200,6000)
 	var v:int=clampi(leader_speed,0,MAX_SPEED)
@@ -243,23 +251,26 @@ static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={},net
 		var binding:int=-1
 		var speed:int=int(car.dynamics.speed_mm_s)
 		var queue_bound:bool=false
+		var brake:int=brake_available(car)
+		var reaction:int=int(car.evolution.reaction_ticks)*200
+		var preview:int=PREVIEW_MM if network.is_empty() else maxi(PREVIEW_MM,queue_preview(speed,brake,reaction,lap))
 		for offset in range(1,rows.size()):
 			var j:int=(i+offset)%rows.size()
 			var gap:int=int(rows[j][0])-int(rows[i][0])
 			if j<=i:gap+=lap
-			if gap>(QUEUE_LOOK_MM if not network.is_empty() else PREVIEW_MM):break
+			if gap>preview:break
 			var lead:Dictionary=rows[j][2]
 			if not (physical_corridors_conflict(car,lead,steps) if not network.is_empty() else corridors_conflict(car,lead)):continue
 			# Only use observed deceleration, not future commands.
 			var v:int=maxi(0,int(lead.dynamics.speed_mm_s)+mini(0,int(lead.dynamics.dynamics_23.accel_mm_s2))/5)
-			var proposed:int=rear_cap(gap,v,brake_available(car),int(car.evolution.reaction_ticks)*200) if gap<=PREVIEW_MM else MAX_SPEED
+			var proposed:int=rear_cap(gap,v,brake,reaction) if gap<=PREVIEW_MM else MAX_SPEED
 			var queue_limited:bool=false
 			if not network.is_empty():
 				var lead_target:int=mini(v,int(original_caps[int(lead.id)]))
 				# Near-stationary queues, rapidly closing traffic and pit-bound
 				# braking are visible even outside the previous 180 m preview.
 				if lead_target<=30000 and speed>=lead_target:
-					var qcap:int=queue_cap(gap,lead_target,brake_available(car),int(car.evolution.reaction_ticks)*200)
+					var qcap:int=queue_cap(gap,lead_target,brake,reaction)
 					if qcap<proposed:proposed=qcap;queue_limited=true
 			if proposed<cap:cap=proposed;binding=int(lead.id);queue_bound=queue_limited
 		if queue_bound:network.queue_cap_samples=int(network.queue_cap_samples)+1
