@@ -100,6 +100,44 @@ func run()->void:
 	rear_car.traffic_speed_cap_mm_s=106000;rear_car.mega_30.lateral_mm=-2200;rear_car.racecraft.lane="LEFT"
 	C.apply_caps([rear_car,front_car],LAP,control)
 	ck(rear_car.traffic_speed_cap_mm_s==106000,"clear side corridor not artificially slowed")
+	# REV4: actual lateral motion and queue anticipation; no mutation of
+	# target lane or distance. Tests use cloned actors, not fabricated GP data.
+	var safety:Dictionary={"lateral_hold_samples":0,"queue_cap_samples":0}
+	var fast:Dictionary=rear_car.duplicate(true);var slow:Dictionary=front_car.duplicate(true)
+	fast.dynamics.distance_mm=100000;fast.dynamics.speed_mm_s=47000
+	slow.dynamics.distance_mm=118000;slow.dynamics.speed_mm_s=6000
+	fast.mega_30.lateral_mm=-2200;fast.racecraft.lane="CENTER"
+	slow.mega_30.lateral_mm=0;slow.racecraft.lane="CENTER"
+	var steps:Dictionary=C.plan_lateral([fast,slow],LAP,safety)
+	ck(int(steps[int(fast.id)])==0 and int(safety.lateral_hold_samples)==1,"hold lateral return beside closing slow traffic")
+	ck(fast.mega_30.lateral_mm==-2200 and fast.racecraft.lane=="CENTER","guard never teleports or rewrites intent")
+	ck(not C.physical_corridors_conflict(fast,slow,steps),"held separated corridor not treated as occupied")
+	var flipped:Dictionary=C.plan_lateral([slow,fast],LAP,{"lateral_hold_samples":0})
+	ck(steps==flipped,"lateral guard independent of roster order")
+	fast.dynamics.distance_mm=LAP-18000;slow.dynamics.distance_mm=1000
+	steps=C.plan_lateral([fast,slow],LAP,safety)
+	ck(int(steps[int(fast.id)])==0,"guard across start finish and lapped traffic")
+	fast.dynamics.distance_mm=100000;slow.dynamics.distance_mm=400000
+	steps=C.plan_lateral([fast,slow],LAP,safety)
+	ck(int(steps[int(fast.id)])==280,"return proceeds when longitudinal corridor is clear")
+	fast.dynamics.distance_mm=100000;slow.dynamics.distance_mm=118000
+	fast.mega_30.lateral_mm=0;fast.racecraft.lane="LEFT"
+	steps=C.plan_lateral([fast,slow],LAP,safety)
+	ck(int(steps[int(fast.id)])==-280,"diverging escape not blocked")
+	var queue:Dictionary=C.initial()
+	fast.mega_30.lateral_mm=0;fast.racecraft.lane="CENTER";fast.dynamics.distance_mm=100000;fast.dynamics.speed_mm_s=70000;fast.traffic_speed_cap_mm_s=106000
+	slow.dynamics.distance_mm=340000;slow.dynamics.speed_mm_s=10000;slow.traffic_speed_cap_mm_s=10000
+	steps=C.plan_lateral([fast,slow],LAP,safety)
+	C.apply_caps([fast,slow],LAP,queue,{},safety,steps)
+	ck(int(fast.traffic_speed_cap_mm_s)<70000 and int(slow.traffic_speed_cap_mm_s)==10000 and int(safety.queue_cap_samples)>0,"anticipate slow queue outside legacy 180m preview")
+	ck(C.queue_cap(10000,0,6000,400)==0,"stationary queue clearance retained")
+	ck(C.queue_cap(100000,0,4000,400)<C.queue_cap(100000,0,8000,400),"weaker brakes increase caution")
+	ck(C.queue_cap(100000,0,8000,600)<C.queue_cap(100000,0,8000,200),"queue reaction reserve")
+	var physical:Dictionary=fast.mega_30.duplicate(true);physical.lateral_mm=-2200
+	K.Mega.lane(physical,"CENTER",0,0,1,0)
+	ck(physical.lateral_mm==-2200 and physical.lateral_velocity_mm_s==0,"integrator consumes held step")
+	K.Mega.lane(physical,"CENTER",0,0,1)
+	ck(physical.lateral_mm==-1920 and physical.lateral_velocity_mm_s==1400,"legacy step remains unchanged")
 	live.step_ticks(950);var live_copy=K.new();ck(live_copy.restore(live.checkpoint()),"live prevention checkpoint")
 	live.step_ticks(50);live_copy.step_ticks(50)
 	ck(live.sporting_hash()==live_copy.sporting_hash(),"live prevention deterministic continuation")
