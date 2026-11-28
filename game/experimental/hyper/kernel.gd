@@ -87,6 +87,7 @@ func step_tick() -> bool:
 	var advanced: bool = super.step_tick()
 	if not advanced:
 		return false
+	if state.has(PitRoute3065.KEY):PitRoute3065.audit_lane(state[PitRoute3065.KEY],state.cars)
 	state.racecraft_last_tick = int(state.tick)
 	for car in state.cars:
 		if bool(car.finished) and int(car.hyper.finish_tick) < 0:
