@@ -82,7 +82,11 @@ func run() -> void:
 		ok=ok and consistent
 	if int(k.state.hyper_evolution_revision)==16:
 		var contact:Dictionary=k.state.contact_3065
-		var valid:bool=k.Contact3065.valid(contact,k.state.cars,int(k.state.tick))
-		print("CONTACT_AUDIT "+JSON.stringify({"status":"PASS" if valid else "FAIL","total":contact.total,"evicted":contact.evicted,"retained":contact.history.size(),"active":contact.active.size(),"skipped_motion":contact.skipped_motion,"projected_hash":k.contact_projected_hash()}))
+		var valid:bool=K.Contact3065.valid(contact,k.state.cars,int(k.state.tick))
+		var kinds:Dictionary={};var max_relative:int=0
+		for row in contact.history:
+			kinds[row.kind]=int(kinds.get(row.kind,0))+1
+			max_relative=maxi(max_relative,int(row.relative_long_mm_s))
+		print("CONTACT_AUDIT "+JSON.stringify({"retained_kinds":kinds,"retained_max_long_mm_s":max_relative,"status":"PASS" if valid else "FAIL","total":contact.total,"evicted":contact.evicted,"retained":contact.history.size(),"active":contact.active.size(),"skipped_motion":contact.skipped_motion,"projected_hash":k.contact_projected_hash()}))
 		ok=ok and valid
 	quit(0 if ok else 1)
