@@ -70,6 +70,19 @@ func run()->void:
 	var follower:Dictionary={"s_mm":int(spur.out_mm)-20000}
 	var reservation:Array=[{"id":opponent.id,"route":"garage","phase":"UNDOCK","team":subject.team}]
 	ck(P.lane_gap(follower,int(subject.id),reservation,net)==20000,"undocking reservation visible to fast lane")
+	var stopped_queue:Array=[{"id":opponent.id,"route":"pit","phase":"QUEUE","s_mm":int(spur.in_mm),"speed_mm_s":0}]
+	ck(P.release_clear(net,subject,stopped_queue,[subject]),"queued teammate behind exit does not deadlock garage")
+	stopped_queue[0].speed_mm_s=P.LIMIT
+	ck(not P.release_clear(net,subject,stopped_queue,[subject]),"same gap at high speed is unsafe")
+	stopped_queue[0].s_mm=int(spur.out_mm)-1000;stopped_queue[0].speed_mm_s=0
+	ck(not P.release_clear(net,subject,stopped_queue,[subject]),"stationary obstruction at actual merge blocks release")
+	var entering:Dictionary=subject.duplicate(true)
+	entering.pit_stage="TRACK";entering.pit_requested_lap=1
+	entering.dynamics.distance_mm=int(net.track_entry_mm)-15000
+	var blocked_entry:Array=[{"id":opponent.id,"route":"pit","s_mm":1000,"speed_mm_s":0}]
+	ck(P.entry_cap(entering,net,blocked_entry)<P.entry_cap(entering,net),"entry queue is anticipated before route switch")
+	var far_entry:Array=[{"id":opponent.id,"route":"pit","s_mm":500000,"speed_mm_s":0}]
+	ck(P.entry_cap(entering,net,far_entry)==P.entry_cap(entering,net),"distant pit traffic does not block entry")
 	var replay=K.new();var mirror=K.new()
 	ck(replay.initialize(esp) and mirror.initialize(esp),"network replay initialization")
 	replay.step_ticks(400);mirror.step_ticks(400)
