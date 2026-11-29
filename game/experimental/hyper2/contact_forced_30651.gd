@@ -101,7 +101,9 @@ static func step(input:Array,restitution:int=0)->Dictionary:
 			if M.gap(rows,i)>GE:
 				i+=1;continue
 			var lo:int=i
-			while i<rows.size()-1 and M.gap(rows,i)<=GE:i+=1
+			while i<rows.size()-1 and M.gap(rows,i)<=GE:
+				if M.gap(rows,i)< -GE:return {"status":"NUMERICAL_FAILURE","reason":"penetration"}
+				i+=1
 			pools.append_array(M.resolve_component(rows,lo,i))
 		if not pools.is_empty():
 			var event_loss:float=0.0
@@ -131,7 +133,7 @@ static func step(input:Array,restitution:int=0)->Dictionary:
 			segment_work+=int(row.mass_kg)*int(row.free_accel_mm_s2)*ds/1000000.0
 		work+=segment_work
 		intervals.append({"start_s":elapsed,"end_s":elapsed+segment,"reactions":force_result.reactions,"external_work_j":segment_work})
-		elapsed+=segment
+		elapsed=DT if segment==remaining else elapsed+segment
 	var min_gap:float=INF
 	for i in range(rows.size()-1):min_gap=minf(min_gap,M.gap(rows,i)+C.LENGTH_MM)
 	var p1:float=M.momentum(rows);var k1:float=M.kinetic(rows)
