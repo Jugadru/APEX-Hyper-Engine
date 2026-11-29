@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for item in test_evolution test_calendar test_replay_quality test_manual_wet test_workshop test_menu test_ui test_hyper22 test_hyper23 test_hyper30 test_energy301 test_geometry302 test_wet303 test_tyres304 test_racecraft305 test_control306 test_strategy3061 test_sector3062 test_stewards3063 test_wet_racecraft3064 test_contact3065 test_pit_topology3065 test_pit_route_live3065 test_contact_response30651 test_contact_toi30651 test_contact_quantized30651 test_contact_multi30651 test_contact_forced30651 test_contact_restitution30651 test_contact_multibody_quantized30651 test_contact_convergence30651 test_contact_persistent30651; do
+          for item in test_evolution test_calendar test_replay_quality test_manual_wet test_workshop test_menu test_ui test_hyper22 test_hyper23 test_hyper30 test_energy301 test_geometry302 test_wet303 test_tyres304 test_racecraft305 test_control306 test_strategy3061 test_sector3062 test_stewards3063 test_wet_racecraft3064 test_contact3065 test_pit_topology3065 test_pit_route_live3065 test_contact_response30651 test_contact_toi30651 test_contact_quantized30651 test_contact_multi30651 test_contact_forced30651 test_contact_restitution30651 test_contact_multibody_quantized30651 test_contact_convergence30651 test_contact_persistent30651 test_contact_motion_boundary30651; do
             echo "HYPER_FIXTURE $item"
             timeout 240s godot --headless --path game --rendering-method gl_compatibility --script "res://tests/hyper2/$item.gd" > "/tmp/$item.log" 2>&1 || { cat "/tmp/$item.log"; exit 1; }
             cat "/tmp/$item.log"

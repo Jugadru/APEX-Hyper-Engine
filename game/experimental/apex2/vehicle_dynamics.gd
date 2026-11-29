@@ -194,7 +194,14 @@ static func _profile_index(profile: Array, location_mm: int) -> int:
 			high = middle
 	return low
 
+## Keep the existing movement path as prepare + free-motion settlement.
+## The candidate coordinator can inspect forces before any position is committed.
 static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns: int, ambient_centi: int, step_ms: int = STEP_MS) -> void:
+	commit_free_motion(car, profile, lap_mm, ambient_centi, prepare_motion(car, profile, lap_mm, water_microns, step_ms))
+
+## Read-only with respect to the car and track profile. No motion, wear, fuel,
+## RPM or wheel-work is committed here; nested calculation outputs are private.
+static func prepare_motion(car: Dictionary, profile: Array, lap_mm: int, water_microns: int, step_ms: int = STEP_MS) -> Dictionary:
 	var dyn: Dictionary = car.dynamics
 	var old_velocity: int = int(dyn.speed_mm_s)
 	var advanced: bool = dyn.has(Powertrain22.KEY)
@@ -202,6 +209,7 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 	var settle_energy:bool=dyn.has(Energy301.KEY)
 	var four_wheels:bool=dyn.has(Tyres304.KEY)
 	var wheel_state:Dictionary={}
+	var powertrain_state:Dictionary={}
 	var preview_mu:int=0
 	var proposal_n:int=0
 	var share:int=0
@@ -288,7 +296,7 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 		var base_power: int = maxi(0,int(dyn.wheel_power_w)-offer) if int(dyn.fuel_g)>0 else 0
 		var p: Dictionary = Powertrain22.evaluate(dyn[Powertrain22.KEY],old_velocity,throttle,base_power,offer if base_power>0 else 0,long_limit,braking,step_ms,settle_energy)
 		p.drag_n=drag_n;p.rolling_n=rolling_n;p.mass_g=int(dyn.dry_mass_kg)*1000+int(dyn.fuel_g)
-		dyn[Powertrain22.KEY]=p
+		powertrain_state=p
 		engine_n=int(p.engine_force_n)
 		if settle_energy:
 			proposal_n=engine_n;share=int(p.energy_share);v8_budget=int(p.energy_v8_budget);kers_budget=int(p.energy_kers_budget)
@@ -307,7 +315,59 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 		next_speed = mini(next_speed, cap if combined else cap + maxi(1500, int(brake_decel * step_ms / 1000)))
 	var distance_numerator: int = int((old_velocity + next_speed) * step_ms / 2) + int(dyn.distance_remainder)
 	var distance_delta_mm: int = maxi(0, int(distance_numerator / 1000))
-	dyn.distance_remainder = posmod(distance_numerator, 1000)
+	return {
+		"old_velocity": old_velocity, "advanced": advanced, "combined": combined, "settle_energy": settle_energy,
+		"four_wheels": four_wheels, "wheel_state": wheel_state, "proposal_n": proposal_n, "share": share,
+		"v8_budget": v8_budget, "kers_budget": kers_budget, "mass_kg": mass_kg, "grip_n": grip_n,
+		"index": index, "current_radius": current_radius, "cap": cap, "load": load,
+		"corner_margin": corner_margin, "lateral_demand": lateral_demand, "budget": budget, "long_limit": long_limit,
+		"throttle": throttle, "power_requested_w": power_requested_w, "engine_n": engine_n, "drag_n": drag_n,
+		"rolling_n": rolling_n, "braking": braking, "brake_force": brake_force, "force_n": force_n,
+		"unclamped_speed": unclamped_speed, "next_speed": next_speed, "step_ms": step_ms, "water_microns": water_microns,
+		"distance_delta_mm": distance_delta_mm, "powertrain_state": powertrain_state, "acceleration_mm_s2": acceleration_mm_s2, "distance_remainder": posmod(distance_numerator, 1000)
+	}
+
+## Internal one-shot settlement of the unchanged free trajectory. The caller
+## must use the same car and profile that were used to prepare the plan.
+## Contact settlement needs its own impulse/work ledger; do not pass a
+## post-collision speed as a target-limited free-motion speed.
+static func commit_free_motion(car: Dictionary, profile: Array, lap_mm: int, ambient_centi: int, plan: Dictionary) -> void:
+	var dyn: Dictionary = car.dynamics
+	var old_velocity: int = int(plan.old_velocity)
+	var advanced: bool = bool(plan.advanced)
+	var combined: bool = bool(plan.combined)
+	var settle_energy: bool = bool(plan.settle_energy)
+	var four_wheels: bool = bool(plan.four_wheels)
+	var wheel_state: Dictionary = plan.wheel_state
+	var proposal_n: int = int(plan.proposal_n)
+	var share: int = int(plan.share)
+	var v8_budget: int = int(plan.v8_budget)
+	var kers_budget: int = int(plan.kers_budget)
+	var mass_kg: int = int(plan.mass_kg)
+	var grip_n: int = int(plan.grip_n)
+	var index: int = int(plan.index)
+	var current_radius: int = int(plan.current_radius)
+	var cap: int = int(plan.cap)
+	var load: Dictionary = plan.load
+	var corner_margin: int = int(plan.corner_margin)
+	var lateral_demand: int = int(plan.lateral_demand)
+	var budget: Dictionary = plan.budget
+	var long_limit: int = int(plan.long_limit)
+	var throttle: int = int(plan.throttle)
+	var power_requested_w: int = int(plan.power_requested_w)
+	var engine_n: int = int(plan.engine_n)
+	var drag_n: int = int(plan.drag_n)
+	var rolling_n: int = int(plan.rolling_n)
+	var braking: bool = bool(plan.braking)
+	var brake_force: int = int(plan.brake_force)
+	var force_n: int = int(plan.force_n)
+	var unclamped_speed: int = int(plan.unclamped_speed)
+	var next_speed: int = int(plan.next_speed)
+	var step_ms: int = int(plan.step_ms)
+	var water_microns: int = int(plan.water_microns)
+	var distance_delta_mm: int = int(plan.distance_delta_mm)
+	if advanced: dyn[Powertrain22.KEY] = plan.powertrain_state
+	dyn.distance_remainder = int(plan.distance_remainder)
 	dyn.distance_mm = int(dyn.distance_mm) + distance_delta_mm
 	dyn.speed_mm_s = next_speed
 	if advanced: dyn[Powertrain22.KEY].rpm=clampi(Powertrain22.raw_rpm(next_speed,int(dyn[Powertrain22.KEY].gear)),Powertrain22.IDLE,Powertrain22.LIMIT)
