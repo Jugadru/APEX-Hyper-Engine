@@ -332,6 +332,42 @@ static func prepare_motion(car: Dictionary, profile: Array, lap_mm: int, water_m
 ## Contact settlement needs its own impulse/work ledger; do not pass a
 ## post-collision speed as a target-limited free-motion speed.
 static func commit_free_motion(car: Dictionary, profile: Array, lap_mm: int, ambient_centi: int, plan: Dictionary) -> void:
+	_commit_motion(car, profile, lap_mm, ambient_centi, plan, {})
+
+## E2: settle a trajectory already integrated chronologically. Contact work
+## is not tractive or braking work and must never enter the target limiter.
+static func contact_energy(plan:Dictionary, result:Dictionary)->Dictionary:
+	if not bool(plan.settle_energy) or not bool(plan.advanced):return {}
+	if int(plan.next_speed)!=int(plan.unclamped_speed):return {}
+	var ds:float=float(result.travel_mm)
+	var v0:float=float(result.start_speed_mm_s)
+	var v1:float=float(result.speed_mm_s)
+	if not is_finite(ds) or not is_finite(v0) or not is_finite(v1) or ds<0.0 or ds>22000.0 or v0<0.0 or v1<0.0 or v1>MAX_V_MM_S:return {}
+	var drive:int=int(plan.engine_n) if not bool(plan.braking) else 0
+	var work:int=floori(drive*ds/1000.0)
+	var kers:int=int(work*int(plan.share)/1000)
+	var v8:int=work-kers
+	# Check the continuous source budgets as well as their integer projections.
+	var exact_work:float=drive*ds/1000.0
+	if exact_work*int(plan.share)/1000.0>int(plan.kers_budget)+0.000001 or exact_work*(1000-int(plan.share))/1000.0>int(plan.v8_budget)+0.000001:return {}
+	if kers>int(plan.kers_budget) or v8>int(plan.v8_budget):return {}
+	var resistance:int=floori((int(plan.drag_n)+int(plan.rolling_n))*ds/1000.0)
+	var brake:int=floori(int(plan.brake_force)*ds/1000.0)
+	var delta:int=roundi(float(plan.mass_kg)*(v1*v1-v0*v0)/2000000.0)
+	var residual:int=work-resistance-brake+roundi(float(result.contact_work_j))+roundi(float(result.force_rounding_work_j))-delta
+	var energy:Dictionary={"proposed_n":int(plan.proposal_n),"applied_n":drive,"v8_j":v8,"kers_j":kers,"v8_budget_j":int(plan.v8_budget),"kers_budget_j":int(plan.kers_budget),"resistance_j":resistance,"brake_j":brake,"delta_ke_j":delta,"residual_j":residual,"distance_mm":int(result.distance_delta_mm),"power_limited":drive<int(plan.proposal_n),"target_limited":false}
+	return energy if Energy301.valid(energy) and absi(residual)<=5 else {}
+
+static func commit_contact_motion(car:Dictionary, profile:Array, lap_mm:int, ambient_centi:int, plan:Dictionary, result:Dictionary)->bool:
+	var energy:Dictionary=contact_energy(plan,result)
+	if energy.is_empty():return false
+	if int(car.dynamics.distance_mm)!=int(result.start_distance_mm) or int(car.dynamics.speed_mm_s)!=int(plan.old_velocity):return false
+	var contact:Dictionary=result.duplicate()
+	contact.energy=energy
+	_commit_motion(car,profile,lap_mm,ambient_centi,plan,contact)
+	return true
+
+static func _commit_motion(car: Dictionary, profile: Array, lap_mm: int, ambient_centi: int, plan: Dictionary, contact:Dictionary) -> void:
 	var dyn: Dictionary = car.dynamics
 	var old_velocity: int = int(plan.old_velocity)
 	var advanced: bool = bool(plan.advanced)
@@ -365,14 +401,15 @@ static func commit_free_motion(car: Dictionary, profile: Array, lap_mm: int, amb
 	var next_speed: int = int(plan.next_speed)
 	var step_ms: int = int(plan.step_ms)
 	var water_microns: int = int(plan.water_microns)
-	var distance_delta_mm: int = int(plan.distance_delta_mm)
+	var distance_delta_mm: int = int(plan.distance_delta_mm) if contact.is_empty() else int(contact.distance_delta_mm)
+	if not contact.is_empty():next_speed=floori(float(contact.speed_mm_s))
 	if advanced: dyn[Powertrain22.KEY] = plan.powertrain_state
-	dyn.distance_remainder = int(plan.distance_remainder)
+	dyn.distance_remainder = int(plan.distance_remainder) if contact.is_empty() else int(contact.distance_remainder)
 	dyn.distance_mm = int(dyn.distance_mm) + distance_delta_mm
 	dyn.speed_mm_s = next_speed
 	if advanced: dyn[Powertrain22.KEY].rpm=clampi(Powertrain22.raw_rpm(next_speed,int(dyn[Powertrain22.KEY].gear)),Powertrain22.IDLE,Powertrain22.LIMIT)
 	if settle_energy:
-		var energy:Dictionary=Energy301.settle(proposal_n,engine_n,brake_force,drag_n+rolling_n,mass_kg,old_velocity,next_speed,step_ms,distance_delta_mm,share,v8_budget,kers_budget,next_speed<unclamped_speed)
+		var energy:Dictionary=Energy301.settle(proposal_n,engine_n,brake_force,drag_n+rolling_n,mass_kg,old_velocity,next_speed,step_ms,distance_delta_mm,share,v8_budget,kers_budget,next_speed<unclamped_speed) if contact.is_empty() else contact.energy
 		dyn[Energy301.KEY]=energy
 		dyn[Powertrain22.KEY].engine_force_n=int(energy.applied_n)
 		dyn[Powertrain22.KEY].v8_wheel_w=int(int(energy.v8_j)*1000/step_ms)
@@ -392,7 +429,7 @@ static func commit_free_motion(car: Dictionary, profile: Array, lap_mm: int, amb
 		info.grip_n=grip_n;info.lateral_demand_n=lateral_demand;info.lateral_alloc_n=int(budget.lateral_alloc_n)
 		info.long_limit_n=long_limit;info.long_used_n=brake_force if braking else engine_n
 		info.reserve_permille=int(budget.reserve_permille);info.saturated=bool(budget.saturated)
-		info.accel_mm_s2=int((next_speed-old_velocity)*1000/maxi(1,step_ms));info.margin_permille=corner_margin
+		info.accel_mm_s2=int((next_speed-old_velocity)*1000/maxi(1,step_ms)) if contact.is_empty() else roundi(float(contact.accel_mm_s2));info.margin_permille=corner_margin
 		info.phase=Dynamics23.phase(current_radius,int(profile[(index+1)%profile.size()].radius_mm),int(profile[posmod(index-1,profile.size())].radius_mm))
 		info.target_mm_s=cap
 	# Energy at the wheels / assumed overall efficiency * petrol energy density.

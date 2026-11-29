@@ -25,12 +25,16 @@ func _advance_reference_car(car: Dictionary, _previous: int) -> void:
 	var dynamics: Dictionary = car.dynamics
 	var had_fuel: bool = int(dynamics.fuel_g) > 0
 	var wear_before: int = int(dynamics.wear_micro)
-	Vehicle.advance(car, state.track_profile, int(state.lap_length_mm), int(state.water_microns), int(state.ambient_centi), STEP_MS)
+	_advance_vehicle_motion(car)
 	car.progress_units = mini(int(state.race_laps) * LAP_UNITS, int(car.progress_units))
 	if had_fuel and int(dynamics.fuel_g) == 0:
 		_event("fuel_exhausted", int(car.id))
 	if wear_before < 750000 and int(dynamics.wear_micro) >= 750000:
 		_event("tire_wear_warning", int(car.id), {"wear_micro": int(dynamics.wear_micro)})
+
+## Single vehicle settlement hook; the caller still owns fuel/wear events.
+func _advance_vehicle_motion(car: Dictionary) -> void:
+	Vehicle.advance(car, state.track_profile, int(state.lap_length_mm), int(state.water_microns), int(state.ambient_centi), STEP_MS)
 
 func restore(data: Dictionary) -> bool:
 	if not data.get("state", null) is Dictionary:

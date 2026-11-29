@@ -93,7 +93,7 @@ static func step_with_model(input:Array,restitution:int,model:Callable)->Diction
 # Internal continuous entry. Callers must validate actor identities, numeric
 # domains and geometry before calling; rows are private scratch state.
 # Existing integer entry retains its strict initial-penetration policy.
-static func integrate_local(rows:Array,origin:int,restitution:int,model:Callable,continuous:bool)->Dictionary:
+static func integrate_local(rows:Array,origin:int,restitution:int,model:Callable,continuous:bool,trace_actor_work:bool=false)->Dictionary:
 	var initial_positions:Dictionary={};var net_force:float=0.0
 	for row in rows:
 		initial_positions[int(row.id)]=float(row.position_mm)
@@ -145,6 +145,7 @@ static func integrate_local(rows:Array,origin:int,restitution:int,model:Callable
 			elif root.status!="NONE":return {"status":"NUMERICAL_FAILURE","reason":str(root.status)}
 		if segment<=TE:return {"status":"NUMERICAL_FAILURE","reason":"zero-time event"}
 		var segment_work:float=0.0
+		var actor_work:Array=[]
 		for row in rows:
 			var v:float=float(row.speed_mm_s);var a:float=float(row.accel_mm_s2)
 			var next_v:float=v+a*segment
@@ -152,9 +153,15 @@ static func integrate_local(rows:Array,origin:int,restitution:int,model:Callable
 			var ds:float=T.travel(v,a,segment)
 			row.position_mm=float(row.position_mm)+ds
 			row.speed_mm_s=next_v
-			segment_work+=int(row.mass_kg)*int(row.free_accel_mm_s2)*ds/1000000.0
+			var external:float=int(row.mass_kg)*int(row.free_accel_mm_s2)*ds/1000000.0
+			segment_work+=external
+			if trace_actor_work:
+				var reaction_accel:float=a-float(row.free_accel_mm_s2)
+				actor_work.append({"id":int(row.id),"external_work_j":external,"contact_work_j":int(row.mass_kg)*reaction_accel*ds/1000000.0,"contact_impulse_ns":int(row.mass_kg)*reaction_accel*segment/1000.0})
 		work+=segment_work
-		intervals.append({"start_s":elapsed,"end_s":elapsed+segment,"reactions":force_result.reactions,"external_work_j":segment_work})
+		var interval:Dictionary={"start_s":elapsed,"end_s":elapsed+segment,"reactions":force_result.reactions,"external_work_j":segment_work}
+		if trace_actor_work:interval.actor_work=actor_work
+		intervals.append(interval)
 		elapsed=DT if segment==remaining else elapsed+segment
 	var min_gap:float=INF
 	for i in range(rows.size()-1):min_gap=minf(min_gap,M.gap(rows,i)+C.LENGTH_MM)

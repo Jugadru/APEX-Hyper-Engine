@@ -1,0 +1,104 @@
+extends RefCounted
+## E2: real-vehicle longitudinal coordinator. Deliberately restricted to
+## stationary, common-lane actors away from route boundaries. No new solver.
+const F=preload("res://experimental/hyper2/contact_forced_30651.gd")
+const C=preload("res://experimental/hyper2/contact_3065.gd")
+const R=preload("res://experimental/hyper2/contact_response_30651.gd")
+const V=preload("res://experimental/apex2/vehicle_dynamics.gd")
+const T=preload("res://experimental/hyper2/contact_toi_30651.gd")
+const KEY:="live_contact_30651"
+const SCHEMA:=1
+
+static func initial()->Dictionary:
+	return {"schema":SCHEMA,"actors":{},"last":{},"impacts":0,"dissipated_j":0.0}
+
+static func valid(s:Variant,roster:Array,tick:int)->bool:
+	if not s is Dictionary or s.size()!=5 or not s.has_all(initial().keys()):return false
+	if typeof(s.schema)!=TYPE_INT or s.schema!=SCHEMA or typeof(s.impacts)!=TYPE_INT or s.impacts<0 or typeof(s.dissipated_j)!=TYPE_FLOAT or not is_finite(s.dissipated_j) or s.dissipated_j<0.0:return false
+	if not s.actors is Dictionary or not s.last is Dictionary:return false
+	if s.actors.is_empty():return s.last.is_empty() and s.impacts==0 and s.dissipated_j==0.0
+	if s.last.get("tick",-1)!=tick or not s.last.get("actors") is Dictionary or not s.last.get("events") is Array or s.actors.size()!=s.last.actors.size():return false
+	var count:int=0
+	for car in roster:
+		var id:int=int(car.id)
+		if not s.actors.has(id):continue
+		var x:Variant=s.actors[id]
+		if not x is Dictionary or x.size()!=2 or not x.has_all(["position_fraction_mm","speed_fraction_mm_s"]):return false
+		for key in x:
+			if typeof(x[key])!=TYPE_FLOAT or not is_finite(x[key]) or float(x[key])<0.0 or float(x[key])>=1.0:return false
+		if floori(float(x.position_fraction_mm)*1000.0)!=int(car.dynamics.distance_remainder):return false
+		if float(car.dynamics.speed_mm_s)+float(x.speed_fraction_mm_s)>R.MAX_SPEED_MM_S:return false
+		if not s.last.actors.has(id):return false
+		count+=1
+	return count==s.actors.size()
+
+static func fail(reason:String)->Dictionary:
+	return {"status":reason}
+
+## The prepared plans are those produced by the real race wrappers after
+## commands and driver decisions. No actor or plan is modified here.
+static func solve(entries:Array,persistent:Dictionary,lap:int,tick:int)->Dictionary:
+	if entries.size()<2 or entries.size()>24:return fail("UNSUPPORTED_ROSTER")
+	var sorted:Array=entries.duplicate()
+	sorted.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.distance_mm)<int(b.distance_mm) if int(a.distance_mm)!=int(b.distance_mm) else int(a.id)<int(b.id))
+	var origin:int=int(sorted[0].distance_mm)
+	var lane:int=int(sorted[0].lateral_mm)
+	var rows:Array=[];var ledger:Dictionary={};var by_id:Dictionary={}
+	var need:bool=not persistent.actors.is_empty()
+	var previous:float=-INF
+	for entry in sorted:
+		var id:int=int(entry.id);var plan:Dictionary=entry.plan
+		if int(entry.lateral_mm)!=lane or int(entry.lateral_step_mm)!=0:return fail("UNSUPPORTED_LATERAL_MOTION")
+		if int(entry.distance_mm)<=0 or int(entry.distance_mm)/lap!=origin/lap or posmod(int(entry.distance_mm),lap)>lap-23000:return fail("UNSUPPORTED_ROUTE_BOUNDARY")
+		if by_id.has(id) or int(plan.mass_kg)<R.MIN_MASS_KG or int(plan.mass_kg)>R.MAX_MASS_KG:return fail("INVALID_ACTOR")
+		var saved:Dictionary=persistent.actors.get(id,{})
+		var fraction:float=float(saved.get("position_fraction_mm",float(entry.distance_remainder)/1000.0))
+		var speed:float=float(entry.speed_mm_s)+float(saved.get("speed_fraction_mm_s",0.0))
+		var pos:float=float(int(entry.distance_mm)-origin)+fraction
+		if pos-previous<C.LENGTH_MM-F.GE:return fail("INITIAL_PENETRATION")
+		if pos-previous<=C.LENGTH_MM+C.MAX_STEP_MM:need=true
+		previous=pos
+		by_id[id]=entry
+		rows.append({"id":id,"mass_kg":int(plan.mass_kg),"position_mm":pos,"speed_mm_s":speed,"free_accel_mm_s2":int(plan.acceleration_mm_s2)})
+		ledger[id]={"start_speed_mm_s":speed,"start_distance_mm":int(entry.distance_mm),"start_position_mm":pos,"external_work_j":0.0,"contact_work_j":0.0,"contact_impulse_ns":0.0}
+	if not need:return {"status":"FREE"}
+	if not persistent.actors.is_empty() and persistent.actors.size()!=rows.size():return fail("UNSUPPORTED_ROSTER_CHANGE")
+	for row in rows:
+		var plan:Dictionary=by_id[row.id].plan
+		if int(plan.next_speed)!=int(plan.unclamped_speed) or absi(int(row.free_accel_mm_s2))>T.MAX_ACCEL:return fail("UNSUPPORTED_SPEED_CAP")
+	var report:Dictionary=F.integrate_local(rows,origin,0,Callable(),true,true)
+	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
+	if report.status=="NO_CONTACT" and persistent.actors.is_empty():return {"status":"FREE"}
+	for interval in report.intervals:
+		for a in interval.actor_work:
+			var x:Dictionary=ledger[a.id]
+			x.external_work_j+=float(a.external_work_j);x.contact_work_j+=float(a.contact_work_j);x.contact_impulse_ns+=float(a.contact_impulse_ns)
+	for event in report.events:
+		for pool in event.pools:
+			for member in pool.members:
+				var x:Dictionary=ledger[member.id]
+				var u:float=float(member.before_mm_s);var v:float=float(member.after_mm_s);var m:int=int(member.mass_kg)
+				x.contact_impulse_ns+=m*(v-u)/1000.0
+				x.contact_work_j+=m*(v*v-u*u)/2000000.0
+	var next:Dictionary={};var settled:Dictionary={}
+	var sum_work:float=0.0;var sum_impulse:float=0.0
+	for row in report.actors:
+		var id:int=int(row.id);var x:Dictionary=ledger[id];var entry:Dictionary=by_id[id];var plan:Dictionary=entry.plan
+		var local:float=float(row.position_mm)
+		var whole:int=floori(local);var fraction:float=local-whole
+		var speed:float=float(row.speed_mm_s);var speed_fraction:float=speed-floori(speed)
+		var travel:float=float(row.travel_mm);var mass:int=int(row.mass_kg)
+		var delta_ke:float=mass*(speed*speed-float(x.start_speed_mm_s)*float(x.start_speed_mm_s))/2000000.0
+		var force_rounding:float=float(x.external_work_j)-int(plan.force_n)*travel/1000.0
+		var impulse_error:float=mass*(speed-float(x.start_speed_mm_s)-float(row.free_accel_mm_s2)*F.DT)/1000.0-float(x.contact_impulse_ns)
+		if absf(delta_ke-float(x.external_work_j)-float(x.contact_work_j))>0.00001 or absf(impulse_error)>0.000001:return fail("ACTOR_BALANCE_FAILURE")
+		if absf(force_rounding)>mass*travel/1000000.0+0.000001:return fail("FORCE_ROUNDING_FAILURE")
+		x.travel_mm=travel;x.speed_mm_s=speed;x.accel_mm_s2=float(row.accel_mm_s2);x.distance_delta_mm=origin+whole-int(entry.distance_mm);x.distance_remainder=floori(fraction*1000.0);x.force_rounding_work_j=force_rounding;x.delta_ke_j=delta_ke
+		if int(x.distance_delta_mm)<0 or V.contact_energy(plan,x).is_empty():return fail("UNSUPPORTED_WHEEL_WORK_BUDGET")
+		next[id]={"position_fraction_mm":fraction,"speed_fraction_mm_s":speed_fraction}
+		settled[id]={"plan":plan,"result":x}
+		sum_work+=float(x.contact_work_j);sum_impulse+=float(x.contact_impulse_ns)
+	if absf(sum_work+float(report.dissipated_j))>0.00001 or absf(sum_impulse)>0.000001:return fail("CONTACT_BALANCE_FAILURE")
+	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"actors":ledger,"external_work_j":float(report.external_work_j),"dissipated_j":float(report.dissipated_j),"momentum_before_kg_mm_s":float(report.momentum_before_kg_mm_s),"momentum_after_kg_mm_s":float(report.momentum_after_kg_mm_s),"external_impulse_kg_mm_s":float(report.external_impulse_kg_mm_s),"energy_before_j":float(report.energy_before_j),"energy_after_j":float(report.energy_after_j)}
+	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":history,"impacts":int(persistent.impacts)+report.events.size(),"dissipated_j":float(persistent.dissipated_j)+float(report.dissipated_j)}
+	return {"status":"PASS","settled":settled,"state":updated}
