@@ -60,7 +60,7 @@ func run()->void:
 	var bounce:Dictionary=P.initial([actor(1,700,0,21000),actor(2,700,5000,20000)],750)
 	var b1:Dictionary=P.step(bounce,{1:10000,2:-10000})
 	var b2:Dictionary=P.step(P.restore(P.checkpoint(b1.state)),{1:10000,2:-10000})
-	ck(ok(b1) and ok(b2) and b1.report.events.size()==4 and b2.report.events.size()>0,"rebound sequence crosses tick boundary")
+	ck(ok(b1) and ok(b2) and b1.report.events.size()==4 and b2.report.events.size()==8 and near(b2.report.events[-1].time_s,0.08732945919036865,0.000000001),"rebound sequence crosses tick boundary at analytic times")
 	ck(near(b2.state.actors[0].speed_mm_s,20500) and near(b2.state.actors[1].speed_mm_s,20500) and near(b2.state.dissipated,175.0),"cross-tick collapse conserves energy and momentum")
 	var b3:Dictionary=P.step(b2.state,{1:10000,2:-10000})
 	ck(ok(b3) and b3.report.events.is_empty() and near(b3.report.intervals[0].reactions[0].force_n,7000),"next tick continuous reaction without new impulse")
