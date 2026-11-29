@@ -126,7 +126,15 @@ static func step_with_model(input:Array,restitution:int,model:Callable)->Diction
 		if force_result.status!="PASS":return force_result
 		var remaining:float=DT-elapsed;var segment:float=remaining
 		for j in range(rows.size()-1):
-			var root:Dictionary=next_contact(M.gap(rows,j),float(rows[j+1].speed_mm_s)-float(rows[j].speed_mm_s),float(rows[j+1].accel_mm_s2)-float(rows[j].accel_mm_s2),remaining)
+			var clearance:float=M.gap(rows,j)
+			var dv:float=float(rows[j+1].speed_mm_s)-float(rows[j].speed_mm_s)
+			var da:float=float(rows[j+1].accel_mm_s2)-float(rows[j].accel_mm_s2)
+			# Do not silently absorb a positive restitution bounce whose entire
+			# free flight falls below geometric resolution. Persistent contact
+			# after inelastic collapse requires an explicit convergence law.
+			if restitution>0 and clearance<=GE and dv>0.0 and da<0.0 and dv*dv/(-2.0*da)<=GE and 2.0*dv/(-da)<=remaining+TE:
+				return {"status":"UNRESOLVED_REBOUND_SCALE"}
+			var root:Dictionary=next_contact(clearance,dv,da,remaining)
 			if root.status=="CONTACT":segment=minf(segment,float(root.time_s))
 			elif root.status!="NONE":return {"status":"NUMERICAL_FAILURE","reason":str(root.status)}
 		if segment<=TE:return {"status":"NUMERICAL_FAILURE","reason":"zero-time event"}
