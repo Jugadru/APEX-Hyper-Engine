@@ -44,12 +44,17 @@ static func solve(rear_mass:int,front_mass:int,rear_speed:int,front_speed:int,re
 # Relative speed is interpolated from supplied pre/post velocity samples.
 # The lab accepts only matching, forward-motion samples from the existing
 # longitudinal/lateral swept geometry, never a synthetic random probability.
+static func motion_valid(p0:Array,p1:Array,v0:int,v1:int)->bool:
+	if p0.size()!=2 or p1.size()!=2 or v0<0 or v1<0 or v0>MAX_SPEED_MM_S or v1>MAX_SPEED_MM_S:return false
+	for p in [p0,p1]:
+		if typeof(p[0])!=TYPE_INT or typeof(p[1])!=TYPE_INT or absi(int(p[0]))>100000000000 or absi(int(p[1]))>2200:return false
+	var ds:int=int(p1[0])-int(p0[0])
+	# Production trapezoidal 200 ms integration, with a millimetre of
+	# integer-remainder tolerance. Discontinuous pit/finish samples are rejected.
+	return ds>=0 and ds<=C.MAX_STEP_MM and absi(int(p1[1])-int(p0[1]))<=280 and absi(10*ds-v0-v1)<=10
+
 static func candidate(a0:Array,a1:Array,b0:Array,b1:Array,lap:int,va0:int,va1:int,vb0:int,vb1:int,ma:int,mb:int,restitution:int)->Dictionary:
-	if lap<=2*C.SEARCH_MM or a0.size()!=2 or a1.size()!=2 or b0.size()!=2 or b1.size()!=2:return {}
-	for v in [va0,va1,vb0,vb1]:
-		if v<0 or v>MAX_SPEED_MM_S:return {}
-	for pair in [[a0,a1],[b0,b1]]:
-		if int(pair[1][0])-int(pair[0][0])<0 or int(pair[1][0])-int(pair[0][0])>C.MAX_STEP_MM or absi(int(pair[1][1])-int(pair[0][1]))>280:return {}
+	if lap<=2*C.SEARCH_MM or lap>30000000 or not motion_valid(a0,a1,va0,va1) or not motion_valid(b0,b1,vb0,vb1):return {}
 	var hit:Dictionary=C.sweep(a0,a1,b0,b1,lap)
 	if hit.is_empty() or hit.kind!="LONGITUDINAL" or int(hit.enter_ppm)<=0:return {}
 	var t:int=int(hit.enter_ppm)
@@ -71,7 +76,7 @@ static func initial()->Dictionary:
 
 static func observe_pair(x:Dictionary,a_id:int,b_id:int,a0:Array,a1:Array,b0:Array,b1:Array,lap:int,va0:int,va1:int,vb0:int,vb1:int,ma:int,mb:int,restitution:int,tick:int)->Dictionary:
 	if a_id<0 or b_id<0 or a_id==b_id or tick<1:return {}
-	if lap<=2*C.SEARCH_MM or a0.size()!=2 or a1.size()!=2 or b0.size()!=2 or b1.size()!=2:return {}
+	if lap<=2*C.SEARCH_MM or lap>30000000 or not motion_valid(a0,a1,va0,va1) or not motion_valid(b0,b1,vb0,vb1):return {}
 	var key:String=C.pair_key(a_id,b_id)
 	var hit:Dictionary=C.sweep(a0,a1,b0,b1,lap)
 	var already:bool=x.active.has(key)
