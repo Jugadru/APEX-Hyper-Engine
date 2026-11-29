@@ -44,7 +44,13 @@ func run()->void:
 	var coasting:Array=[]
 	for a in cascade_input:coasting.append({"id":a.id,"mass_kg":a.mass_kg,"position_mm":a.position_mm,"speed_mm_s":a.speed_mm_s})
 	var d1:Dictionary=M.step(coasting)
-	ck(valid(cascade) and cascade.events==d1.events and near(cascade.actors[0].travel_mm,d1.actors[0].travel_mm),"D1 zero-force reduction")
+	var parity:bool=valid(cascade) and d1.status=="CONTACT" and cascade.events.size()==d1.events.size() and near(cascade.dissipated_j,d1.dissipated_j,0.00001)
+	if parity:
+		for i in range(cascade.events.size()):
+			parity=parity and near(cascade.events[i].time_s,d1.events[i].time_s,0.000000001)
+		for i in range(cascade.actors.size()):
+			parity=parity and near(cascade.actors[i].travel_mm,d1.actors[i].travel_mm) and near(cascade.actors[i].speed_mm_s,d1.actors[i].speed_mm_s)
+	ck(parity,"D1 zero-force reduction")
 	var reordered:Array=cascade_input.duplicate(true);reordered.reverse()
 	ck(F.step(reordered)==cascade and cascade_input[0].position_mm==0,"order independent and input unchanged")
 	ck(F.step([actor(1,700,0,20000,0),actor(2,700,4999,20000,0)]).status=="INITIAL_PENETRATION","no correction shove")
