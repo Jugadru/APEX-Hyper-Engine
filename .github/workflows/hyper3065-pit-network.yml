@@ -81,6 +81,16 @@ jobs:
           p=one("hyper3065route","PIT_NETWORK_AUDIT")
           print("PIT_NETWORK_COMPARE "+json.dumps({"baseline":old,"candidate":new,"forensics_before":a,"forensics_after":b,"contacts_before":oa,"contacts_after":ob,"network":p},ensure_ascii=False))
           assert old["hash"]==os.environ["HASH"] and a["count"]==int(os.environ["COUNT"])
+          # REV4 is now homologated. Contact Response must not change this
+          # baseline mode; later live response needs a distinct opt-in.
+          rev4_hashes={
+              ("ITA","Seco"):"1fb06efb010b7ac5722a19d2fb8e147a6af01ef69cbce00f20ed98c2ef848337",
+              ("GBR","Variável"):"7b27d87e303a78eb9d9cee9c68434905284ce8825635b1f4556eec58096117df",
+              ("GBR","Chuva intensa"):"6a7b1817692abe34a1357a812ef78bec2236d75008c5a5cb41c67b4027c9ebeb",
+              ("ESP","Seco"):"200de698322d3e2f19288d3de27201b2df1aaea36091d2fef18b418b575dea94",
+          }
+          assert new["hash"]==rev4_hashes[(os.environ["TRACK"],os.environ["WEATHER"])],"homologated REV4 state changed"
+          assert b["count"]==0 and ob["total"]==0,"REV4 overlap regression"
           for race,report,contact in ((old,a,oa),(new,b,ob)):
               assert race["status"]==report["status"]==contact["status"]=="PASS"
               assert race["complete"]==24 and race["retired"]==0 and race["checkpoint_parity"]
