@@ -34,7 +34,7 @@ func run()->void:
 	var hidden:Dictionary=T.step_pair(700,700,5100,24000,20000,-20000,20000,250)
 	ck(invariant(hidden,250) and float(hidden.get("time_s",1))<0.1,"detect contact despite separated tick endpoints")
 	var recontact:Dictionary=T.step_pair(700,700,5000,20000,24000,20000,-20000,250)
-	ck(recontact.status=="NO_CONTACT" or (invariant(recontact,250) and near(recontact.time_s,0.2)),"initial separation does not trigger immediate impulse")
+	ck(invariant(recontact,250) and near(recontact.time_s,0.2),"initial separation does not trigger immediate impulse")
 	ck(T.step_pair(700,700,4999,30000,20000,0,0,250).status=="INITIAL_PENETRATION","initial penetration excluded")
 	ck(T.step_pair(700,700,5000,20000,20000,1000,-1000,250).status=="SUSTAINED_CONTACT_UNSUPPORTED","sustained compressive force deferred")
 	ck(T.step_pair(500,1000,6000,70000,0,0,0,1000).status=="UNSUPPORTED_RESPONSE","reverse response not clipped")
