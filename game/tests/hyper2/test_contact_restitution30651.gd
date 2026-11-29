@@ -53,6 +53,11 @@ func run()->void:
 	ck(valid(repeat) and repeat.events.size()==3 and near(repeat.events[0].time_s,0) and near(repeat.events[1].time_s,0.1) and near(repeat.events[2].time_s,0.2),"chronological repeated elastic recontact")
 	ck(B.step([actor(1,500,0,70000),actor(2,1000,5000,0)],1000).status=="UNSUPPORTED_RESPONSE","reverse response not clipped")
 	ck(B.step([actor(1,1000,0,106000),actor(2,500,5000,90000)],1000).status=="UNSUPPORTED_RESPONSE","overspeed response not clipped")
+	var collapse:Array=[actor(1,700,0,21000,10000),actor(2,700,5000,20000,-10000)]
+	for e in [100,250,500]:
+		ck(B.step(collapse,e).status=="UNRESOLVED_REBOUND_SCALE","sub-resolution collapse explicitly rejected %d"%e)
+	var finite:Dictionary=B.step(collapse,750)
+	ck(valid(finite) and finite.events.size()==4,"finite dissipative recontacts within tick")
 	ck(B.step(pair,1001).status=="INVALID_RESTITUTION","invalid restitution rejected")
 	ck(B.step([actor(1,700,0,30000),actor(2,700,4999,20000)],500).status=="INITIAL_PENETRATION","penetration not repaired by shove")
 	var full:Array=[]
