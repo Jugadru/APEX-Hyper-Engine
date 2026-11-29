@@ -87,13 +87,19 @@ static func step_with_model(input:Array,restitution:int,model:Callable)->Diction
 	rows.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id) if int(a.position_mm)==int(b.position_mm) else int(a.position_mm)<int(b.position_mm))
 	var origin:int=int(rows[0].position_mm)
 	if int(rows[-1].position_mm)-origin>30000000:return {"status":"INVALID_INPUT"}
+	for row in rows:row.position_mm=float(int(row.position_mm)-origin)
+	return integrate_local(rows,origin,restitution,model,false)
+
+# Internal continuous entry. Callers must validate actor identities, numeric
+# domains and geometry before calling; rows are private scratch state.
+# Existing integer entry retains its strict initial-penetration policy.
+static func integrate_local(rows:Array,origin:int,restitution:int,model:Callable,continuous:bool)->Dictionary:
 	var initial_positions:Dictionary={};var net_force:float=0.0
 	for row in rows:
-		row.position_mm=float(int(row.position_mm)-origin)
 		initial_positions[int(row.id)]=float(row.position_mm)
 		net_force+=int(row.mass_kg)*int(row.free_accel_mm_s2)
 	for i in range(rows.size()-1):
-		if M.gap(rows,i)<0.0:return {"status":"INITIAL_PENETRATION"}
+		if M.gap(rows,i)<(-GE if continuous else 0.0):return {"status":"INITIAL_PENETRATION"}
 	var p0:float=M.momentum(rows);var k0:float=M.kinetic(rows)
 	var elapsed:float=0.0;var work:float=0.0;var loss:float=0.0
 	var events:Array=[];var intervals:Array=[]
