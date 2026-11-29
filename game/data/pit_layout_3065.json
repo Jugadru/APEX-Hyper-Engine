@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "provenance": "procedurally derived schematic candidates from existing normalized 2012 main centerline; not surveyed pit layouts",
+  "layouts": {
+    "AUS": {
+      "entry_index": 358,
+      "exit_index": 13,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 556651,
+      "approx_pit_mm": 564922,
+      "min_clearance_mm": 22945
+    },
+    "MAL": {
+      "entry_index": 364,
+      "exit_index": 15,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 551817,
+      "approx_pit_mm": 562756,
+      "min_clearance_mm": 22999
+    },
+    "CHN": {
+      "entry_index": 356,
+      "exit_index": 7,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 563878,
+      "approx_pit_mm": 571338,
+      "min_clearance_mm": 22999
+    },
+    "BHR": {
+      "entry_index": 361,
+      "exit_index": 20,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 570353,
+      "approx_pit_mm": 578515,
+      "min_clearance_mm": 22939
+    },
+    "ESP": {
+      "entry_index": 352,
+      "exit_index": 15,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 560513,
+      "approx_pit_mm": 568472,
+      "min_clearance_mm": 22953
+    },
+    "MON": {
+      "entry_index": 348,
+      "exit_index": 28,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 558064,
+      "approx_pit_mm": 566901,
+      "min_clearance_mm": 22160
+    },
+    "CAN": {
+      "entry_index": 354,
+      "exit_index": 21,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 565836,
+      "approx_pit_mm": 570114,
+      "min_clearance_mm": 21668
+    },
+    "EUR": {
+      "entry_index": 76,
+      "exit_index": 4,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 542472,
+      "approx_pit_mm": 577017,
+      "min_clearance_mm": 22836
+    },
+    "GBR": {
+      "entry_index": 361,
+      "exit_index": 10,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 570171,
+      "approx_pit_mm": 569406,
+      "min_clearance_mm": 22989
+    },
+    "GER": {
+      "entry_index": 357,
+      "exit_index": 21,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 540531,
+      "approx_pit_mm": 567411,
+      "min_clearance_mm": 22241
+    },
+    "HUN": {
+      "entry_index": 346,
+      "exit_index": 9,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 569506,
+      "approx_pit_mm": 578470,
+      "min_clearance_mm": 22926
+    },
+    "BEL": {
+      "entry_index": 361,
+      "exit_index": 8,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 538142,
+      "approx_pit_mm": 569799,
+      "min_clearance_mm": 20733
+    },
+    "ITA": {
+      "entry_index": 354,
+      "exit_index": 10,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 567962,
+      "approx_pit_mm": 575441,
+      "min_clearance_mm": 22778
+    },
+    "SIN": {
+      "entry_index": 358,
+      "exit_index": 19,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 551057,
+      "approx_pit_mm": 573632,
+      "min_clearance_mm": 22273
+    },
+    "JPN": {
+      "entry_index": 355,
+      "exit_index": 7,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 548632,
+      "approx_pit_mm": 568068,
+      "min_clearance_mm": 22950
+    },
+    "KOR": {
+      "entry_index": 71,
+      "exit_index": 4,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 604280,
+      "approx_pit_mm": 570655,
+      "min_clearance_mm": 22581
+    },
+    "IND": {
+      "entry_index": 68,
+      "exit_index": 2,
+      "side": -1,
+      "offset_mm": 23000,
+      "approx_span_mm": 514157,
+      "approx_pit_mm": 566416,
+      "min_clearance_mm": 22442
+    },
+    "UAE": {
+      "entry_index": 362,
+      "exit_index": 13,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 568416,
+      "approx_pit_mm": 573192,
+      "min_clearance_mm": 22999
+    },
+    "USA": {
+      "entry_index": 366,
+      "exit_index": 19,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 553314,
+      "approx_pit_mm": 565844,
+      "min_clearance_mm": 22804
+    },
+    "BRA": {
+      "entry_index": 352,
+      "exit_index": 15,
+      "side": 1,
+      "offset_mm": 23000,
+      "approx_span_mm": 572209,
+      "approx_pit_mm": 570685,
+      "min_clearance_mm": 22966
+    }
+  }
+}

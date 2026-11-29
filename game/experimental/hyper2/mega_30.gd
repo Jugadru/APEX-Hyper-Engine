@@ -20,9 +20,10 @@ static func valid_control(x:Variant)->bool:
 	for key in control():
 		if typeof(x[key])!=TYPE_INT or int(x[key])<0:return false
 	return int(x.remaining)<=CONTROL_TICKS and int(x.deployments)<=int(x.incidents)
-static func lane(x:Dictionary,desired:String,accel:int,lateral:int,grip:int)->void:
+static func lane(x:Dictionary,desired:String,accel:int,lateral:int,grip:int,step_override:int=9999)->void:
 	var target:int=int({"LEFT":-2200,"RIGHT":2200}.get(desired,0))
 	var step:int=clampi(target-int(x.lateral_mm),-280,280)
+	if step_override==0:step=0
 	x.lateral_mm=int(x.lateral_mm)+step;x.lateral_velocity_mm_s=step*5
 	x.pitch_millirad=clampi(-accel/1000,-60,60)
 	x.roll_load_permille=clampi(lateral*1000/maxi(1,grip),0,1000)

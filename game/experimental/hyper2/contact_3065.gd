@@ -162,12 +162,89 @@ static func brake_available(car:Dictionary)->int:
 	# With no prior wheel sample use conservative 6 m/s².
 	return 6000 if int(d.tyres_304.normal_n)<=0 else clampi(force*1000/mass,1500,18000)
 
-static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={})->void:
+# REV4 candidate, activated only with the independent pit network.
+# Lateral steps are planned from one immutable snapshot. A blocked return
+# holds the actual offset, never teleports it or changes the sporting phase.
+const LATERAL_GUARD_MM:=2100
+const LATERAL_LOOK_MS:=1600
+const LATERAL_LONG_MARGIN:=13000
+const QUEUE_LOOK_MIN_MM:=450000
+
+static func eligible(car:Dictionary)->bool:
+	return not bool(car.finished) and str(car.pit_stage)=="TRACK" and int(car.progress_units)>0
+
+static func desired_step(car:Dictionary)->int:
+	var goal:int=int({"LEFT":-2200,"RIGHT":2200}.get(str(car.racecraft.lane),0))
+	return clampi(goal-int(car.mega_30.lateral_mm),-280,280)
+
+static func lateral_long_conflict(a:Dictionary,b:Dictionary,lap:int)->bool:
+	var dx:int=posmod(int(b.dynamics.distance_mm)-int(a.dynamics.distance_mm)+lap/2,lap)-lap/2
+	var dv:int=int(b.dynamics.speed_mm_s)-int(a.dynamics.speed_mm_s)
+	var finish:int=dx+dv*LATERAL_LOOK_MS/1000
+	return mini(dx,finish)<=LATERAL_LONG_MARGIN and maxi(dx,finish)>=-LATERAL_LONG_MARGIN
+
+static func plan_lateral(roster:Array,lap:int,network:Dictionary)->Dictionary:
+	var rows:Array=[]
+	var steps:Dictionary={};var desired:Dictionary={}
+	for car in roster:
+		if not eligible(car):continue
+		rows.append(car);steps[int(car.id)]=desired_step(car);desired[int(car.id)]=steps[int(car.id)]
+	rows.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id))
+	# Monotone rejection: each step can change only once, to zero. Re-evaluate
+	# pairs when a third vehicle's blocked step removes expected clearance.
+	for iteration in range(rows.size()+1):
+		var blocked:Dictionary={}
+		for i in range(rows.size()):
+			var a:Dictionary=rows[i];var aid:int=int(a.id)
+			for j in range(i+1,rows.size()):
+				var b:Dictionary=rows[j];var bid:int=int(b.id)
+				var start:int=int(b.mega_30.lateral_mm)-int(a.mega_30.lateral_mm)
+				var finish:int=start+int(steps[bid])-int(steps[aid])
+				if absi(finish)>=LATERAL_GUARD_MM or absi(finish)>=absi(start):continue
+				if not lateral_long_conflict(a,b,lap):continue
+				if start*int(steps[aid])>0:blocked[aid]=true
+				if start*int(steps[bid])<0:blocked[bid]=true
+		if blocked.is_empty():break
+		for id in blocked:steps[id]=0
+	for id in steps:
+		if int(steps[id])!=int(desired[id]):network.lateral_hold_samples=int(network.lateral_hold_samples)+1
+	return steps
+
+static func physical_corridors_conflict(a:Dictionary,b:Dictionary,steps:Dictionary)->bool:
+	var start:int=int(b.mega_30.lateral_mm)-int(a.mega_30.lateral_mm)
+	var finish:int=start+3*(int(steps.get(int(b.id),0))-int(steps.get(int(a.id),0)))
+	return mini(start,finish)<=WIDTH_MM+150 and maxi(start,finish)>=-WIDTH_MM-150
+
+# A slow or braking queue is a different hazard from steady high-speed
+# following. Reserve the leader's stopping distance under stronger braking
+# and the follower's reaction distance under a conservative available budget.
+# This is a target-speed envelope only, never a force/position override.
+static func queue_preview(speed:int,brake:int,reaction_ms:int,lap:int)->int:
+	var a:int=clampi(brake*65/100,1200,6000)
+	var v:int=clampi(speed,0,MAX_SPEED)
+	var stop:int=v*v/(2*a)+v*clampi(reaction_ms+400,600,1000)/1000+BUFFER_MM+2000
+	# Limit to the forward half-lap: the other half is ambiguous local
+	# traffic. A weak grip budget requires a much longer preview than 180 m.
+	return mini(lap/2,maxi(QUEUE_LOOK_MIN_MM,stop+22000))
+
+static func queue_cap(gap:int,leader_speed:int,brake:int,reaction_ms:int)->int:
+	var a:int=clampi(brake*65/100,1200,6000)
+	var v:int=clampi(leader_speed,0,MAX_SPEED)
+	var free:int=maxi(0,gap-BUFFER_MM-2000)
+	var leader_stop:int=v*v/36000
+	var reserve:int=a*clampi(reaction_ms+400,600,1000)/1000
+	var cap:int=clampi(D.isqrt(reserve*reserve+2*a*(free+leader_stop))-reserve,0,MAX_SPEED)
+	# Integer-resolution standstill target, not an actual speed clamp.
+	return 0 if cap<50 else cap
+
+static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={},network:Dictionary={},steps:Dictionary={})->void:
 	if not bool(x.prevention):return
 	var rows:Array=[]
+	var original_caps:Dictionary={}
 	for car in roster:
-		if bool(car.finished) or str(car.pit_stage)!="TRACK" or int(car.progress_units)<=0:continue
+		if not eligible(car):continue
 		rows.append([posmod(int(car.dynamics.distance_mm),lap),int(car.id),car])
+		if not network.is_empty():original_caps[int(car.id)]=int(car.traffic_speed_cap_mm_s)
 	rows.sort_custom(func(a:Array,b:Array)->bool:return int(a[1])<int(b[1]) if a[0]==b[0] else int(a[0])<int(b[0]))
 	for i in range(rows.size()):
 		var car:Dictionary=rows[i][2]
@@ -175,19 +252,36 @@ static func apply_caps(roster:Array,lap:int,x:Dictionary,audit:Dictionary={})->v
 		var cap:int=original
 		var binding:int=-1
 		var speed:int=int(car.dynamics.speed_mm_s)
+		var queue_bound:bool=false
+		var brake:int=brake_available(car)
+		var reaction:int=int(car.evolution.reaction_ticks)*200
+		var preview:int=PREVIEW_MM if network.is_empty() else maxi(PREVIEW_MM,queue_preview(speed,brake,reaction,lap))
 		for offset in range(1,rows.size()):
 			var j:int=(i+offset)%rows.size()
 			var gap:int=int(rows[j][0])-int(rows[i][0])
 			if j<=i:gap+=lap
-			if gap>PREVIEW_MM:break
+			if gap>preview:break
 			var lead:Dictionary=rows[j][2]
-			if not corridors_conflict(car,lead):continue
+			if not (physical_corridors_conflict(car,lead,steps) if not network.is_empty() else corridors_conflict(car,lead)):continue
 			# Only use observed deceleration, not future commands.
 			var v:int=maxi(0,int(lead.dynamics.speed_mm_s)+mini(0,int(lead.dynamics.dynamics_23.accel_mm_s2))/5)
-			var proposed:int=rear_cap(gap,v,brake_available(car),int(car.evolution.reaction_ticks)*200)
-			if proposed<cap:cap=proposed;binding=int(lead.id)
+			var proposed:int=rear_cap(gap,v,brake,reaction) if gap<=PREVIEW_MM else MAX_SPEED
+			var queue_limited:bool=false
+			if not network.is_empty():
+				var lead_target:int=mini(v,int(original_caps[int(lead.id)]))
+				# Near-stationary queues, rapidly closing traffic and pit-bound
+				# braking are visible even outside the previous 180 m preview.
+				if lead_target<=30000 and speed>=lead_target and (lead_target<=20000 or speed-lead_target>=12000):
+					var qcap:int=queue_cap(gap,lead_target,brake,reaction)
+					if qcap<proposed:proposed=qcap;queue_limited=true
+			if proposed<cap:cap=proposed;binding=int(lead.id);queue_bound=queue_limited
+		if queue_bound:network.queue_cap_samples=int(network.queue_cap_samples)+1
 		if audit.has("enabled"):
 			audit.plan[int(car.id)]={"original_cap":original,"selected_cap":cap,"binding_id":binding,"brake_estimate":brake_available(car)}
+			if not network.is_empty():
+				audit.plan[int(car.id)]["queue_bound"]=queue_bound
+				audit.plan[int(car.id)]["preview_mm"]=preview
+				audit.plan[int(car.id)]["lateral_step_mm"]=int(steps.get(int(car.id),0))
 		if cap<original:
 			car.traffic_speed_cap_mm_s=cap
 			x.cap_samples=int(x.cap_samples)+1

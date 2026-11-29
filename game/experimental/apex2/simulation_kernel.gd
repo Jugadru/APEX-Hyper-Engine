@@ -7,6 +7,7 @@ const SCHEMA: int = 1
 const STEP_MS: int = 200
 const LAP_UNITS: int = 1000000
 const PIT_ENTRY_UNITS: int = 950000
+const PitEntry3065 = preload("res://experimental/hyper2/pit_route_live_3065.gd")
 const MAX_TICKS: int = 400000
 var state: Dictionary = {}
 var queue = CommandQueue.new()
@@ -80,7 +81,8 @@ func _apply_command(command: Dictionary) -> Dictionary:
 				return {"ok": false, "reason": "existing_plan_cancel_first"}
 			var progress: int = maxi(0, int(car.progress_units))
 			var current_lap: int = int(progress / LAP_UNITS) + 1
-			var earliest: int = current_lap + (1 if progress % LAP_UNITS >= PIT_ENTRY_UNITS else 0)
+			var earliest: int = current_lap + (1 if progress % LAP_UNITS >= int(state.get("pit_network_3065",{}).get("net",{}).get("entry_units",PIT_ENTRY_UNITS)) else 0)
+			if state.has(PitEntry3065.KEY) and earliest==current_lap and not PitEntry3065.entry_eligible(car,state[PitEntry3065.KEY].net,current_lap):earliest+=1
 			var requested: int = int(command.requested_lap) if mode == "schedule_pit" else earliest
 			if requested < earliest or requested >= int(state.race_laps):
 				return {"ok": false, "reason": "requested_lap_elapsed"}
@@ -127,7 +129,7 @@ func step_tick() -> bool:
 			_event("lap_crossed", int(car.id), {"laps_done": int(car.laps_done)})
 		var request_lap: int = int(car.pit_requested_lap)
 		if request_lap > 0 and str(car.pit_stage) == "TRACK":
-			var entry: int = (request_lap - 1) * LAP_UNITS + PIT_ENTRY_UNITS
+			var entry: int = (request_lap - 1) * LAP_UNITS + int(state.get("pit_network_3065",{}).get("net",{}).get("entry_units",PIT_ENTRY_UNITS))
 			if previous < entry and int(car.progress_units) >= entry:
 				car.pit_stage = "ENTRY_OBSERVED" # No service/exit physics in v1.0.
 				car.pit_entry_tick = int(state.tick)

@@ -27,6 +27,7 @@ func run() -> void:
 	if "hyper3064" in args: scenario.hyper3064_physics=true
 	if "hyper3065" in args or "hyper3065shadow" in args: scenario.hyper3065_physics=true
 	if "hyper3065shadow" in args:scenario.hyper3065_shadow=true
+	if "hyper3065route" in args:scenario.hyper3065_physics=true;scenario.hyper3065_pit_network=true
 	if not k.initialize(scenario): quit(1); return
 	if "wet_audit" in args:k.wet_racecraft_audit={"enabled":true}
 	if "contact_forensics" in args:k.contact_forensics={"enabled":true}
@@ -102,4 +103,18 @@ func run() -> void:
 				print("CONTACT_CROSSING_DETAIL "+JSON.stringify(row))
 			print("CONTACT_FORENSICS "+JSON.stringify({"status":"PASS" if consistent else "FAIL","count":rows.size(),"tags":counts,"track":code,"weather":weather,"seed":race_seed,"hash":k.sporting_hash()}))
 			ok=ok and consistent
+	if k.state.has("pit_network_3065"):
+		var p:Dictionary=k.state.pit_network_3065
+		var pv:bool=K.PitRoute3065.valid(p,k.state.track_profile,int(k.state.lap_length_mm),str(k.state.track_code),k.state.cars,int(k.state.tick))
+		var stats:Dictionary=p.duplicate();stats.erase("net");stats["status"]="PASS" if pv else "FAIL"
+		stats["pit_length_mm"]=p.net.pit.length_mm;stats["entry_track_mm"]=p.net.track_entry_mm;stats["exit_track_mm"]=p.net.track_exit_mm
+		var actors:Array=[]
+		for car in k.state.cars:
+			if car.has(K.PitRoute3065.ACTOR):
+				var actor:Dictionary=car[K.PitRoute3065.ACTOR].duplicate(true)
+				actor["id"]=int(car.id);actor["team"]=str(car.team);actor["pit_stage"]=str(car.pit_stage)
+				actors.append(actor)
+		print("PIT_NETWORK_ACTIVE "+JSON.stringify(actors))
+		print("PIT_NETWORK_AUDIT "+JSON.stringify(stats))
+		ok=ok and pv
 	quit(0 if ok else 1)

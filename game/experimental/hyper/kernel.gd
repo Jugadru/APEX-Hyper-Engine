@@ -1,5 +1,8 @@
 extends "res://experimental/apex2/driver_kernel_12.gd"
 ## Hyper Evolution: isolated playable successor to Racecraft 1.3.
+const PitRoute3065 = preload("res://experimental/hyper2/pit_route_live_3065.gd")
+var pit_field_3065:Array=[]
+var track_lateral_steps_3065:Dictionary={}
 const ContactAudit3065 = preload("res://experimental/hyper2/contact_3065.gd")
 const WetAudit3064 = preload("res://experimental/hyper2/wet_racecraft_3064.gd")
 # External test-only telemetry, not part of sporting state or checkpoint.
@@ -56,6 +59,7 @@ func step_tick() -> bool:
 		return false
 	_weather_next()
 	_pit_service()
+	if state.has(PitRoute3065.KEY):pit_field_3065=PitRoute3065.freeze(state.cars)
 	if int(state.tick) % 50 == 0:
 		_strategy_cycle()
 	var prior_distances: Dictionary = {}
@@ -71,7 +75,14 @@ func step_tick() -> bool:
 		car.racecraft = action.states[id]
 		car.traffic_speed_cap_mm_s = int(action.speed_caps[id])
 		if not control_snapshot.is_empty():car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),int(control_snapshot.caps.get(id,Control306.CAP_MM_S)))
-	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY],contact_forensics)
+	if state.has(PitRoute3065.KEY):
+		for car in state.cars:
+			car.traffic_speed_cap_mm_s=mini(int(car.traffic_speed_cap_mm_s),PitRoute3065.entry_cap(car,state[PitRoute3065.KEY].net,pit_field_3065))
+	track_lateral_steps_3065={}
+	var network:Dictionary=state.get(PitRoute3065.KEY,{})
+	if not network.is_empty():
+		track_lateral_steps_3065=ContactAudit3065.plan_lateral(state.cars,int(state.lap_length_mm),network)
+	if state.has(ContactAudit3065.KEY):ContactAudit3065.apply_caps(state.cars,int(state.lap_length_mm),state[ContactAudit3065.KEY],contact_forensics,network,track_lateral_steps_3065)
 	if state.has(ContactAudit3065.KEY) and contact_forensics.has("enabled"):ContactAudit3065.plan_forensics(contact_forensics,state.cars,int(state.tick)+1,int(state.water_microns))
 	_wake_grid(action.wake_gaps)
 	for car in state.cars:
@@ -81,6 +92,7 @@ func step_tick() -> bool:
 	var advanced: bool = super.step_tick()
 	if not advanced:
 		return false
+	if state.has(PitRoute3065.KEY):PitRoute3065.audit_lane(state[PitRoute3065.KEY],state.cars)
 	state.racecraft_last_tick = int(state.tick)
 	for car in state.cars:
 		if bool(car.finished) and int(car.hyper.finish_tick) < 0:
@@ -179,6 +191,11 @@ func _strategy_cycle() -> void:
 			_event("hyper_strategy_order", int(car.id), {"reason": str(advice.reason), "compound": str(advice.compound)})
 
 func _pit_service() -> void:
+	if state.has(PitRoute3065.KEY):
+		for car in state.cars:
+			if not bool(car.finished) and car.pit_stage=="ENTRY_OBSERVED":
+				PitRoute3065.enter(car,state[PitRoute3065.KEY]);car.racecraft=_clear_duel(car.racecraft)
+		return
 	# Each garage services only one car; transit is independent of the garage.
 	var busy: Dictionary = {}
 	var waiting: Array = []
@@ -253,6 +270,11 @@ func _wake_grid(gaps: Dictionary) -> void:
 		h.wake_downforce = int(effect.downforce)
 
 func _advance_reference_car(car: Dictionary, previous: int) -> void:
+	if state.has(PitRoute3065.KEY) and car.has(PitRoute3065.ACTOR):
+		for event in PitRoute3065.advance(car,state[PitRoute3065.KEY],pit_field_3065,state.cars):
+			if event=="hyper_pit_serviced":car.dynamics.tire_temp_centi=int(state.ambient_centi)+3500
+			_event(event,int(car.id))
+		return
 	if str(car.pit_stage) != "TRACK":
 		car.dynamics.speed_mm_s = 0
 		return

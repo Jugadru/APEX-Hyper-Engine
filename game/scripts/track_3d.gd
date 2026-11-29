@@ -165,7 +165,8 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 	var delta: float = maxf(0.0, get_process_delta_time() if motion_delta < 0.0 else motion_delta)
 	pose_anchors.clear()
 	var perf_occupation := Perf.begin() if Perf.enabled else 0
-	occupation = BattleMotion.solve(cars,occupation,delta,_sample_occupied_pose)
+	var track_cars:Array=cars.filter(func(row:Dictionary)->bool:return not bool(row.get("physical_pit",false)))
+	occupation = BattleMotion.solve(track_cars,occupation,delta,_sample_occupied_pose)
 	if Perf.enabled:
 		Perf.end(&"visual.occupancy",perf_occupation)
 		for pose in occupation.values():
@@ -227,7 +228,7 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			pit_visual_phase[id] = phase
 		else:
 			pit_visual_phase.erase(id)
-			if occupation.has(id):
+			if occupation.has(id) and not bool(car.get("physical_pit",false)):
 				var pose: Dictionary = occupation[id]
 				target_world = Vector3(pose.position.x,0.055,pose.position.y)
 				movement_direction = Vector3(pose.direction.x,0,pose.direction.y)

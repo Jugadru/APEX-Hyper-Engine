@@ -41,6 +41,11 @@ func initialize(scenario: Dictionary) -> bool:
 	if bool(scenario.get("hyper3065_physics",false)):
 		state.hyper_evolution_revision=CONTACT_REV
 		state[Contact3065.KEY]=Contact3065.initial(not bool(scenario.get("hyper3065_shadow",false)))
+		if bool(scenario.get("hyper3065_pit_network",false)):
+			if not bool(state[Contact3065.KEY].prevention):return false
+			var net:Dictionary=PitRoute3065.build(state.track_profile,int(state.lap_length_mm),str(state.track_code),state.cars)
+			if net.is_empty():return false
+			state[PitRoute3065.KEY]=PitRoute3065.initial(net)
 	if int(state.hyper_evolution_revision)>=WET_REV:state["wet_attack_reasons"]=Wet.counters()
 	if int(state.hyper_evolution_revision)>=MEGA_REV:state["mega_control"]=Mega.control()
 	if int(state.hyper_evolution_revision)>=CONTROL_REV:state[RaceControl.KEY]=RaceControl.initial()
@@ -153,7 +158,7 @@ func step_tick() -> bool:
 			if not car.finished and car.pit_stage=="TRACK":
 				Mega.condition_tick(x,int(d.distance_mm)-int(old_distances[int(car.id)]),str(car.pace)=="Atacar")
 				var grip:Dictionary=d[Dynamics.KEY]
-				Mega.lane(x,str(car.racecraft.lane),int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n))
+				Mega.lane(x,str(car.racecraft.lane),int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n),int(track_lateral_steps_3065.get(int(car.id),9999)))
 				if bool(x.failure) and int(d.speed_mm_s)<=1000:
 					car.finished=true;car.hyper.retired=true;car.hyper.finish_tick=int(state.tick)
 					car.hyper.drs_active=false;car.hyper.drs_armed=[]
@@ -299,4 +304,9 @@ func restore(data: Dictionary) -> bool:
 	if int(candidate.hyper_evolution_revision)>=CONTACT_REV:
 		if not Contact3065.valid(candidate.get(Contact3065.KEY),candidate.cars,int(candidate.tick)):return false
 	elif candidate.has(Contact3065.KEY):return false
+	if candidate.has(PitRoute3065.KEY):
+		if int(candidate.hyper_evolution_revision)!=CONTACT_REV or not bool(candidate[Contact3065.KEY].prevention) or not PitRoute3065.valid(candidate[PitRoute3065.KEY],candidate.track_profile,int(candidate.lap_length_mm),str(candidate.track_code),candidate.cars,int(candidate.tick)):return false
+	else:
+		for car in candidate.cars:
+			if car.has(PitRoute3065.ACTOR):return false
 	return super.restore(data)
