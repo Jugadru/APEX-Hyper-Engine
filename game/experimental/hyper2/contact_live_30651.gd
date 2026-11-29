@@ -63,9 +63,17 @@ static func solve(entries:Array,persistent:Dictionary,lap:int,tick:int)->Diction
 		ledger[id]={"start_speed_mm_s":speed,"start_distance_mm":int(entry.distance_mm),"start_position_mm":pos,"external_work_j":0.0,"contact_work_j":0.0,"contact_impulse_ns":0.0}
 	if not need:return {"status":"FREE"}
 	if not persistent.actors.is_empty() and persistent.actors.size()!=rows.size():return fail("UNSUPPORTED_ROSTER_CHANGE")
+	var effective:Dictionary={}
 	for row in rows:
-		var plan:Dictionary=by_id[row.id].plan
-		if int(plan.next_speed)!=int(plan.unclamped_speed) or absi(int(row.free_accel_mm_s2))>T.MAX_ACCEL:return fail("UNSUPPORTED_SPEED_CAP")
+		var plan:Dictionary=V.contact_force_plan(by_id[row.id].plan,float(row.speed_mm_s))
+		if plan.is_empty():return fail("UNSUPPORTED_SPEED_CAP")
+		if absi(int(plan.acceleration_mm_s2))>T.MAX_ACCEL:return fail("UNSUPPORTED_ACCELERATION")
+		effective[int(row.id)]=plan
+		row.free_accel_mm_s2=int(plan.acceleration_mm_s2)
+		ledger[row.id]["target_limited"]=bool(plan.get("contact_target_limited",false))
+		ledger[row.id]["drive_n"]=int(plan.engine_n)
+		ledger[row.id]["free_accel_mm_s2"]=int(row.free_accel_mm_s2)
+		ledger[row.id]["target_speed_mm_s"]=int(plan.next_speed)
 	var report:Dictionary=F.integrate_local(rows,origin,0,Callable(),true,true)
 	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
 	if report.status=="NO_CONTACT" and persistent.actors.is_empty():return {"status":"FREE"}
@@ -83,7 +91,7 @@ static func solve(entries:Array,persistent:Dictionary,lap:int,tick:int)->Diction
 	var next:Dictionary={};var settled:Dictionary={}
 	var sum_work:float=0.0;var sum_impulse:float=0.0
 	for row in report.actors:
-		var id:int=int(row.id);var x:Dictionary=ledger[id];var entry:Dictionary=by_id[id];var plan:Dictionary=entry.plan
+		var id:int=int(row.id);var x:Dictionary=ledger[id];var entry:Dictionary=by_id[id];var plan:Dictionary=effective[id]
 		var local:float=float(row.position_mm)
 		var whole:int=floori(local);var fraction:float=local-whole
 		var speed:float=float(row.speed_mm_s);var speed_fraction:float=speed-floori(speed)

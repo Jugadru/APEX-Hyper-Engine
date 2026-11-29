@@ -336,9 +336,32 @@ static func commit_free_motion(car: Dictionary, profile: Array, lap_mm: int, amb
 
 ## E2: settle a trajectory already integrated chronologically. Contact work
 ## is not tractive or braking work and must never enter the target limiter.
+## Convert a nonbraking free target limiter into a bounded drive command
+## BEFORE integration. The target is not a collision velocity constraint.
+## Constant sampled force approximates the old trapezoidal free trajectory;
+## it is not a hard speed constraint or a variable-force controller.
+static func contact_force_plan(plan:Dictionary, start_speed:float)->Dictionary:
+	if not bool(plan.settle_energy) or not bool(plan.advanced) or int(plan.step_ms)!=STEP_MS:return {}
+	if not is_finite(start_speed) or start_speed<0.0 or start_speed>MAX_V_MM_S:return {}
+	if int(plan.next_speed)==int(plan.unclamped_speed):return plan
+	# Actual zero/reverse boundaries still need their own event law.
+	if bool(plan.braking) or int(plan.next_speed)<int(plan.old_velocity) or int(plan.next_speed)<=0 or int(plan.next_speed)>MAX_V_MM_S:return {}
+	var out:Dictionary=plan.duplicate(true)
+	var resistance:int=int(plan.drag_n)+int(plan.rolling_n)
+	var mass:int=int(plan.mass_kg)
+	if mass<=0:return {}
+	var desired_force:int=floori((float(plan.next_speed)-start_speed)*mass/int(plan.step_ms))
+	var drive:int=clampi(resistance+desired_force,0,int(plan.engine_n))
+	out.contact_target_limited=true
+	out.contact_power_limited=int(plan.engine_n)<int(plan.proposal_n)
+	out.engine_n=drive
+	out.force_n=drive-resistance
+	out.acceleration_mm_s2=int(int(out.force_n)*1000/mass)
+	return out
+
 static func contact_energy(plan:Dictionary, result:Dictionary)->Dictionary:
 	if not bool(plan.settle_energy) or not bool(plan.advanced):return {}
-	if int(plan.next_speed)!=int(plan.unclamped_speed):return {}
+	if int(plan.next_speed)!=int(plan.unclamped_speed) and not bool(plan.get("contact_target_limited",false)):return {}
 	var ds:float=float(result.travel_mm)
 	var v0:float=float(result.start_speed_mm_s)
 	var v1:float=float(result.speed_mm_s)
@@ -355,7 +378,7 @@ static func contact_energy(plan:Dictionary, result:Dictionary)->Dictionary:
 	var brake:int=floori(int(plan.brake_force)*ds/1000.0)
 	var delta:int=roundi(float(plan.mass_kg)*(v1*v1-v0*v0)/2000000.0)
 	var residual:int=work-resistance-brake+roundi(float(result.contact_work_j))+roundi(float(result.force_rounding_work_j))-delta
-	var energy:Dictionary={"proposed_n":int(plan.proposal_n),"applied_n":drive,"v8_j":v8,"kers_j":kers,"v8_budget_j":int(plan.v8_budget),"kers_budget_j":int(plan.kers_budget),"resistance_j":resistance,"brake_j":brake,"delta_ke_j":delta,"residual_j":residual,"distance_mm":int(result.distance_delta_mm),"power_limited":drive<int(plan.proposal_n),"target_limited":false}
+	var energy:Dictionary={"proposed_n":int(plan.proposal_n),"applied_n":drive,"v8_j":v8,"kers_j":kers,"v8_budget_j":int(plan.v8_budget),"kers_budget_j":int(plan.kers_budget),"resistance_j":resistance,"brake_j":brake,"delta_ke_j":delta,"residual_j":residual,"distance_mm":int(result.distance_delta_mm),"power_limited":bool(plan.get("contact_power_limited",drive<int(plan.proposal_n))),"target_limited":bool(plan.get("contact_target_limited",false))}
 	return energy if Energy301.valid(energy) and absi(residual)<=5 else {}
 
 static func commit_contact_motion(car:Dictionary, profile:Array, lap_mm:int, ambient_centi:int, plan:Dictionary, result:Dictionary)->bool:

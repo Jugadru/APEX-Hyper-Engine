@@ -28,6 +28,16 @@ func fixture(enabled:bool,gap:int,third:bool=false):
 		car.mega_30.lateral_mm=0
 	return k
 func run()->void:
+	# Exact independent arithmetic for the drive-limited command with a
+	# fractional starting velocity. No impact outcome is used to set drive.
+	var request:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":20000,"next_speed":20020,"unclamped_speed":20200,"braking":false,"mass_kg":700,"drag_n":200,"rolling_n":100,"engine_n":1000,"proposal_n":1000,"force_n":700,"acceleration_mm_s2":1000}
+	var unchanged:PackedByteArray=var_to_bytes(request)
+	var limited:Dictionary=V.contact_force_plan(request,20000.5)
+	ck(not limited.is_empty() and limited.engine_n==368 and limited.force_n==68 and limited.acceleration_mm_s2==97 and limited.contact_target_limited,"fractional target converted to bounded drive before motion")
+	ck(var_to_bytes(request)==unchanged,"target preparation immutable")
+	ck(not limited.is_empty() and 20000.5+float(limited.acceleration_mm_s2)*0.2<=20020.0,"free target respected without post-motion clamp")
+	var invalid:Dictionary=request.duplicate(true);invalid.braking=true;invalid.next_speed=0
+	ck(V.contact_force_plan(invalid,20000.5).is_empty(),"unsupported zero boundary still rejected")
 	var free=fixture(true,100000)
 	var stable=fixture(false,100000)
 	ck(free!=null and stable!=null,"initialized real free race kernels")
@@ -35,6 +45,7 @@ func run()->void:
 		ck(free.step_tick() and stable.step_tick(),"free-motion real ticks")
 		var projected:Dictionary=free.snapshot();projected.erase(L.KEY)
 		ck(var_to_bytes(projected)==var_to_bytes(stable.snapshot()) and var_to_bytes(free.queue.export_state())==var_to_bytes(stable.queue.export_state()),"no contact exact sporting-state parity")
+	var exercised_target:bool=false
 	for third in [false,true]:
 		var k=fixture(true,6000,third)
 		ck(k!=null,"initialize actual contact fixture")
@@ -60,7 +71,14 @@ func run()->void:
 		ck(restored.restore(saved) and restored.sporting_hash()==k.sporting_hash(),"actual checkpoint restore")
 		if restored.initialized:
 			var a:bool=k.step_tick();var b:bool=restored.step_tick()
-			ck(a and b and k.sporting_hash()==restored.sporting_hash(),"second live tick replay "+str(k.live_contact_error_30651))
+			ck(a and b and k.sporting_hash()==restored.sporting_hash(),"second live tick replay "+str(third)+" "+str(k.live_contact_error_30651))
+			if a:
+				for car in k.state.cars:
+					var ledger:Dictionary=k.state[L.KEY].last.actors[int(car.id)]
+					var energy:Dictionary=car.dynamics.energy_301
+					ck(bool(energy.target_limited)==bool(ledger.target_limited) and int(energy.applied_n)==int(ledger.drive_n) and absi(int(energy.residual_j))<=5,"second-tick work uses preintegrated drive")
+					exercised_target=exercised_target or bool(ledger.target_limited)
+	ck(exercised_target,"real second-tick fixture actually exercised a speed target")
 	var blocked=fixture(true,1000)
 	ck(blocked!=null,"initialize unsupported penetrating geometry")
 	if blocked!=null:
