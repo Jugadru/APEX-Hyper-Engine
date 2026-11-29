@@ -12,7 +12,7 @@ const LOW_REBOUND_MM_S:=0.5
 
 static func effective_restitution(requested:int,max_pool_span:float)->int:
 	if requested<=0 or requested>=1000:return requested
-	if max_pool_span<=LOW_CLOSURE_MM_S or max_pool_span*requested/1000.0<=LOW_REBOUND_MM_S:return 0
+	if max_pool_span<=LOW_CLOSURE_MM_S+M.SPEED_EPS or max_pool_span*requested/1000.0<=LOW_REBOUND_MM_S+M.SPEED_EPS:return 0
 	return requested
 
 static func step(input:Array,restitution:int)->Dictionary:
