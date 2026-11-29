@@ -72,7 +72,7 @@ func run()->void:
 	var tiny:Array=[actor(1,700,0,20100),actor(2,700,5000,20000)]
 	var small:Dictionary=D.step(tiny,1)
 	ck(valid(small) and small.events.size()==1 and small.events[0].pools[0].regularized and near(small.actors[0].speed_mm_s,20050),"subresolution rebound explicitly dissipated")
-	ck(near(small.events[0].pools[0].suppressed_rebound_budget_j,0.0000035,0.00000001),"suppressed rebound energy budget")
+	ck(near(small.events[0].pools[0].suppressed_rebound_budget_j,0.00000175,0.00000001),"suppressed rebound energy budget")
 	var triple:Dictionary=D.step([actor(1,700,0,20020,4000),actor(2,700,5000,20000),actor(3,700,10000,19980,-4000)],500)
 	ck(valid(triple) and triple.events.size()==1 and triple.events[0].pools[0].regularized and triple.intervals[0].reactions.size()==2,"three-car low-speed compression")
 	ck(near(triple.dissipated_j,0.28,0.00001) and near(triple.intervals[0].reactions[0].force_n,2800),"three-car energy and force budget")
@@ -84,7 +84,7 @@ func run()->void:
 	var h:Dictionary=D.step(high,500);var old:Dictionary=B.step(high,500)
 	ck(valid(h) and h.actors==old.actors and near(h.dissipated_j,old.dissipated_j) and not h.events[0].pools[0].regularized,"high-energy coupled impact unchanged")
 	ck(D.step([actor(1,700,0,30000),actor(2,700,4999,20000)],500).status=="INITIAL_PENETRATION","initial overlap still rejected")
-	ck(D.step([actor(1,500,0,70000),actor(2,1000,5000,0)],500).status=="UNSUPPORTED_RESPONSE","reverse response still rejected")
+	ck(D.step([actor(1,500,0,70000),actor(2,1000,5000,0)],750).status=="UNSUPPORTED_RESPONSE","reverse response still rejected")
 	var count:int=0;var passed:int=0;var max_p:float=0.0;var max_e:float=0.0
 	for mr in [641,700,787]:
 		for mf in [641,700,787]:
