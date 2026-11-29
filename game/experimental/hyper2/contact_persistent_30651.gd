@@ -8,6 +8,7 @@ const D=preload("res://experimental/hyper2/contact_convergence_30651.gd")
 const M=preload("res://experimental/hyper2/contact_multi_30651.gd")
 const R=preload("res://experimental/hyper2/contact_response_30651.gd")
 const T=preload("res://experimental/hyper2/contact_toi_30651.gd")
+const C=preload("res://experimental/hyper2/contact_3065.gd")
 const SCHEMA:=1
 const MAX_TICKS:=100000
 const MAX_ORIGIN:=100000000000
@@ -30,7 +31,7 @@ static func valid(s:Variant)->bool:
 		if not a is Dictionary or a.size()!=4 or not a.has_all(["id","mass_kg","position_mm","speed_mm_s"]):return false
 		if typeof(a.id)!=TYPE_INT or typeof(a.mass_kg)!=TYPE_INT or a.id<0 or seen.has(a.id) or a.mass_kg<R.MIN_MASS_KG or a.mass_kg>R.MAX_MASS_KG:return false
 		if not finite_number(a.position_mm) or not finite_number(a.speed_mm_s) or a.position_mm<0.0 or a.position_mm>MAX_SPAN+1.0 or a.speed_mm_s<0.0 or a.speed_mm_s>R.MAX_SPEED_MM_S:return false
-		if previous>=0.0 and float(a.position_mm)-previous<M.C.LENGTH_MM-F.GE:return false
+		if previous>=0.0 and float(a.position_mm)-previous<C.LENGTH_MM-F.GE:return false
 		seen[a.id]=true;previous=float(a.position_mm)
 	if float(s.actors[0].position_mm)>=1.0 or float(s.actors[-1].position_mm)-float(s.actors[0].position_mm)>MAX_SPAN:return false
 	# Bound accumulated numerical residual by the declared per-tick oracle
