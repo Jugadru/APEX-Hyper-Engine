@@ -70,6 +70,10 @@ static func next_contact(gap:float,dv:float,da:float,remaining:float)->Dictionar
 
 static func step(input:Array,restitution:int=0)->Dictionary:
 	if restitution!=0:return {"status":"UNSUPPORTED_RESTITUTION"}
+	return step_with_model(input,0,Callable())
+
+static func step_with_model(input:Array,restitution:int,model:Callable)->Dictionary:
+	if restitution<0 or restitution>1000 or (restitution!=0 and not model.is_valid()):return {"status":"UNSUPPORTED_RESTITUTION"}
 	if input.size()<2 or input.size()>M.MAX_ACTORS:return {"status":"INVALID_INPUT"}
 	var rows:Array=[];var seen:Dictionary={}
 	for actor in input:
@@ -104,7 +108,11 @@ static func step(input:Array,restitution:int=0)->Dictionary:
 			while i<rows.size()-1 and M.gap(rows,i)<=GE:
 				if M.gap(rows,i)< -GE:return {"status":"NUMERICAL_FAILURE","reason":"penetration"}
 				i+=1
-			pools.append_array(M.resolve_component(rows,lo,i))
+			if model.is_valid():
+				var response:Dictionary=model.call(rows,lo,i,restitution)
+				if response.status!="PASS":return response
+				pools.append_array(response.pools)
+			else:pools.append_array(M.resolve_component(rows,lo,i))
 		if not pools.is_empty():
 			var event_loss:float=0.0
 			for pool in pools:
