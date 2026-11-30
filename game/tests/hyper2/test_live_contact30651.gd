@@ -9,12 +9,12 @@ func ck(ok:bool,label:String)->void:
 	checks+=1
 	if not ok:failures.append(label);printerr("FAIL ",label)
 func _initialize()->void:call_deferred("run")
-func fixture(enabled:bool,gap:int,third:bool=false):
+func fixture(enabled:bool,gap:int,third:bool=false,field_size:int=0):
 	var scenario:Dictionary=S.create("ITA","Seco",2026)
 	scenario.hyper3065_physics=true;scenario.hyper3065_shadow=true
 	scenario.hyper_strategy_auto=false;scenario.hyper_errors_enabled=false
 	scenario.hyper30651_contact_response=enabled
-	scenario.cars=scenario.cars.slice(0,3 if third else 2)
+	scenario.cars=scenario.cars.slice(0,field_size if field_size>0 else (3 if third else 2))
 	var k=K.new()
 	if not k.initialize(scenario):return null
 	for i in range(k.state.cars.size()):
@@ -84,5 +84,57 @@ func run()->void:
 	if blocked!=null:
 		var before:String=blocked.sporting_hash()
 		ck(not blocked.step_tick() and blocked.live_contact_error_30651=="INITIAL_PENETRATION" and blocked.sporting_hash()==before,"failed live tick rolls back commands and sporting state")
+	# Two simultaneous but independent contacts in distinct physical lanes.
+	var multi=fixture(true,6000,false,4)
+	ck(multi!=null,"initialize four-car independent corridors")
+	if multi!=null:
+		for i in range(4):
+			var car:Dictionary=multi.state.cars[i]
+			car.dynamics.distance_mm=100000+(i%2)*6000
+			car.dynamics.speed_mm_s=55000 if i%2==0 else 40000
+			car.progress_units=int(int(car.dynamics.distance_mm)*V.LAP_UNITS/int(multi.state.lap_length_mm))
+			car.racecraft.lane="LEFT" if i<2 else "RIGHT"
+			car.mega_30.lateral_mm=-2200 if i<2 else 2200
+		var ran:bool=multi.step_tick()
+		ck(ran,"actual independent corridor tick "+str(multi.live_contact_error_30651))
+		if ran:
+			var history:Dictionary=multi.state[L.KEY].last
+			ck(history.get("events",[]).size()==2,"two independent contact events")
+			if history.get("events",[]).size()==2:
+				var e0:Dictionary=history.events[0];var e1:Dictionary=history.events[1]
+				ck(float(e0.time_s)<=float(e1.time_s) and int(e0.lateral_mm)!=int(e1.lateral_mm),"global chronological ordering across disjoint corridors")
+				for event in history.events:
+					for pool in event.pools:
+						for member in pool.members:
+							var car:Dictionary=multi._lookup_car(int(member.id))
+							ck(int(car.mega_30.lateral_mm)==int(event.lateral_mm),"no impulse across disjoint corridors")
+			var copy=K.new()
+			ck(copy.restore(bytes_to_var(var_to_bytes(multi.checkpoint()))) and copy.sporting_hash()==multi.sporting_hash(),"multicorridor checkpoint")
+	# Across the physical start/finish seam, actors can be on different
+	# sporting laps. The collision must use the short cyclic gap.
+	var seam=fixture(true,6000)
+	ck(seam!=null,"initialize cyclic topology fixture")
+	if seam!=null:
+		var lap:int=int(seam.state.lap_length_mm)
+		var rear:Dictionary=seam.state.cars[0];var front:Dictionary=seam.state.cars[1]
+		rear.dynamics.distance_mm=lap-3000;front.dynamics.distance_mm=2*lap+3000
+		rear.dynamics.speed_mm_s=45000;front.dynamics.speed_mm_s=30000
+		front.laps_done=2;front.evolution.lap_times=[200,200]
+		front.evolution.last_cross_tick=0
+		for car in seam.state.cars:car.progress_units=int(int(car.dynamics.distance_mm)*V.LAP_UNITS/lap)
+		var before_rear:int=int(rear.dynamics.distance_mm);var before_front:int=int(front.dynamics.distance_mm)
+		var ran:bool=seam.step_tick()
+		ck(ran,"actual cyclic contact "+str(seam.live_contact_error_30651))
+		if ran:
+			var h:Dictionary=seam.state[L.KEY].last
+			ck(h.get("events",[]).size()>0,"physical contact across seam and sporting laps")
+			ck(int(rear.dynamics.distance_mm)>before_rear and int(front.dynamics.distance_mm)>before_front and int(front.dynamics.distance_mm)-int(rear.dynamics.distance_mm)>lap,"absolute sporting distances not normalized")
+			ck(int(rear.laps_done)==1 and int(front.laps_done)==2 and rear.evolution.lap_times.size()==1,"official lap accounting after contact")
+	# Overlapping distinct lateral corridors are not a solved 2-D graph.
+	var ambiguous=fixture(true,6000)
+	if ambiguous!=null:
+		ambiguous.state.cars[1].mega_30.lateral_mm=1000
+		var before:String=ambiguous.sporting_hash()
+		ck(not ambiguous.step_tick() and ambiguous.sporting_hash()==before,"unsupported lateral motion remains transactional")
 	print("HYPER30651_LIVE_CONTACT "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_controlled_same_corridor_contacts","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
