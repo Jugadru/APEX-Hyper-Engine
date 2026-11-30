@@ -1,0 +1,203 @@
+extends RefCounted
+## E3B2B2A: isolated accelerated planar face graph, binary64.
+## Constant external acceleration per tick, inelastic impacts, unilateral
+## sustained reactions. No yaw, friction, actuator model or live mutation.
+const M=preload("res://experimental/hyper2/contact_planar_multi_30651.gd")
+const P=preload("res://experimental/hyper2/contact_planar_30651.gd")
+const C=preload("res://experimental/hyper2/contact_3065.gd")
+const R=preload("res://experimental/hyper2/contact_response_30651.gd")
+const DT:=0.2
+const GE:=0.000001
+const VE:=0.000001
+const TE:=0.000000000001
+const KKT:=0.000000001
+const MAX_SEGMENTS:=2048
+
+static func travel(v:float,a:float,t:float)->float:
+	return (v+0.5*a*t)*t
+
+## Stable quadratic roots of d + v*t + a*t*t/2 = boundary.
+## All face entries AND exits split the integration, even if a pair
+## is not presently touching. No endpoint-only collision inference.
+static func roots(d:float,v:float,a:float,boundary:float,remaining:float)->Array:
+	var c:float=d-boundary
+	var out:Array=[]
+	if a==0.0:
+		if v!=0.0:
+			var t:float=-c/v
+			if t>TE and t<=remaining:out.append(t)
+		return out
+	var disc:float=v*v-2.0*a*c
+	if disc<0.0:return out
+	var q:float=-0.5*(v+(sqrt(disc) if v>=0.0 else -sqrt(disc)))
+	var candidates:Array=[-v/a] if q==0.0 else [2.0*q/a,c/q]
+	for t in candidates:
+		if float(t)>TE and float(t)<=remaining:out.append(float(t))
+	return out
+
+static func edges_at(rows:Array)->Dictionary:
+	var edges:Array=[]
+	for i in range(rows.size()):
+		for j in range(i+1,rows.size()):
+			var f:Dictionary=M.face(rows[i],rows[j])
+			if f.status=="PENETRATION":return {"status":"NUMERICAL_PENETRATION"}
+			if f.status=="CORNER":return {"status":"UNSUPPORTED_CORNER_NORMAL"}
+			if f.status=="FACE":
+				f.a=i;f.b=j;edges.append(f)
+	return {"status":"PASS","edges":edges}
+
+static func axis_accel(e:Dictionary)->String:
+	return "ax_mm_s2" if str(e.key)=="vx_mm_s" else "ay_mm_s2"
+
+static func normal_accel(rows:Array,e:Dictionary)->float:
+	var key:String=axis_accel(e)
+	return float(e.normal)*(float(rows[e.b][key])-float(rows[e.a][key]))
+
+static func forces(rows:Array,edges:Array)->Dictionary:
+	for a in rows:
+		a.ax_mm_s2=float(a.free_ax_mm_s2);a.ay_mm_s2=float(a.free_ay_mm_s2)
+	var active:Array=[]
+	for e in edges:
+		var speed:float=M.normal_speed(rows,e)
+		if speed< -VE:return {"status":"UNRESOLVED_IMPACT"}
+		if absf(speed)<=VE:
+			var copy:Dictionary=e.duplicate();copy.lambda=0.0;active.append(copy)
+	var residual:float=0.0;var converged:bool=false
+	for sweep in range(M.MAX_SWEEPS):
+		for e in active:
+			var a:Dictionary=rows[e.a];var b:Dictionary=rows[e.b]
+			var ia:float=1.0/int(a.mass_kg);var ib:float=1.0/int(b.mass_kg)
+			var updated:float=maxf(0.0,float(e.lambda)-normal_accel(rows,e)/(ia+ib))
+			var delta:float=updated-float(e.lambda);e.lambda=updated
+			var key:String=axis_accel(e);var n:float=float(e.normal)
+			a[key]=float(a[key])-n*delta*ia;b[key]=float(b[key])+n*delta*ib
+		residual=0.0
+		for e in active:
+			var g:float=normal_accel(rows,e)
+			residual=maxf(residual,absf(g) if float(e.lambda)>0.0 else maxf(0.0,-g))
+		if residual<=KKT:converged=true;break
+	if not converged:return {"status":"FORCE_PROJECTION_NOT_CONVERGED"}
+	var reactions:Array=[]
+	for e in active:
+		if float(e.lambda)>0.0:
+			reactions.append({"a_id":int(rows[e.a].id),"b_id":int(rows[e.b].id),"axis":str(e.key),"normal":float(e.normal),"force_n":float(e.lambda)/1000.0})
+	return {"status":"PASS","reactions":reactions,"kkt_residual_mm_s2":residual}
+
+static func inward(d:float,v:float,a:float,extent:float)->bool:
+	if absf(d)<extent-GE:return true
+	if absf(absf(d)-extent)>GE:return false
+	return signf(d)*v< -VE or (absf(v)<=VE and signf(d)*a< -KKT)
+
+static func geometry(rows:Array,remaining:float)->Dictionary:
+	var next:float=remaining
+	for i in range(rows.size()):
+		for j in range(i+1,rows.size()):
+			var a:Dictionary=rows[i];var b:Dictionary=rows[j]
+			var dx:float=float(b.x_mm)-float(a.x_mm);var dy:float=float(b.y_mm)-float(a.y_mm)
+			var vx:float=float(b.vx_mm_s)-float(a.vx_mm_s);var vy:float=float(b.vy_mm_s)-float(a.vy_mm_s)
+			var ax:float=float(b.ax_mm_s2)-float(a.ax_mm_s2);var ay:float=float(b.ay_mm_s2)-float(a.ay_mm_s2)
+			if absf(absf(dx)-C.LENGTH_MM)<=GE and absf(absf(dy)-C.WIDTH_MM)<=GE and inward(dx,vx,ax,C.LENGTH_MM) and inward(dy,vy,ay,C.WIDTH_MM):return {"status":"UNSUPPORTED_CORNER_NORMAL"}
+			for bound in [-float(C.LENGTH_MM),float(C.LENGTH_MM)]:
+				for t in roots(dx,vx,ax,bound,remaining):next=minf(next,float(t))
+			for bound in [-float(C.WIDTH_MM),float(C.WIDTH_MM)]:
+				for t in roots(dy,vy,ay,bound,remaining):next=minf(next,float(t))
+	return {"status":"PASS","dt":next}
+
+## Independent continuous interval audit: partition at all roots of the
+## tolerance-adjusted rectangle. A sign cannot change inside a partition.
+static func clear_segment(rows:Array,dt:float)->bool:
+	for i in range(rows.size()):
+		for j in range(i+1,rows.size()):
+			var a:Dictionary=rows[i];var b:Dictionary=rows[j]
+			var dx:float=float(b.x_mm)-float(a.x_mm);var dy:float=float(b.y_mm)-float(a.y_mm)
+			var vx:float=float(b.vx_mm_s)-float(a.vx_mm_s);var vy:float=float(b.vy_mm_s)-float(a.vy_mm_s)
+			var ax:float=float(b.ax_mm_s2)-float(a.ax_mm_s2);var ay:float=float(b.ay_mm_s2)-float(a.ay_mm_s2)
+			var cuts:Array=[0.0,dt]
+			for bound in [-(C.LENGTH_MM-GE),C.LENGTH_MM-GE]:cuts.append_array(roots(dx,vx,ax,float(bound),dt))
+			for bound in [-(C.WIDTH_MM-GE),C.WIDTH_MM-GE]:cuts.append_array(roots(dy,vy,ay,float(bound),dt))
+			cuts.sort()
+			var samples:Array=cuts.duplicate()
+			for k in range(cuts.size()-1):samples.append((float(cuts[k])+float(cuts[k+1]))*0.5)
+			for t in samples:
+				if absf(dx+travel(vx,ax,float(t)))<C.LENGTH_MM-GE and absf(dy+travel(vy,ay,float(t)))<C.WIDTH_MM-GE:return false
+	return true
+
+static func step(input:Array)->Dictionary:
+	if input.size()<2 or input.size()>24:return {"status":"INVALID_INPUT"}
+	var rows:Array=[];var seen:Dictionary={};var ledger:Dictionary={}
+	var net_x:float=0.0;var net_y:float=0.0
+	for a in input:
+		if not P.valid(a) or seen.has(a.id) or not a.has_all(["free_ax_mm_s2","free_ay_mm_s2"]):return {"status":"INVALID_INPUT"}
+		for key in ["free_ax_mm_s2","free_ay_mm_s2"]:
+			if typeof(a[key]) not in [TYPE_FLOAT,TYPE_INT] or not is_finite(float(a[key])) or absf(float(a[key]))>40000.0:return {"status":"INVALID_INPUT"}
+		seen[a.id]=true;rows.append(a.duplicate(true))
+	rows.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id))
+	for a in rows:
+		net_x+=int(a.mass_kg)*float(a.free_ax_mm_s2);net_y+=int(a.mass_kg)*float(a.free_ay_mm_s2)
+		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0}
+	for i in range(rows.size()):
+		for j in range(i+1,rows.size()):
+			if absf(float(rows[j].x_mm)-float(rows[i].x_mm))<C.LENGTH_MM and absf(float(rows[j].y_mm)-float(rows[i].y_mm))<C.WIDTH_MM:return {"status":"INITIAL_PENETRATION"}
+	var initial:Dictionary=M.totals(rows)
+	var elapsed:float=0.0;var events:Array=[];var intervals:Array=[]
+	var work:float=0.0;var loss:float=0.0;var reaction_work:float=0.0
+	var max_kkt:float=0.0;var max_force_kkt:float=0.0;var had_reaction:bool=false
+	while true:
+		var graph:Dictionary=edges_at(rows)
+		if graph.status!="PASS":return graph
+		var closing:bool=false
+		for e in graph.edges:closing=closing or M.normal_speed(rows,e)< -VE
+		if closing:
+			if events.size()>=M.MAX_EVENTS:return {"status":"EVENT_BUDGET_EXCEEDED"}
+			var before:Array=rows.duplicate(true)
+			var hit:Dictionary=M.project(rows,graph.edges)
+			if hit.status!="PASS":return hit
+			for i in range(rows.size()):
+				var a:Dictionary=rows[i];var old:Dictionary=before[i];var l:Dictionary=ledger[a.id]
+				l.contact_work_j+=P.energy(a)-P.energy(old)
+				l.contact_ix_ns+=int(a.mass_kg)*(float(a.vx_mm_s)-float(old.vx_mm_s))/1000.0
+				l.contact_iy_ns+=int(a.mass_kg)*(float(a.vy_mm_s)-float(old.vy_mm_s))/1000.0
+			hit.time_s=elapsed;events.append(hit);loss+=float(hit.dissipated_j)
+			max_kkt=maxf(max_kkt,float(hit.kkt_residual_mm_s))
+			graph=edges_at(rows)
+			if graph.status!="PASS":return graph
+		if elapsed>=DT:break
+		if intervals.size()>=MAX_SEGMENTS:return {"status":"SEGMENT_BUDGET_EXCEEDED"}
+		var f:Dictionary=forces(rows,graph.edges)
+		if f.status!="PASS":return f
+		max_force_kkt=maxf(max_force_kkt,float(f.kkt_residual_mm_s2))
+		had_reaction=had_reaction or not f.reactions.is_empty()
+		var remaining:float=DT-elapsed
+		var g:Dictionary=geometry(rows,remaining)
+		if g.status!="PASS":return g
+		var dt:float=float(g.dt)
+		if dt<=TE or not clear_segment(rows,dt):return {"status":"UNRESOLVED_CONTINUOUS_GEOMETRY"}
+		var interval_work:float=0.0;var interval_reaction:float=0.0
+		for a in rows:
+			var vx:float=float(a.vx_mm_s);var vy:float=float(a.vy_mm_s)
+			var ax:float=float(a.ax_mm_s2);var ay:float=float(a.ay_mm_s2)
+			var end_x:float=vx+ax*dt;var end_y:float=vy+ay*dt
+			if end_x<0.0 or end_x>R.MAX_SPEED_MM_S or absf(end_y)>1400.0+VE:return {"status":"UNSUPPORTED_SPEED_BOUNDARY"}
+			var dx:float=travel(vx,ax,dt);var dy:float=travel(vy,ay,dt)
+			var m:int=int(a.mass_kg);var fx:float=float(a.free_ax_mm_s2);var fy:float=float(a.free_ay_mm_s2)
+			var ext:float=m*(fx*dx+fy*dy)/1000000.0
+			var react:float=m*((ax-fx)*dx+(ay-fy)*dy)/1000000.0
+			var l:Dictionary=ledger[a.id]
+			l.external_work_j+=ext;l.contact_work_j+=react
+			l.contact_ix_ns+=m*(ax-fx)*dt/1000.0;l.contact_iy_ns+=m*(ay-fy)*dt/1000.0
+			interval_work+=ext;interval_reaction+=react
+			a.x_mm=float(a.x_mm)+dx;a.y_mm=float(a.y_mm)+dy;a.vx_mm_s=end_x;a.vy_mm_s=end_y
+		if absf(interval_reaction)>0.00001:return {"status":"REACTION_WORK_FAILURE"}
+		work+=interval_work;reaction_work+=interval_reaction
+		intervals.append({"start_s":elapsed,"end_s":elapsed+dt,"reactions":f.reactions,"external_work_j":interval_work,"reaction_work_j":interval_reaction})
+		elapsed=DT if dt==remaining else elapsed+dt
+	var final:Dictionary=M.totals(rows)
+	var max_actor:float=0.0;var ix:float=0.0;var iy:float=0.0;var cw:float=0.0
+	for a in rows:
+		var l:Dictionary=ledger[a.id];var m:int=int(a.mass_kg)
+		var err:float=absf(P.energy(a)-float(l.initial_energy_j)-float(l.external_work_j)-float(l.contact_work_j))
+		max_actor=maxf(max_actor,err)
+		if err>0.00001 or absf(m*(float(a.vx_mm_s)-float(l.initial_vx)-float(a.free_ax_mm_s2)*DT)/1000.0-float(l.contact_ix_ns))>0.000001 or absf(m*(float(a.vy_mm_s)-float(l.initial_vy)-float(a.free_ay_mm_s2)*DT)/1000.0-float(l.contact_iy_ns))>0.000001:return {"status":"ACTOR_BALANCE_FAILURE"}
+		ix+=float(l.contact_ix_ns);iy+=float(l.contact_iy_ns);cw+=float(l.contact_work_j)
+	if absf(ix)>0.000001 or absf(iy)>0.000001 or absf(cw+loss)>0.00001 or absf(float(final.px)-float(initial.px)-net_x*DT)>0.0001 or absf(float(final.py)-float(initial.py)-net_y*DT)>0.0001 or absf(float(initial.energy)+work-float(final.energy)-loss)>0.00001 or loss< -0.000001:return {"status":"FIELD_BALANCE_FAILURE"}
+	return {"status":"CONTACT" if had_reaction or not events.is_empty() else "NO_CONTACT","actors":rows,"events":events,"intervals":intervals,"ledger":ledger,"initial":initial,"final":final,"external_work_j":work,"external_ix_kg_mm_s":net_x*DT,"external_iy_kg_mm_s":net_y*DT,"reaction_work_j":reaction_work,"dissipated_j":loss,"elapsed_s":elapsed,"max_actor_energy_error_j":max_actor,"max_kkt_residual_mm_s":max_kkt,"max_force_kkt_residual_mm_s2":max_force_kkt}
