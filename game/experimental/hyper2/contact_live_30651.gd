@@ -1,5 +1,5 @@
 extends RefCounted
-## E3A: real-vehicle longitudinal coordinator on disjoint static corridors.
+## E3B1: longitudinal coordinator on independently swept lateral corridors.
 ## Physical cyclic order is independent of absolute sporting lap distance.
 const F=preload("res://experimental/hyper2/contact_forced_30651.gd")
 const C=preload("res://experimental/hyper2/contact_3065.gd")
@@ -35,6 +35,17 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 static func fail(reason:String)->Dictionary:
 	return {"status":reason}
 
+## Conservative swept-pair certificate. The existing lane integrator moves
+## linearly over the tick; longitudinal travel is nonnegative and <= MAX_STEP.
+## A two-axis contact is impossible if either axis is separated for the tick.
+static func independent_pair(a:Dictionary,b:Dictionary,lap:int)->bool:
+	var forward:int=posmod(int(b.distance_mm)-int(a.distance_mm),lap)
+	var longitudinal:int=mini(forward,lap-forward)
+	if longitudinal>C.LENGTH_MM+C.MAX_STEP_MM+2:return true
+	var start:int=int(b.lateral_mm)-int(a.lateral_mm)
+	var finish:int=start+int(b.lateral_step_mm)-int(a.lateral_step_mm)
+	return mini(start,finish)>C.WIDTH_MM or maxi(start,finish)<-C.WIDTH_MM
+
 ## The prepared plans are those produced by the real race wrappers after
 ## commands and driver decisions. No actor or plan is modified here.
 static func solve(entries:Array,persistent:Dictionary,lap:int,tick:int)->Dictionary:
@@ -44,17 +55,23 @@ static func solve(entries:Array,persistent:Dictionary,lap:int,tick:int)->Diction
 		var id:int=int(entry.id);var lane:int=int(entry.lateral_mm)
 		if seen.has(id):return fail("INVALID_ACTOR")
 		seen[id]=true
-		if int(entry.lateral_step_mm)!=0:return fail("UNSUPPORTED_LATERAL_MOTION")
+		var step:int=int(entry.lateral_step_mm)
+		if absi(lane)>2200 or absi(step)>280 or absi(lane+step)>2200:return fail("INVALID_LATERAL_PATH")
 		if int(entry.distance_mm)<=0:return fail("UNSUPPORTED_ROUTE_BOUNDARY")
-		if not groups.has(lane):groups[lane]=[]
-		groups[lane].append(entry)
+		var key:Vector2i=Vector2i(lane,step)
+		if not groups.has(key):groups[key]=[]
+		groups[key].append(entry)
 	for id in persistent.actors:
 		if not seen.has(id):return fail("UNSUPPORTED_ROSTER_CHANGE")
-	var lanes:Array=groups.keys();lanes.sort()
-	# Disjoint rectangles only; overlapping but nonidentical corridors need
-	# a contact graph and lateral normal, not independent 1-D responses.
-	for i in range(1,lanes.size()):
-		if int(lanes[i])-int(lanes[i-1])<=C.WIDTH_MM:return fail("UNSUPPORTED_LATERAL_GEOMETRY")
+	var lanes:Array=groups.keys()
+	lanes.sort_custom(func(a:Vector2i,b:Vector2i)->bool:return a.y<b.y if a.x==b.x else a.x<b.x)
+	# Groups can translate laterally together. Distinct swept paths may
+	# only be integrated independently with a conservative separation proof.
+	for i in range(lanes.size()):
+		for j in range(i+1,lanes.size()):
+			for a in groups[lanes[i]]:
+				for b in groups[lanes[j]]:
+					if not independent_pair(a,b,lap):return fail("UNSUPPORTED_LATERAL_GEOMETRY")
 	var combined:Dictionary={"tick":tick,"status":"NO_CONTACT","events":[],"actors":{},"external_work_j":0.0,"dissipated_j":0.0,"momentum_before_kg_mm_s":0.0,"momentum_after_kg_mm_s":0.0,"external_impulse_kg_mm_s":0.0,"energy_before_j":0.0,"energy_after_j":0.0}
 	var next:Dictionary={};var settled:Dictionary={}
 	for lane in lanes:
@@ -69,12 +86,17 @@ static func solve(entries:Array,persistent:Dictionary,lap:int,tick:int)->Diction
 		var h:Dictionary=result.history
 		if h.status=="CONTACT":combined.status="CONTACT"
 		for event in h.events:
-			var tagged:Dictionary=event.duplicate(true);tagged.lateral_mm=int(lane)
+			var tagged:Dictionary=event.duplicate(true);tagged.lateral_mm=lane.x
+			tagged.lateral_step_mm=lane.y
+			tagged.lateral_at_contact_mm=float(lane.x)+float(lane.y)*float(event.time_s)/F.DT
 			combined.events.append(tagged)
 		combined.actors.merge(h.actors)
 		for key in ["external_work_j","dissipated_j","momentum_before_kg_mm_s","momentum_after_kg_mm_s","external_impulse_kg_mm_s","energy_before_j","energy_after_j"]:combined[key]+=float(h[key])
 	if next.is_empty():return {"status":"FREE"}
-	combined.events.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.lateral_mm)<int(b.lateral_mm) if float(a.time_s)==float(b.time_s) else float(a.time_s)<float(b.time_s))
+	combined.events.sort_custom(func(a:Dictionary,b:Dictionary)->bool:
+		if float(a.time_s)!=float(b.time_s):return float(a.time_s)<float(b.time_s)
+		if int(a.lateral_mm)!=int(b.lateral_mm):return int(a.lateral_mm)<int(b.lateral_mm)
+		return int(a.lateral_step_mm)<int(b.lateral_step_mm))
 	if absf(float(combined.momentum_after_kg_mm_s)-float(combined.momentum_before_kg_mm_s)-float(combined.external_impulse_kg_mm_s))>0.0001:return fail("FIELD_MOMENTUM_FAILURE")
 	if absf(float(combined.energy_before_j)+float(combined.external_work_j)-float(combined.energy_after_j)-float(combined.dissipated_j))>0.00001:return fail("FIELD_ENERGY_FAILURE")
 	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":combined,"impacts":int(persistent.impacts)+combined.events.size(),"dissipated_j":float(persistent.dissipated_j)+float(combined.dissipated_j)}
@@ -104,12 +126,13 @@ static func solve_corridor(entries:Array,persistent:Dictionary,lap:int,tick:int)
 		ordered.append(e)
 	sorted=ordered
 	var lane:int=int(sorted[0].lateral_mm)
+	var lane_step:int=int(sorted[0].lateral_step_mm)
 	var rows:Array=[];var ledger:Dictionary={};var by_id:Dictionary={}
 	var need:bool=not persistent.actors.is_empty()
 	var previous:float=-INF
 	for entry in sorted:
 		var id:int=int(entry.id);var plan:Dictionary=entry.plan
-		if int(entry.lateral_mm)!=lane or int(entry.lateral_step_mm)!=0:return fail("UNSUPPORTED_LATERAL_MOTION")
+		if int(entry.lateral_mm)!=lane or int(entry.lateral_step_mm)!=lane_step:return fail("UNSUPPORTED_LATERAL_MOTION")
 		if by_id.has(id) or int(plan.mass_kg)<R.MIN_MASS_KG or int(plan.mass_kg)>R.MAX_MASS_KG:return fail("INVALID_ACTOR")
 		var saved:Dictionary=persistent.actors.get(id,{})
 		var fraction:float=float(saved.get("position_fraction_mm",float(entry.distance_remainder)/1000.0))
@@ -120,9 +143,8 @@ static func solve_corridor(entries:Array,persistent:Dictionary,lap:int,tick:int)
 		previous=pos
 		by_id[id]=entry
 		rows.append({"id":id,"mass_kg":int(plan.mass_kg),"position_mm":pos,"speed_mm_s":speed,"free_accel_mm_s2":int(plan.acceleration_mm_s2)})
-		ledger[id]={"start_speed_mm_s":speed,"start_distance_mm":int(entry.distance_mm),"start_position_mm":pos,"external_work_j":0.0,"contact_work_j":0.0,"contact_impulse_ns":0.0}
+		ledger[id]={"start_speed_mm_s":speed,"start_distance_mm":int(entry.distance_mm),"start_position_mm":pos,"external_work_j":0.0,"contact_work_j":0.0,"contact_impulse_ns":0.0,"lateral_start_mm":lane,"lateral_step_mm":lane_step}
 	if not need:return {"status":"FREE"}
-	if not persistent.actors.is_empty() and persistent.actors.size()!=rows.size():return fail("UNSUPPORTED_ROSTER_CHANGE")
 	var effective:Dictionary={}
 	for row in rows:
 		var plan:Dictionary=V.contact_force_plan(by_id[row.id].plan,float(row.speed_mm_s))

@@ -136,5 +136,47 @@ func run()->void:
 		ambiguous.state.cars[1].mega_30.lateral_mm=1000
 		var before:String=ambiguous.sporting_hash()
 		ck(not ambiguous.step_tick() and ambiguous.sporting_hash()==before,"unsupported lateral motion remains transactional")
+	# Independent geometry certificate, including the physical lap seam.
+	var pa:Dictionary={"distance_mm":100000,"lateral_mm":-2200,"lateral_step_mm":280}
+	var pb:Dictionary={"distance_mm":106000,"lateral_mm":2200,"lateral_step_mm":-280}
+	ck(L.independent_pair(pa,pb,5000000),"opposing translations remain laterally clear")
+	pb.lateral_mm=-200;pb.lateral_step_mm=-280
+	ck(not L.independent_pair(pa,pb,5000000),"swept lateral overlap cannot be split")
+	pb.distance_mm=200000
+	ck(L.independent_pair(pa,pb,5000000),"longitudinally distant crossing paths are independent")
+	pa.distance_mm=4997000;pb.distance_mm=5003000
+	ck(not L.independent_pair(pa,pb,5000000),"seam cannot hide possible lateral collision")
+	# Two cars with a common nonzero lateral velocity have no relative
+	# lateral work or lateral impulse; resolve their longitudinal contact.
+	var parallel=fixture(true,6000)
+	ck(parallel!=null,"initialize parallel lateral contact")
+	if parallel!=null:
+		for car in parallel.state.cars:
+			car.racecraft.lane="LEFT";car.mega_30.lateral_mm=-1000
+		var ran:bool=parallel.step_tick()
+		ck(ran,"actual parallel moving contact "+str(parallel.live_contact_error_30651))
+		if ran:
+			var h:Dictionary=parallel.state[L.KEY].last
+			ck(h.get("events",[]).size()>0,"parallel moving cars really contact")
+			if not h.get("events",[]).is_empty():
+				var ev:Dictionary=h.events[0]
+				ck(int(ev.lateral_step_mm)==-280 and absf(float(ev.lateral_at_contact_mm)-(-1000.0-280.0*float(ev.time_s)/0.2))<0.000001,"event carries interpolated lateral coordinate")
+			for car in parallel.state.cars:
+				ck(int(car.mega_30.lateral_mm)==-1280 and int(car.mega_30.lateral_velocity_mm_s)==-1400,"existing lateral motion remains authoritative")
+			var restored=K.new()
+			ck(restored.restore(bytes_to_var(var_to_bytes(parallel.checkpoint()))) and restored.sporting_hash()==parallel.sporting_hash(),"moving corridor checkpoint")
+			if restored.initialized:
+				var a:bool=parallel.step_tick();var b:bool=restored.step_tick()
+				ck(a and b and parallel.sporting_hash()==restored.sporting_hash(),"moving corridor second tick replay "+str(parallel.live_contact_error_30651))
+	# A safe lane change must not change stable physics or create a contact.
+	var moving=fixture(true,100000);var reference=fixture(false,100000)
+	ck(moving!=null and reference!=null,"initialize separated moving paths")
+	if moving!=null and reference!=null:
+		for k in [moving,reference]:
+			k.state.cars[0].racecraft.lane="LEFT";k.state.cars[1].racecraft.lane="RIGHT"
+			k.state.cars[0].mega_30.lateral_mm=0;k.state.cars[1].mega_30.lateral_mm=0
+		ck(moving.step_tick() and reference.step_tick(),"safe independent moving paths advance")
+		var projected:Dictionary=moving.snapshot();projected.erase(L.KEY)
+		ck(var_to_bytes(projected)==var_to_bytes(reference.snapshot()) and moving.state[L.KEY].impacts==0,"safe lateral motion byte parity")
 	print("HYPER30651_LIVE_CONTACT "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_controlled_same_corridor_contacts","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
