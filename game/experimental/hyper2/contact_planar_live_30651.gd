@@ -7,6 +7,7 @@ const F=preload("res://experimental/hyper2/contact_planar_forced_30651.gd")
 const C=preload("res://experimental/hyper2/contact_3065.gd")
 const V=preload("res://experimental/apex2/vehicle_dynamics.gd")
 const R=preload("res://experimental/hyper2/contact_response_30651.gd")
+const Energy=preload("res://experimental/hyper2/energy_301.gd")
 const KEY:="live_planar_30651"
 const SCHEMA:=1
 static func initial()->Dictionary:
@@ -38,6 +39,36 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 	return true
 static func fail(status:String)->Dictionary:
 	return {"status":status}
+## Inelastic face projections are mass-weighted averages, so no
+## longitudinal impact can exceed the fastest pre-impact speed. Sustained
+## unilateral reactions also average free accelerations over active pools.
+## Thus max(v0)+max(0,a_free)*t bounds every forward velocity. Reducing
+## drive cannot increase this bound. Round upwards before source limiting.
+static func travel_upper(rows:Array)->int:
+	var vmax:float=0.0;var amax:float=0.0
+	for row in rows:
+		vmax=maxf(vmax,float(row.vx_mm_s))
+		amax=maxf(amax,float(row.free_ax_mm_s2))
+	return maxi(1,ceili(minf(R.MAX_SPEED_MM_S*F.DT,vmax*F.DT+0.5*amax*F.DT*F.DT))+1)
+
+## Keep target and source limits independent; never alter a braking
+## command to fund a collision. The existing wheel ledger remains final
+## authority and rejects any settlement that violates either budget.
+static func budget_force_plan(plan:Dictionary,upper:int)->Dictionary:
+	if upper<1 or upper>C.MAX_STEP_MM or int(plan.mass_kg)<=0 or int(plan.engine_n)<0 or int(plan.share)<0 or int(plan.share)>1000 or int(plan.v8_budget)<0 or int(plan.kers_budget)<0:return {}
+	var out:Dictionary=plan.duplicate(true)
+	out.contact_budget_upper_mm=upper
+	out.contact_budget_limited=false
+	if bool(plan.braking):return out
+	var drive:int=Energy.limit(int(plan.engine_n),int(plan.share),int(plan.v8_budget),int(plan.kers_budget),upper)
+	if drive<int(plan.engine_n):
+		out.contact_budget_limited=true
+		out.contact_power_limited=true
+		out.engine_n=drive
+		out.force_n=drive-int(plan.drag_n)-int(plan.rolling_n)
+		out.acceleration_mm_s2=int(int(out.force_n)*1000/int(plan.mass_kg))
+	return out
+
 static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 	if entries.size()<2 or entries.size()>24 or lap<1000000 or lap>30000000:return fail("UNSUPPORTED_PLANAR_ROSTER")
 	if not s.actors.is_empty() and s.actors.size()!=entries.size():return fail("UNSUPPORTED_PLANAR_ROSTER_CHANGE")
@@ -73,6 +104,14 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		var ay:float=(desired-vy)/F.DT
 		var row:Dictionary={"id":id,"mass_kg":int(plan.mass_kg),"x_mm":x,"y_mm":y,"vx_mm_s":vx,"vy_mm_s":vy,"free_ax_mm_s2":int(plan.acceleration_mm_s2),"free_ay_mm_s2":ay}
 		rows.append(row);starts[id]=row.duplicate(true);effective[id]=plan
+	var upper:int=travel_upper(rows)
+	for row in rows:
+		var id:int=int(row.id)
+		var plan:Dictionary=budget_force_plan(effective[id],upper)
+		if plan.is_empty():return fail("INVALID_PLANAR_SOURCE_BUDGET")
+		effective[id]=plan
+		row.free_ax_mm_s2=int(plan.acceleration_mm_s2)
+		starts[id].free_ax_mm_s2=row.free_ax_mm_s2
 	var report:Dictionary=F.step(rows,not s.actors.is_empty())
 	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
 	var next:Dictionary={};var settled:Dictionary={};var history_actors:Dictionary={};var actuator:float=0.0
@@ -84,12 +123,16 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		var whole:int=floori(relative);var xf:float=relative-whole
 		var vx:float=float(row.vx_mm_s);var vf:float=vx-floori(vx)
 		var rounding:float=float(ledger.external_x_work_j)-int(plan.force_n)*travel/1000.0
-		if travel<0.0 or whole<0 or absf(rounding)>int(plan.mass_kg)*travel/1000000.0+0.000001:return fail("PLANAR_FORCE_ROUNDING_FAILURE")
+		if travel<0.0 or travel>upper or whole<0 or absf(rounding)>int(plan.mass_kg)*travel/1000000.0+0.000001:return fail("PLANAR_FORCE_ROUNDING_FAILURE")
 		var result:Dictionary={"start_speed_mm_s":float(start.vx_mm_s),"start_distance_mm":int(entry.distance_mm),"travel_mm":travel,"speed_mm_s":vx,"distance_delta_mm":whole,"distance_remainder":floori(xf*1000.0),"accel_mm_s2":float(row.ax_mm_s2),"contact_work_j":float(ledger.contact_x_work_j),"force_rounding_work_j":rounding,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		if V.contact_energy(plan,result).is_empty():return fail("UNSUPPORTED_PLANAR_WHEEL_WORK_BUDGET")
 		next[id]={"position_fraction_mm":xf,"speed_fraction_mm_s":vf,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		settled[id]={"plan":plan,"result":result}
 		var audit:Dictionary=result.duplicate(true);audit.merge(ledger)
+		audit.budget_upper_mm=upper;audit.budget_limited=bool(plan.contact_budget_limited);audit.drive_n=0 if bool(plan.braking) else int(plan.engine_n)
+		audit.v8_exact_j=float(audit.drive_n)*travel*(1000-int(plan.share))/1000000.0
+		audit.kers_exact_j=float(audit.drive_n)*travel*int(plan.share)/1000000.0
+		audit.v8_budget_j=int(plan.v8_budget);audit.kers_budget_j=int(plan.kers_budget)
 		history_actors[id]=audit
 		actuator+=float(ledger.external_y_work_j)
 	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j),"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s),"external_iy":float(report.external_iy_kg_mm_s)}

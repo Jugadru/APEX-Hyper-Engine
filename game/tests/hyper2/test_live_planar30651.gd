@@ -30,6 +30,28 @@ func fixture(gap:int,offset:int):
 		car.mega_30.lateral_velocity_mm_s=1000 if i==0 else -1000
 	return k
 func run()->void:
+	# Exact independent source-bound arithmetic, including all-V8,
+	# all-KERS, split, zero-energy and unchanged braking commands.
+	var req:Dictionary={"mass_kg":700,"engine_n":2000,"share":0,"v8_budget":1000,"kers_budget":0,"braking":false,"drag_n":200,"rolling_n":100,"force_n":1700,"acceleration_mm_s2":2428}
+	var original:PackedByteArray=var_to_bytes(req)
+	var limited:Dictionary=L.budget_force_plan(req,10000)
+	ck(not limited.is_empty() and limited.engine_n==100 and limited.force_n==-200 and limited.acceleration_mm_s2==-285 and limited.contact_budget_limited and limited.contact_power_limited,"V8 limit computed before integration")
+	ck(var_to_bytes(req)==original,"budget preparation immutable")
+	req.share=1000;req.kers_budget=1500
+	limited=L.budget_force_plan(req,10000)
+	ck(limited.engine_n==150,"KERS-only budget")
+	req.share=500;req.v8_budget=1000;req.kers_budget=500
+	limited=L.budget_force_plan(req,10000)
+	ck(limited.engine_n==100,"mixed source tighter bound")
+	req.kers_budget=0
+	ck(L.budget_force_plan(req,10000).engine_n==0,"no work without source budget")
+	req.braking=true
+	limited=L.budget_force_plan(req,10000)
+	ck(limited.engine_n==req.engine_n and limited.force_n==req.force_n and not limited.contact_budget_limited,"braking command unaffected")
+	ck(L.budget_force_plan(req,0).is_empty(),"invalid travel bound rejected")
+	var upper:int=L.travel_upper([{"vx_mm_s":50000.0,"free_ax_mm_s2":1000},{"vx_mm_s":40000.0,"free_ax_mm_s2":4000}])
+	ck(upper==10081,"maximum field speed and acceleration travel envelope")
+	ck(L.travel_upper([{"vx_mm_s":106000.0,"free_ax_mm_s2":40000}])==21201,"hard maximum speed envelope")
 	var rejected:Dictionary=scenario();rejected.hyper3065_shadow=false
 	ck(not K.new().initialize(rejected),"planar flag requires observation-only legacy contact mode")
 	var k=fixture(2000,1000)
@@ -54,6 +76,8 @@ func run()->void:
 				ck(int(car.dynamics.distance_mm)==int(before.cars[i].dynamics.distance_mm)+int(a.distance_delta_mm),"longitudinal commit uses integrated distance")
 				ck(int(car.progress_units)==int(int(car.dynamics.distance_mm)*V.LAP_UNITS/int(k.state.lap_length_mm)),"official progress")
 				ck(absi(int(car.dynamics.energy_301.residual_j))<=5,"wheel energy remains longitudinal")
+				ck(float(a.travel_mm)<=int(a.budget_upper_mm) and float(a.v8_exact_j)<=int(a.v8_budget_j)+0.000001 and float(a.kers_exact_j)<=int(a.kers_budget_j)+0.000001,"actual integrated work inside pre-motion source bounds")
+				ck(int(car.dynamics.energy_301.applied_n)==int(a.drive_n),"budgeted drive committed to wheel ledger")
 				work+=float(a.external_y_work_j)
 			ck(absf(work-float(h.actuator_work_j))<0.00001,"separate actuator work")
 			var saved:Dictionary=bytes_to_var(var_to_bytes(k.checkpoint()))
@@ -67,5 +91,23 @@ func run()->void:
 	if blocked!=null:
 		var digest:String=blocked.sporting_hash();var queue:PackedByteArray=var_to_bytes(blocked.queue.export_state())
 		ck(not blocked.step_tick() and blocked.live_contact_error_30651=="INITIAL_PENETRATION" and blocked.sporting_hash()==digest and var_to_bytes(blocked.queue.export_state())==queue,"planar overlap rejects transactionally")
+	# A faster rear vehicle can accelerate a slower front vehicle by
+	# contact. Synthetic prepared real-plan fields isolate the budget
+	# contract: the front's original 8 m free-motion budget is insufficient
+	# for the collision path unless drive is limited before the event.
+	var entries:Array=[]
+	for i in range(2):
+		var v:int=55000 if i==0 else 40000
+		var drive:int=0 if i==0 else 125
+		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":v,"next_speed":v,"unclamped_speed":v,"braking":false,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive,"acceleration_mm_s2":int(drive*1000/700),"share":0,"v8_budget":1000,"kers_budget":0,"brake_force":0}
+		entries.append({"id":i,"distance_mm":100000+i*6000,"distance_remainder":0,"speed_mm_s":v,"lateral_mm":0,"lateral_velocity_mm_s":0,"lateral_goal_mm":0,"plan":plan})
+	var solved:Dictionary=L.solve(entries,L.initial(),5000000,1)
+	ck(solved.status=="PASS","controlled collision source budget adaptation "+str(solved.status))
+	if solved.status=="PASS":
+		var h:Dictionary=solved.state.last
+		var front:Dictionary=h.actors[1]
+		ck(h.status=="CONTACT" and h.events.size()>0,"controlled longitudinal impulse occurred")
+		ck(float(front.travel_mm)>8000.0 and float(front.travel_mm)*125.0/1000.0>1000.0,"uncorrected drive would exceed energy budget")
+		ck(bool(front.budget_limited) and int(front.drive_n)<125 and float(front.v8_exact_j)<=1000.0,"source adaptation prevents real collision overspend")
 	print("HYPER30651_LIVE_PLANAR "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_opt_in_planar_controlled_track","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
