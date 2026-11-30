@@ -1,0 +1,97 @@
+extends RefCounted
+## E3B2C1: opt-in planar race adapter, bounded controlled TRACK ticks.
+## Existing real longitudinal force preparation is authoritative. A
+## separate lateral actuator tracks a bounded requested velocity using
+## constant acceleration. Lateral work is never charged to V8/KERS.
+const F=preload("res://experimental/hyper2/contact_planar_forced_30651.gd")
+const C=preload("res://experimental/hyper2/contact_3065.gd")
+const V=preload("res://experimental/apex2/vehicle_dynamics.gd")
+const R=preload("res://experimental/hyper2/contact_response_30651.gd")
+const KEY:="live_planar_30651"
+const SCHEMA:=1
+static func initial()->Dictionary:
+	return {"schema":SCHEMA,"actors":{},"last":{},"impacts":0,"dissipated_j":0.0,"actuator_work_j":0.0}
+static func number(v:Variant)->bool:
+	return typeof(v)==TYPE_FLOAT and is_finite(float(v))
+static func valid(s:Variant,roster:Array,tick:int)->bool:
+	if not s is Dictionary or s.size()!=6 or not s.has_all(initial().keys()):return false
+	if typeof(s.schema)!=TYPE_INT or s.schema!=SCHEMA or typeof(s.impacts)!=TYPE_INT or s.impacts<0 or not number(s.dissipated_j) or float(s.dissipated_j)< -0.000001 or not number(s.actuator_work_j):return false
+	if not s.actors is Dictionary or not s.last is Dictionary:return false
+	if s.actors.is_empty():return s.last.is_empty() and s.impacts==0 and s.dissipated_j==0.0 and s.actuator_work_j==0.0
+	if s.actors.size()!=roster.size() or s.last.get("tick",-1)!=tick or not s.last.get("actors") is Dictionary or s.last.actors.size()!=roster.size() or not s.last.get("events") is Array:return false
+	for key in ["external_work_j","actuator_work_j","dissipated_j","energy_before_j","energy_after_j","momentum_x_before","momentum_x_after","momentum_y_before","momentum_y_after","external_ix","external_iy"]:
+		if not number(s.last.get(key)):return false
+	if absf(float(s.last.energy_before_j)+float(s.last.external_work_j)-float(s.last.energy_after_j)-float(s.last.dissipated_j))>0.00001:return false
+	if absf(float(s.last.momentum_x_after)-float(s.last.momentum_x_before)-float(s.last.external_ix))>0.0001 or absf(float(s.last.momentum_y_after)-float(s.last.momentum_y_before)-float(s.last.external_iy))>0.0001:return false
+	if int(s.impacts)<s.last.events.size() or float(s.dissipated_j)+0.000001<float(s.last.dissipated_j):return false
+	for car in roster:
+		var id:int=int(car.id)
+		var x:Variant=s.actors.get(id)
+		if not x is Dictionary or x.size()!=4 or not x.has_all(["position_fraction_mm","speed_fraction_mm_s","y_mm","vy_mm_s"]):return false
+		for key in x:
+			if not number(x[key]):return false
+		if float(x.position_fraction_mm)<0.0 or float(x.position_fraction_mm)>=1.0 or float(x.speed_fraction_mm_s)<0.0 or float(x.speed_fraction_mm_s)>=1.0:return false
+		if floori(float(x.position_fraction_mm)*1000.0)!=int(car.dynamics.distance_remainder) or float(car.dynamics.speed_mm_s)+float(x.speed_fraction_mm_s)>R.MAX_SPEED_MM_S:return false
+		if absf(float(x.y_mm))>2200.0 or absf(float(x.vy_mm_s))>1400.0+F.VE or roundi(float(x.y_mm))!=int(car.mega_30.lateral_mm) or roundi(float(x.vy_mm_s))!=int(car.mega_30.lateral_velocity_mm_s):return false
+		var report:Variant=s.last.actors.get(id)
+		if not report is Dictionary or report.get("y_mm")!=x.y_mm or report.get("vy_mm_s")!=x.vy_mm_s:return false
+	return true
+static func fail(status:String)->Dictionary:
+	return {"status":status}
+static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
+	if entries.size()<2 or entries.size()>24 or lap<1000000 or lap>30000000:return fail("UNSUPPORTED_PLANAR_ROSTER")
+	if not s.actors.is_empty() and s.actors.size()!=entries.size():return fail("UNSUPPORTED_PLANAR_ROSTER_CHANGE")
+	var ordered:Array=[];var by_id:Dictionary={}
+	for entry in entries:
+		var id:int=int(entry.id)
+		if by_id.has(id) or int(entry.distance_mm)<=0:return fail("INVALID_PLANAR_ACTOR")
+		var e:Dictionary=entry.duplicate();e.track_mm=posmod(int(entry.distance_mm),lap)
+		ordered.append(e);by_id[id]=e
+	ordered.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id) if int(a.track_mm)==int(b.track_mm) else int(a.track_mm)<int(b.track_mm))
+	var cut:int=0;var largest:int=-1
+	for i in range(ordered.size()):
+		var j:int=(i+1)%ordered.size()
+		var gap:int=int(ordered[j].track_mm)-int(ordered[i].track_mm)+(lap if j==0 else 0)
+		if gap>largest:largest=gap;cut=j
+	if largest<=C.LENGTH_MM+C.MAX_STEP_MM+2:return fail("UNSUPPORTED_PLANAR_CYCLIC_COMPONENT")
+	var origin:int=int(ordered[cut].track_mm)
+	var rows:Array=[];var effective:Dictionary={};var starts:Dictionary={}
+	for e in ordered:
+		var id:int=int(e.id)
+		if not s.actors.is_empty() and not s.actors.has(id):return fail("UNSUPPORTED_PLANAR_ROSTER_CHANGE")
+		var saved:Dictionary=s.actors.get(id,{})
+		var x:float=posmod(int(e.track_mm)-origin,lap)+float(saved.get("position_fraction_mm",float(e.distance_remainder)/1000.0))
+		var vx:float=float(e.speed_mm_s)+float(saved.get("speed_fraction_mm_s",0.0))
+		var y:float=float(saved.get("y_mm",float(e.lateral_mm)))
+		var vy:float=float(saved.get("vy_mm_s",float(e.lateral_velocity_mm_s)))
+		var plan:Dictionary=V.contact_force_plan(e.plan,vx)
+		if plan.is_empty():return fail("UNSUPPORTED_PLANAR_SPEED_CAP")
+		var goal:float=float(e.lateral_goal_mm)
+		var desired:float=clampf((goal-y)/F.DT,-1400.0,1400.0)
+		# Actuator acceleration is sampled before impact, not chosen
+		# from the resulting position. Work is reported signed.
+		var ay:float=(desired-vy)/F.DT
+		var row:Dictionary={"id":id,"mass_kg":int(plan.mass_kg),"x_mm":x,"y_mm":y,"vx_mm_s":vx,"vy_mm_s":vy,"free_ax_mm_s2":int(plan.acceleration_mm_s2),"free_ay_mm_s2":ay}
+		rows.append(row);starts[id]=row.duplicate(true);effective[id]=plan
+	var report:Dictionary=F.step(rows,not s.actors.is_empty())
+	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
+	var next:Dictionary={};var settled:Dictionary={};var history_actors:Dictionary={};var actuator:float=0.0
+	for row in report.actors:
+		var id:int=int(row.id);var start:Dictionary=starts[id];var entry:Dictionary=by_id[id];var plan:Dictionary=effective[id];var ledger:Dictionary=report.ledger[id]
+		if float(ledger.min_y_mm)< -2200.0 or float(ledger.max_y_mm)>2200.0:return fail("UNSUPPORTED_LATERAL_TRACK_BOUNDARY")
+		var travel:float=float(row.x_mm)-float(start.x_mm)
+		var relative:float=float(row.x_mm)-float(posmod(int(entry.track_mm)-origin,lap))
+		var whole:int=floori(relative);var xf:float=relative-whole
+		var vx:float=float(row.vx_mm_s);var vf:float=vx-floori(vx)
+		var rounding:float=float(ledger.external_x_work_j)-int(plan.force_n)*travel/1000.0
+		if travel<0.0 or whole<0 or absf(rounding)>int(plan.mass_kg)*travel/1000000.0+0.000001:return fail("PLANAR_FORCE_ROUNDING_FAILURE")
+		var result:Dictionary={"start_speed_mm_s":float(start.vx_mm_s),"start_distance_mm":int(entry.distance_mm),"travel_mm":travel,"speed_mm_s":vx,"distance_delta_mm":whole,"distance_remainder":floori(xf*1000.0),"accel_mm_s2":float(row.ax_mm_s2),"contact_work_j":float(ledger.contact_x_work_j),"force_rounding_work_j":rounding,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
+		if V.contact_energy(plan,result).is_empty():return fail("UNSUPPORTED_PLANAR_WHEEL_WORK_BUDGET")
+		next[id]={"position_fraction_mm":xf,"speed_fraction_mm_s":vf,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
+		settled[id]={"plan":plan,"result":result}
+		var audit:Dictionary=result.duplicate(true);audit.merge(ledger)
+		history_actors[id]=audit
+		actuator+=float(ledger.external_y_work_j)
+	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j),"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s),"external_iy":float(report.external_iy_kg_mm_s)}
+	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":history,"impacts":int(s.impacts)+report.events.size(),"dissipated_j":float(s.dissipated_j)+float(report.dissipated_j),"actuator_work_j":float(s.actuator_work_j)+actuator}
+	return {"status":"PASS","settled":settled,"state":updated}

@@ -122,7 +122,7 @@ static func clear_segment(rows:Array,dt:float)->bool:
 				if absf(dx+travel(vx,ax,float(t)))<C.LENGTH_MM-GE and absf(dy+travel(vy,ay,float(t)))<C.WIDTH_MM-GE:return false
 	return true
 
-static func step(input:Array)->Dictionary:
+static func step(input:Array,continuous:bool=false)->Dictionary:
 	if input.size()<2 or input.size()>24:return {"status":"INVALID_INPUT"}
 	var rows:Array=[];var seen:Dictionary={};var ledger:Dictionary={}
 	var net_x:float=0.0;var net_y:float=0.0
@@ -134,10 +134,11 @@ static func step(input:Array)->Dictionary:
 	rows.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id))
 	for a in rows:
 		net_x+=int(a.mass_kg)*float(a.free_ax_mm_s2);net_y+=int(a.mass_kg)*float(a.free_ay_mm_s2)
-		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0}
+		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0,"external_x_work_j":0.0,"external_y_work_j":0.0,"contact_x_work_j":0.0,"contact_y_work_j":0.0,"min_y_mm":float(a.y_mm),"max_y_mm":float(a.y_mm)}
 	for i in range(rows.size()):
 		for j in range(i+1,rows.size()):
-			if absf(float(rows[j].x_mm)-float(rows[i].x_mm))<C.LENGTH_MM and absf(float(rows[j].y_mm)-float(rows[i].y_mm))<C.WIDTH_MM:return {"status":"INITIAL_PENETRATION"}
+			var eps:float=GE if continuous else 0.0
+			if absf(float(rows[j].x_mm)-float(rows[i].x_mm))<C.LENGTH_MM-eps and absf(float(rows[j].y_mm)-float(rows[i].y_mm))<C.WIDTH_MM-eps:return {"status":"INITIAL_PENETRATION"}
 	var initial:Dictionary=M.totals(rows)
 	var elapsed:float=0.0;var events:Array=[];var intervals:Array=[]
 	var work:float=0.0;var loss:float=0.0;var reaction_work:float=0.0
@@ -155,6 +156,8 @@ static func step(input:Array)->Dictionary:
 			for i in range(rows.size()):
 				var a:Dictionary=rows[i];var old:Dictionary=before[i];var l:Dictionary=ledger[a.id]
 				l.contact_work_j+=P.energy(a)-P.energy(old)
+				l.contact_x_work_j+=int(a.mass_kg)*(pow(float(a.vx_mm_s),2)-pow(float(old.vx_mm_s),2))/2000000.0
+				l.contact_y_work_j+=int(a.mass_kg)*(pow(float(a.vy_mm_s),2)-pow(float(old.vy_mm_s),2))/2000000.0
 				l.contact_ix_ns+=int(a.mass_kg)*(float(a.vx_mm_s)-float(old.vx_mm_s))/1000.0
 				l.contact_iy_ns+=int(a.mass_kg)*(float(a.vy_mm_s)-float(old.vy_mm_s))/1000.0
 			hit.time_s=elapsed;events.append(hit);loss+=float(hit.dissipated_j)
@@ -184,6 +187,15 @@ static func step(input:Array)->Dictionary:
 			var react:float=m*((ax-fx)*dx+(ay-fy)*dy)/1000000.0
 			var l:Dictionary=ledger[a.id]
 			l.external_work_j+=ext;l.contact_work_j+=react
+			l.external_x_work_j+=m*fx*dx/1000000.0;l.external_y_work_j+=m*fy*dy/1000000.0
+			l.contact_x_work_j+=m*(ax-fx)*dx/1000000.0;l.contact_y_work_j+=m*(ay-fy)*dy/1000000.0
+			var y0:float=float(a.y_mm);var y1:float=y0+dy
+			l.min_y_mm=minf(float(l.min_y_mm),minf(y0,y1));l.max_y_mm=maxf(float(l.max_y_mm),maxf(y0,y1))
+			if ay!=0.0:
+				var turn:float=-vy/ay
+				if turn>0.0 and turn<dt:
+					var extreme:float=y0+travel(vy,ay,turn)
+					l.min_y_mm=minf(float(l.min_y_mm),extreme);l.max_y_mm=maxf(float(l.max_y_mm),extreme)
 			l.contact_ix_ns+=m*(ax-fx)*dt/1000.0;l.contact_iy_ns+=m*(ay-fy)*dt/1000.0
 			interval_work+=ext;interval_reaction+=react
 			a.x_mm=float(a.x_mm)+dx;a.y_mm=float(a.y_mm)+dy;a.vx_mm_s=end_x;a.vy_mm_s=end_y
@@ -197,6 +209,8 @@ static func step(input:Array)->Dictionary:
 		var l:Dictionary=ledger[a.id];var m:int=int(a.mass_kg)
 		var err:float=absf(P.energy(a)-float(l.initial_energy_j)-float(l.external_work_j)-float(l.contact_work_j))
 		max_actor=maxf(max_actor,err)
+		if absf(float(l.external_x_work_j)+float(l.external_y_work_j)-float(l.external_work_j))>0.00001 or absf(float(l.contact_x_work_j)+float(l.contact_y_work_j)-float(l.contact_work_j))>0.00001:return {"status":"AXIS_WORK_FAILURE"}
+		if absf(m*(pow(float(a.vx_mm_s),2)-pow(float(l.initial_vx),2))/2000000.0-float(l.external_x_work_j)-float(l.contact_x_work_j))>0.00001 or absf(m*(pow(float(a.vy_mm_s),2)-pow(float(l.initial_vy),2))/2000000.0-float(l.external_y_work_j)-float(l.contact_y_work_j))>0.00001:return {"status":"AXIS_ENERGY_FAILURE"}
 		if err>0.00001 or absf(m*(float(a.vx_mm_s)-float(l.initial_vx)-float(a.free_ax_mm_s2)*DT)/1000.0-float(l.contact_ix_ns))>0.000001 or absf(m*(float(a.vy_mm_s)-float(l.initial_vy)-float(a.free_ay_mm_s2)*DT)/1000.0-float(l.contact_iy_ns))>0.000001:return {"status":"ACTOR_BALANCE_FAILURE"}
 		ix+=float(l.contact_ix_ns);iy+=float(l.contact_iy_ns);cw+=float(l.contact_work_j)
 	if absf(ix)>0.000001 or absf(iy)>0.000001 or absf(cw+loss)>0.00001 or absf(float(final.px)-float(initial.px)-net_x*DT)>0.0001 or absf(float(final.py)-float(initial.py)-net_y*DT)>0.0001 or absf(float(initial.energy)+work-float(final.energy)-loss)>0.00001 or loss< -0.000001:return {"status":"FIELD_BALANCE_FAILURE"}
