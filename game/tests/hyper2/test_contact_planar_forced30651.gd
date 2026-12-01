@@ -86,8 +86,44 @@ func run()->void:
 		ck(absf(float(h.actors[0].vx_mm_s))<0.000001 and absf(float(h.actors[1].vx_mm_s))<0.000001,"both actors remain stopped")
 		ck(absf(float(h.boundary_ix_ns)-280.0)<0.000001 and absf(float(h.boundary_work_j))<0.00001,"coupled reaction external balance")
 		ck(absf(float(h.intervals[0].reactions[0].force_n)-700.0)<0.000001,"coupled contact force")
+		ck(not h.intervals[0].boundary_forces_n.has(1) and absf(float(h.intervals[0].boundary_forces_n.get(2,0.0))-1400.0)<0.000001,"no redundant rear stop reaction")
 		var perm:Array=[held[1],held[0]]
 		ck(var_to_bytes(F.step(perm,false,true))==var_to_bytes(h),"bounded canonical input order")
+	# The upper bound mirrors the stop: a governor on the rear actor
+	# must not create a redundant opposing governor on the front actor.
+	var capped_pair:Array=[actor(2,700,0,0,106000,0,3000,0),actor(1,700,5000,0,106000,0,-1000,0)]
+	h=F.step(capped_pair,false,true)
+	ck(h.status=="CONTACT","coupled maximum-speed face "+str(h.status))
+	if h.status=="CONTACT":
+		ck(h.intervals[0].reactions.size()==1 and absf(float(h.intervals[0].reactions[0].force_n)-700.0)<0.000001,"upper-bound canonical contact force")
+		ck(not h.intervals[0].boundary_forces_n.has(1) and absf(float(h.intervals[0].boundary_forces_n.get(2,0.0))+1400.0)<0.000001,"no redundant front governor")
+		ck(absf(float(h.boundary_work_j)+29680.0)<0.00001 and absf(float(h.boundary_ix_ns)+280.0)<0.000001,"upper-bound external energy and impulse")
+	# Three stopped cars, with IDs deliberately unrelated to physical order.
+	# 700 N from the driven rear to the middle; the last has no load
+	# from the middle because its own braking is balanced at its boundary.
+	var chain:Array=[actor(9,700,0,0,0,0,1000,0),actor(2,700,5000,0,0,0,-3000,0),actor(5,700,10000,0,0,0,-1000,0)]
+	h=F.step(chain,false,true)
+	ck(h.status=="CONTACT","canonical three-car stop chain "+str(h.status))
+	if h.status=="CONTACT":
+		var interval:Dictionary=h.intervals[0]
+		var upstream:float=0.0;var downstream:float=0.0
+		for reaction in interval.reactions:
+			if int(reaction.a_id)==5 or int(reaction.b_id)==5:downstream+=float(reaction.force_n)
+			else:upstream+=float(reaction.force_n)
+		ck(absf(upstream-700.0)<0.000001 and absf(downstream)<0.000001,"chain no fictitious downstream compression")
+		ck(not interval.boundary_forces_n.has(9) and absf(float(interval.boundary_forces_n.get(2,0.0))-1400.0)<0.000001 and absf(float(interval.boundary_forces_n.get(5,0.0))-700.0)<0.000001,"chain independent external reactions")
+		ck(absf(float(h.boundary_ix_ns)-420.0)<0.000001 and absf(float(h.boundary_work_j))<0.00001,"chain external balance")
+		var permutation:Array=[chain[2],chain[0],chain[1]]
+		ck(var_to_bytes(F.step(permutation,false,true))==var_to_bytes(h),"chain input permutation parity")
+	# Preserve actual compressive transmission when the middle is driven.
+	var loaded:Array=[actor(9,700,0,0,0,0,1000,0),actor(2,700,5000,0,0,0,2000,0),actor(5,700,10000,0,0,0,-4000,0)]
+	h=F.step(loaded,false,true)
+	ck(h.status=="CONTACT","loaded three-car stop chain "+str(h.status))
+	if h.status=="CONTACT":
+		var total:float=0.0
+		for reaction in h.intervals[0].reactions:total+=float(reaction.force_n)
+		ck(h.intervals[0].reactions.size()==2 and absf(total-2800.0)<0.000001,"true compression preserved through driven middle")
+		ck(absf(float(h.intervals[0].boundary_forces_n.get(9,0.0)))<0.000001 and absf(float(h.intervals[0].boundary_forces_n.get(2,0.0)))<0.000001 and absf(float(h.intervals[0].boundary_forces_n.get(5,0.0))-700.0)<0.000001,"loaded chain boundary remains physical")
 	var cases:int=0;var passed:int=0;var max_error:float=0.0;var max_force:float=0.0
 	for ma in [641,700,787]:
 		for mb in [641,700,787]:

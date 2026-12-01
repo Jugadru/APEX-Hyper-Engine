@@ -53,6 +53,60 @@ static func normal_accel(rows:Array,e:Dictionary)->float:
 	var key:String=axis_accel(e)
 	return float(e.normal)*(float(rows[e.b][key])-float(rows[e.a][key]))
 
+## A velocity-bound reaction and an opposing internal face reaction can
+## carry redundant dual force while producing exactly the same acceleration.
+## Remove that counterforce and transfer it to the neighbouring boundary.
+## The directed longitudinal arcs are acyclic in physical x order. Process
+## lower-bound arcs rear-to-front and upper-bound arcs front-to-rear.
+## This is a deterministic local no-counterforce convention, not a claim
+## that rigid-body contact forces are generally unique or compliant.
+static func canonical_boundaries(rows:Array,active:Array,limits:Array)->bool:
+	var by_index:Dictionary={}
+	for limit in limits:by_index[int(limit.i)]=limit
+	var arcs:Array=[]
+	for e in active:
+		if str(e.key)!="vx_mm_s" or not by_index.has(int(e.a)) or not by_index.has(int(e.b)):continue
+		var a:Dictionary=by_index[int(e.a)];var b:Dictionary=by_index[int(e.b)]
+		if float(a.sign)!=float(b.sign):continue
+		var rear:int=int(e.a) if float(e.normal)>0.0 else int(e.b)
+		var front:int=int(e.b) if float(e.normal)>0.0 else int(e.a)
+		var source:int=rear if float(a.sign)>0.0 else front
+		var target:int=front if float(a.sign)>0.0 else rear
+		arcs.append({"source":source,"target":target,"sign":float(a.sign),"edge":e})
+	arcs.sort_custom(func(a:Dictionary,b:Dictionary)->bool:
+		if float(a.sign)!=float(b.sign):return float(a.sign)>float(b.sign)
+		var xa:float=float(rows[a.source].x_mm);var xb:float=float(rows[b.source].x_mm)
+		if xa!=xb:return xa<xb if float(a.sign)>0.0 else xa>xb
+		if int(rows[a.source].id)!=int(rows[b.source].id):return int(rows[a.source].id)<int(rows[b.source].id)
+		return int(rows[a.target].id)<int(rows[b.target].id))
+	for arc in arcs:
+		var src:Dictionary=by_index[int(arc.source)];var dst:Dictionary=by_index[int(arc.target)]
+		var edge:Dictionary=arc.edge
+		var delta:float=minf(float(src.lambda),float(edge.lambda))
+		src.lambda=float(src.lambda)-delta
+		edge.lambda=float(edge.lambda)-delta
+		dst.lambda=float(dst.lambda)+delta
+	# Independent stationarity and complementarity certificate after the
+	# dual normalization: no changes to the projected acceleration.
+	var rebuilt:Array=[]
+	for row in rows:rebuilt.append([float(row.free_ax_mm_s2),float(row.free_ay_mm_s2)])
+	for e in active:
+		var f:float=float(e.normal)*float(e.lambda)
+		var axis:int=0 if str(e.key)=="vx_mm_s" else 1
+		rebuilt[e.a][axis]-=f/int(rows[e.a].mass_kg)
+		rebuilt[e.b][axis]+=f/int(rows[e.b].mass_kg)
+		var g:float=normal_accel(rows,e)
+		if float(e.lambda)<0.0 or g< -KKT or (float(e.lambda)>0.0 and absf(g)>KKT):return false
+	for limit in limits:
+		rebuilt[limit.i][0]+=float(limit.sign)*float(limit.lambda)/int(rows[limit.i].mass_kg)
+		var g:float=float(limit.sign)*float(rows[limit.i].ax_mm_s2)
+		if float(limit.lambda)<0.0 or g< -KKT or (float(limit.lambda)>0.0 and absf(g)>KKT):return false
+	for i in range(rows.size()):
+		if absf(float(rebuilt[i][0])-float(rows[i].ax_mm_s2))>0.00000001 or absf(float(rebuilt[i][1])-float(rows[i].ay_mm_s2))>0.00000001:return false
+	for arc in arcs:
+		if float(by_index[arc.source].lambda)>0.0 and float(arc.edge.lambda)>0.0:return false
+	return true
+
 static func forces(rows:Array,edges:Array,bounded:bool=false)->Dictionary:
 	for a in rows:
 		a.ax_mm_s2=float(a.free_ax_mm_s2);a.ay_mm_s2=float(a.free_ay_mm_s2)
@@ -94,6 +148,7 @@ static func forces(rows:Array,edges:Array,bounded:bool=false)->Dictionary:
 			residual=maxf(residual,absf(g) if float(e.lambda)>0.0 else maxf(0.0,-g))
 		if residual<=KKT:converged=true;break
 	if not converged:return {"status":"FORCE_PROJECTION_NOT_CONVERGED"}
+	if bounded and not canonical_boundaries(rows,active,limits):return {"status":"BOUNDARY_DUAL_CERTIFICATE_FAILURE"}
 	var reactions:Array=[]
 	for e in active:
 		if float(e.lambda)>0.0:
