@@ -74,3 +74,47 @@ static func allocate(x:Dictionary,lateral:int,aggregate_limit:int)->void:
 	var imbalance:int=absi(int(x.fl)-int(x.fr))+absi(int(x.rl)-int(x.rr))
 	x.wear_factor=1000+mini(200,imbalance*200/maxi(1,int(x.normal_n)))
 
+
+## E4C1: independent conservative maneuver budget from the actual prepared
+## axle loads and applied longitudinal commands. The already allocated
+## centreline cornering demand is reserved, even when the maneuver would
+## oppose it. No additional tractive/braking force or state mutation.
+## Integer Newtons; conservative ceilings on both brake shares.
+static func maneuver_budget(plan:Dictionary,requested_accel:float)->Dictionary:
+	if not plan.has_all(["mass_kg","wheel_state","engine_n","brake_force","braking"]) or not is_finite(requested_accel) or absf(requested_accel)>40000.0:return {}
+	if typeof(plan.mass_kg)!=TYPE_INT or int(plan.mass_kg)<=0 or int(plan.mass_kg)>2000 or typeof(plan.engine_n)!=TYPE_INT or typeof(plan.brake_force)!=TYPE_INT or typeof(plan.braking)!=TYPE_BOOL:return {}
+	var x:Variant=plan.wheel_state
+	if not valid(x) or int(plan.engine_n)<0 or int(plan.brake_force)<0:return {}
+	var drive:int=0 if bool(plan.braking) else int(plan.engine_n)
+	var brake:int=int(plan.brake_force) if bool(plan.braking) else 0
+	if drive>int(x.drive_limit_n) or brake>int(x.brake_limit_n):return {}
+	var front_long:int=ceili(float(brake)*int(x.brake_bias)/1000.0)
+	var rear_long:int=drive+ceili(float(brake)*(1000-int(x.brake_bias))/1000.0)
+	var fg:int=int(x.front_grip_n);var rg:int=int(x.rear_grip_n)
+	var fc:int=int(x.front_lateral_n);var rc:int=int(x.rear_lateral_n)
+	if front_long>fg or rear_long>rg:return {}
+	var front_y:int=root(fg*fg-front_long*front_long)
+	var rear_y:int=root(rg*rg-rear_long*rear_long)
+	# Ceiling brake shares may make the baseline infeasible by one N.
+	# Reject rather than weaken the circle or quietly change braking.
+	if fc>front_y or rc>rear_y:return {}
+	var fs:int=front_y-fc;var rs:int=rear_y-rc
+	var demand:float=absf(requested_accel)*int(plan.mass_kg)/1000.0
+	var admitted:int=mini(floori(demand),fs+rs)
+	var front:int=int(admitted*fs/maxi(1,fs+rs))
+	var rear:int=admitted-front
+	if rear>rs:front+=rear-rs;rear=rs
+	if front>fs or rear>rs or front<0 or rear<0:return {}
+	var direction:int=-1 if requested_accel<0.0 else 1
+	var force:int=direction*admitted
+	# The admitted free force, not impact/reaction force, is bounded
+	# by the lateral domain (1400 mm/s for 0.2 s: 280 mm total path).
+	return {"mass_kg":int(plan.mass_kg),"requested_accel_mm_s2":requested_accel,"requested_force_n":demand,"force_n":force,"accel_mm_s2":float(force)*1000.0/int(plan.mass_kg),"front_grip_n":fg,"rear_grip_n":rg,"front_long_n":front_long,"rear_long_n":rear_long,"front_corner_n":fc,"rear_corner_n":rc,"front_spare_n":fs,"rear_spare_n":rs,"front_maneuver_n":front,"rear_maneuver_n":rear,"limited":float(admitted)+0.000000001<demand,"work_upper_j":float(admitted)*0.28}
+
+## Audit signed lateral free work after chronological integration.
+## Not a calibrated energy source: the magnitude is a mechanical
+## envelope, separate from impact loss, governor, engine and KERS work.
+static func maneuver_work(budget:Dictionary,displacement_mm:float,work_j:float)->bool:
+	if budget.is_empty() or not is_finite(displacement_mm) or not is_finite(work_j) or absf(displacement_mm)>280.000001:return false
+	var expected:float=float(budget.force_n)*displacement_mm/1000.0
+	return absf(expected-work_j)<=0.00001 and absf(work_j)<=float(budget.work_upper_j)+0.00001

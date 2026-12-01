@@ -3,6 +3,8 @@ const K=preload("res://experimental/hyper2/kernel.gd")
 const S=preload("res://experimental/hyper/scenario.gd")
 const L=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
 const V=preload("res://experimental/apex2/vehicle_dynamics.gd")
+const T=preload("res://experimental/hyper2/tyres_304.gd")
+const F=preload("res://experimental/hyper2/contact_planar_forced_30651.gd")
 var checks:int=0
 var failures:Array[String]=[]
 func ck(ok:bool,label:String)->void:
@@ -29,7 +31,61 @@ func fixture(gap:int,offset:int):
 		car.mega_30.lateral_mm=-offset if i==0 else offset
 		car.mega_30.lateral_velocity_mm_s=1000 if i==0 else -1000
 	return k
+func grip_plan()->Dictionary:
+	var wheels:Dictionary=T.initial()
+	wheels.front_grip_n=5000;wheels.rear_grip_n=5000
+	T.allocate(wheels,6000,8000)
+	return {"mass_kg":700,"wheel_state":wheels,"engine_n":4000,"brake_force":0,"braking":false}
+
+func check_grip()->void:
+	var plan:Dictionary=grip_plan()
+	var before:PackedByteArray=var_to_bytes(plan)
+	var b:Dictionary=T.maneuver_budget(plan,4000.0)
+	ck(not b.is_empty() and b.front_spare_n==2000 and b.rear_spare_n==0 and b.force_n==2000 and b.limited,"RWD and corner reserve share friction circle")
+	ck(var_to_bytes(plan)==before,"grip preparation immutable")
+	var mirror:Dictionary=T.maneuver_budget(plan,-4000.0)
+	ck(not mirror.is_empty() and mirror.force_n==-2000 and mirror.front_maneuver_n==2000,"signed direction symmetry")
+	ck(T.maneuver_budget(plan,0.0).force_n==0,"zero maneuver requests no force")
+	plan.braking=true;plan.brake_force=6000
+	b=T.maneuver_budget(plan,4000.0)
+	ck(not b.is_empty() and b.front_long_n==3360 and b.rear_long_n==2640 and b.front_spare_n==702 and b.rear_spare_n==1246 and b.force_n==1948,"independent braking allocation arithmetic")
+	plan.brake_force=10000
+	ck(T.maneuver_budget(plan,4000.0).is_empty(),"invalid braking rejected")
+	ck(T.maneuver_budget(grip_plan(),INF).is_empty(),"nonfinite request rejected")
+	plan=grip_plan();b=T.maneuver_budget(plan,4000.0)
+	# Integrate signed work using the existing physical solver.
+	for vy in [0.0,-1000.0]:
+		var rows:Array=[{"id":1,"mass_kg":700,"x_mm":0.0,"y_mm":0.0,"vx_mm_s":40000.0,"vy_mm_s":vy,"free_ax_mm_s2":0.0,"free_ay_mm_s2":b.accel_mm_s2},{"id":2,"mass_kg":700,"x_mm":100000.0,"y_mm":0.0,"vx_mm_s":40000.0,"vy_mm_s":0.0,"free_ax_mm_s2":0.0,"free_ay_mm_s2":0.0}]
+		var h:Dictionary=F.step(rows,false,true,true,true)
+		ck(h.status=="NO_CONTACT","grip-bounded physical trajectory "+str(h.status))
+		if h.status=="NO_CONTACT":
+			var dy:float=vy*0.2+0.5*float(b.accel_mm_s2)*0.2*0.2
+			var work:float=float(h.ledger[1].external_y_work_j)
+			ck(absf(float(h.actors[0].y_mm)-dy)<0.000001 and T.maneuver_work(b,dy,work),"integrated free lateral work matches force")
+			ck(work>0.0 if vy==0.0 else work<0.0,"signed lateral work")
+			ck(not T.maneuver_work(b,dy,work+1.0),"altered lateral work rejected")
+	# Real four-wheel plans sampled without mutating the race kernel.
+	var k=fixture(100000,0)
+	ck(k!=null,"initialize real tyre budget fixture")
+	if k!=null:
+		for water in [0,2500,8000]:
+			for speed in [20000,40000,70000]:
+				for braking in [false,true]:
+					var car:Dictionary=k.state.cars[0].duplicate(true)
+					car.dynamics.speed_mm_s=speed
+					car.traffic_speed_cap_mm_s=speed-1000 if braking else V.MAX_V_MM_S
+					var saved:PackedByteArray=var_to_bytes(car)
+					var prepared:Dictionary=V.prepare_motion(car,k.state.track_profile,int(k.state.lap_length_mm),water)
+					var grip:Dictionary=T.maneuver_budget(prepared,7000.0)
+					ck(not grip.is_empty(),"real prepared axle budget "+str([water,speed,braking]))
+					ck(var_to_bytes(car)==saved,"real grip preparation immutable")
+					if not grip.is_empty():
+						var front_y:int=int(grip.front_corner_n)+int(grip.front_maneuver_n)
+						var rear_y:int=int(grip.rear_corner_n)+int(grip.rear_maneuver_n)
+						ck(int(grip.front_long_n)*int(grip.front_long_n)+front_y*front_y<=int(grip.front_grip_n)*int(grip.front_grip_n) and int(grip.rear_long_n)*int(grip.rear_long_n)+rear_y*rear_y<=int(grip.rear_grip_n)*int(grip.rear_grip_n),"real axle circle certificate")
+
 func run()->void:
+	check_grip()
 	# Exact independent source-bound arithmetic, including all-V8,
 	# all-KERS, split, zero-energy and unchanged braking commands.
 	var req:Dictionary={"mass_kg":700,"engine_n":2000,"share":0,"v8_budget":1000,"kers_budget":0,"braking":false,"drag_n":200,"rolling_n":100,"force_n":1700,"acceleration_mm_s2":2428}
