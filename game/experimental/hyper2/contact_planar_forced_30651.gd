@@ -61,12 +61,12 @@ static func normal_accel(rows:Array,e:Dictionary)->float:
 ## lower-bound arcs rear-to-front and upper-bound arcs front-to-rear.
 ## This is a deterministic local no-counterforce convention, not a claim
 ## that rigid-body contact forces are generally unique or compliant.
-static func canonical_boundaries(rows:Array,active:Array,limits:Array,walls:Array=[])->bool:
+static func normalize_velocity_duals(rows:Array,active:Array,limits:Array,key:String,position:String)->bool:
 	var by_index:Dictionary={}
 	for limit in limits:by_index[int(limit.i)]=limit
 	var arcs:Array=[]
 	for e in active:
-		if str(e.key)!="vx_mm_s" or not by_index.has(int(e.a)) or not by_index.has(int(e.b)):continue
+		if str(e.key)!=key or not by_index.has(int(e.a)) or not by_index.has(int(e.b)):continue
 		var a:Dictionary=by_index[int(e.a)];var b:Dictionary=by_index[int(e.b)]
 		if float(a.sign)!=float(b.sign):continue
 		var rear:int=int(e.a) if float(e.normal)>0.0 else int(e.b)
@@ -76,7 +76,7 @@ static func canonical_boundaries(rows:Array,active:Array,limits:Array,walls:Arra
 		arcs.append({"source":source,"target":target,"sign":float(a.sign),"edge":e})
 	arcs.sort_custom(func(a:Dictionary,b:Dictionary)->bool:
 		if float(a.sign)!=float(b.sign):return float(a.sign)>float(b.sign)
-		var xa:float=float(rows[a.source].x_mm);var xb:float=float(rows[b.source].x_mm)
+		var xa:float=float(rows[a.source][position]);var xb:float=float(rows[b.source][position])
 		if xa!=xb:return xa<xb if float(a.sign)>0.0 else xa>xb
 		if int(rows[a.source].id)!=int(rows[b.source].id):return int(rows[a.source].id)<int(rows[b.source].id)
 		return int(rows[a.target].id)<int(rows[b.target].id))
@@ -87,6 +87,13 @@ static func canonical_boundaries(rows:Array,active:Array,limits:Array,walls:Arra
 		src.lambda=float(src.lambda)-delta
 		edge.lambda=float(edge.lambda)-delta
 		dst.lambda=float(dst.lambda)+delta
+	for arc in arcs:
+		if float(by_index[arc.source].lambda)>0.0 and float(arc.edge.lambda)>0.0:return false
+	return true
+
+static func canonical_boundaries(rows:Array,active:Array,limits:Array,walls:Array=[],lateral_limits:Array=[])->bool:
+	if not normalize_velocity_duals(rows,active,limits,"vx_mm_s","x_mm"):return false
+	if not normalize_velocity_duals(rows,active,lateral_limits,"vy_mm_s","y_mm"):return false
 	# Independent stationarity and complementarity certificate after the
 	# dual normalization: no changes to the projected acceleration.
 	var rebuilt:Array=[]
@@ -102,14 +109,16 @@ static func canonical_boundaries(rows:Array,active:Array,limits:Array,walls:Arra
 		rebuilt[limit.i][0]+=float(limit.sign)*float(limit.lambda)/int(rows[limit.i].mass_kg)
 		var g:float=float(limit.sign)*float(rows[limit.i].ax_mm_s2)
 		if float(limit.lambda)<0.0 or g< -KKT or (float(limit.lambda)>0.0 and absf(g)>KKT):return false
+	for limit in lateral_limits:
+		rebuilt[limit.i][1]+=float(limit.sign)*float(limit.lambda)/int(rows[limit.i].mass_kg)
+		var g:float=float(limit.sign)*float(rows[limit.i].ay_mm_s2)
+		if float(limit.lambda)<0.0 or g< -KKT or (float(limit.lambda)>0.0 and absf(g)>KKT):return false
 	for wall in walls:rebuilt[wall.i][1]+=float(wall.sign)*float(wall.lambda)/int(rows[wall.i].mass_kg)
 	for i in range(rows.size()):
 		if absf(float(rebuilt[i][0])-float(rows[i].ax_mm_s2))>0.00000001 or absf(float(rebuilt[i][1])-float(rows[i].ay_mm_s2))>0.00000001:return false
-	for arc in arcs:
-		if float(by_index[arc.source].lambda)>0.0 and float(arc.edge.lambda)>0.0:return false
 	return true
 
-static func forces(rows:Array,edges:Array,bounded:bool=false,walled:bool=false)->Dictionary:
+static func forces(rows:Array,edges:Array,bounded:bool=false,walled:bool=false,lateral_bounded:bool=false)->Dictionary:
 	for a in rows:
 		a.ax_mm_s2=float(a.free_ax_mm_s2);a.ay_mm_s2=float(a.free_ay_mm_s2)
 	var active:Array=[]
@@ -131,6 +140,12 @@ static func forces(rows:Array,edges:Array,bounded:bool=false,walled:bool=false)-
 		for wall in wall_faces(rows):
 			if absf(float(rows[wall.i].vy_mm_s))<=VE:
 				wall.lambda=0.0;walls.append(wall)
+	var lateral_limits:Array=[]
+	if lateral_bounded:
+		for i in range(rows.size()):
+			var v:float=float(rows[i].vy_mm_s)
+			if v<=-1400.0+VE:lateral_limits.append({"i":i,"sign":1.0,"lambda":0.0})
+			elif v>=1400.0-VE:lateral_limits.append({"i":i,"sign":-1.0,"lambda":0.0})
 	var residual:float=0.0;var converged:bool=false
 	for sweep in range(M.MAX_SWEEPS):
 		for e in active:
@@ -152,7 +167,16 @@ static func forces(rows:Array,edges:Array,bounded:bool=false,walled:bool=false)-
 			var updated:float=maxf(0.0,float(wall.lambda)-n*float(row.ay_mm_s2)/inverse)
 			var delta:float=updated-float(wall.lambda);wall.lambda=updated
 			row.ay_mm_s2=float(row.ay_mm_s2)+n*delta*inverse
+		for limit in lateral_limits:
+			var row:Dictionary=rows[limit.i];var n:float=float(limit.sign)
+			var inverse:float=1.0/int(row.mass_kg)
+			var updated:float=maxf(0.0,float(limit.lambda)-n*float(row.ay_mm_s2)/inverse)
+			var delta:float=updated-float(limit.lambda);limit.lambda=updated
+			row.ay_mm_s2=float(row.ay_mm_s2)+n*delta*inverse
 		residual=0.0
+		for limit in lateral_limits:
+			var g:float=float(limit.sign)*float(rows[limit.i].ay_mm_s2)
+			residual=maxf(residual,absf(g) if float(limit.lambda)>0.0 else maxf(0.0,-g))
 		for wall in walls:
 			var g:float=float(wall.sign)*float(rows[wall.i].ay_mm_s2)
 			residual=maxf(residual,absf(g) if float(wall.lambda)>0.0 else maxf(0.0,-g))
@@ -164,7 +188,7 @@ static func forces(rows:Array,edges:Array,bounded:bool=false,walled:bool=false)-
 			residual=maxf(residual,absf(g) if float(e.lambda)>0.0 else maxf(0.0,-g))
 		if residual<=KKT:converged=true;break
 	if not converged:return {"status":"FORCE_PROJECTION_NOT_CONVERGED"}
-	if bounded and not canonical_boundaries(rows,active,limits,walls):return {"status":"BOUNDARY_DUAL_CERTIFICATE_FAILURE"}
+	if (bounded or lateral_bounded) and not canonical_boundaries(rows,active,limits,walls,lateral_limits):return {"status":"BOUNDARY_DUAL_CERTIFICATE_FAILURE"}
 	var reactions:Array=[]
 	for e in active:
 		if float(e.lambda)>0.0:
@@ -184,9 +208,14 @@ static func forces(rows:Array,edges:Array,bounded:bool=false,walled:bool=false)-
 				rebuilt[e.a]-=force/int(rows[e.a].mass_kg);rebuilt[e.b]+=force/int(rows[e.b].mass_kg)
 		for wall in walls:
 			rebuilt[wall.i]+=float(wall.sign)*float(wall.lambda)/int(rows[wall.i].mass_kg)
+		for limit in lateral_limits:
+			rebuilt[limit.i]+=float(limit.sign)*float(limit.lambda)/int(rows[limit.i].mass_kg)
 		for i in range(rows.size()):
 			if absf(float(rebuilt[i])-float(rows[i].ay_mm_s2))>0.00000001:return {"status":"WALL_FORCE_CERTIFICATE_FAILURE"}
-	return {"status":"PASS","reactions":reactions,"boundaries":boundaries,"wall_forces":wall_forces,"kkt_residual_mm_s2":residual}
+	var lateral_forces:Dictionary={}
+	for limit in lateral_limits:
+		if float(limit.lambda)>0.0:lateral_forces[int(rows[limit.i].id)]=float(limit.sign)*float(limit.lambda)/1000.0
+	return {"status":"PASS","reactions":reactions,"boundaries":boundaries,"wall_forces":wall_forces,"lateral_forces":lateral_forces,"kkt_residual_mm_s2":residual}
 
 static func inward(d:float,v:float,a:float,extent:float)->bool:
 	if absf(d)<extent-GE:return true
@@ -303,7 +332,17 @@ static func project_wall(rows:Array,edges:Array,walls:Array)->Dictionary:
 	if loss< -0.000001 or absf(float(before.energy)-float(after.energy)-loss)>0.00001 or absf(float(before.px)-float(after.px))>0.0001 or absf(float(after.py)-float(before.py)-wall_iy*1000.0)>0.0001:return {"status":"WALL_IMPACT_BALANCE_FAILURE"}
 	return {"status":"PASS","impulses":impulses,"wall_impulses":wall_impulses,"dissipated_j":loss,"sweeps":sweeps,"kkt_residual_mm_s":residual}
 
-static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:bool=false)->Dictionary:
+## Ideal dissipative actuator speed domain, not a wall or tyre model.
+static func lateral_speed_event(rows:Array,remaining:float)->float:
+	var next:float=remaining
+	for row in rows:
+		var v:float=float(row.vy_mm_s);var a:float=float(row.ay_mm_s2)
+		if absf(a)<=KKT:continue
+		var t:float=((1400.0 if a>0.0 else -1400.0)-v)/a
+		if t>TE and t<next:next=t
+	return next
+
+static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:bool=false,lateral_bounded:bool=false)->Dictionary:
 	if input.size()<2 or input.size()>24:return {"status":"INVALID_INPUT"}
 	var rows:Array=[];var seen:Dictionary={};var ledger:Dictionary={}
 	var net_x:float=0.0;var net_y:float=0.0
@@ -316,7 +355,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 	rows.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id))
 	for a in rows:
 		net_x+=int(a.mass_kg)*float(a.free_ax_mm_s2);net_y+=int(a.mass_kg)*float(a.free_ay_mm_s2)
-		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0,"external_x_work_j":0.0,"external_y_work_j":0.0,"contact_x_work_j":0.0,"contact_y_work_j":0.0,"min_y_mm":float(a.y_mm),"max_y_mm":float(a.y_mm),"boundary_work_j":0.0,"boundary_ix_ns":0.0,"wall_impact_iy_ns":0.0,"wall_impact_work_j":0.0,"wall_reaction_iy_ns":0.0,"wall_reaction_work_j":0.0}
+		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0,"external_x_work_j":0.0,"external_y_work_j":0.0,"contact_x_work_j":0.0,"contact_y_work_j":0.0,"min_y_mm":float(a.y_mm),"max_y_mm":float(a.y_mm),"boundary_work_j":0.0,"boundary_ix_ns":0.0,"wall_impact_iy_ns":0.0,"wall_impact_work_j":0.0,"wall_reaction_iy_ns":0.0,"wall_reaction_work_j":0.0,"lateral_limit_work_j":0.0,"lateral_limit_iy_ns":0.0}
 	for i in range(rows.size()):
 		for j in range(i+1,rows.size()):
 			var eps:float=GE if continuous else 0.0
@@ -327,6 +366,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 	var max_kkt:float=0.0;var max_force_kkt:float=0.0;var had_reaction:bool=false
 	var boundary_work:float=0.0;var boundary_ix:float=0.0;var boundary_hits:Array=[]
 	var wall_iy:float=0.0;var wall_impact_work:float=0.0;var wall_reaction_work:float=0.0
+	var lateral_work:float=0.0;var lateral_iy:float=0.0;var lateral_hits:Array=[]
 	while true:
 		var graph:Dictionary=edges_at(rows)
 		if graph.status!="PASS":return graph
@@ -360,7 +400,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 			if graph.status!="PASS":return graph
 		if elapsed>=DT:break
 		if intervals.size()>=MAX_SEGMENTS:return {"status":"SEGMENT_BUDGET_EXCEEDED"}
-		var f:Dictionary=forces(rows,graph.edges,bounded,walled)
+		var f:Dictionary=forces(rows,graph.edges,bounded,walled,lateral_bounded)
 		if f.status!="PASS":return f
 		max_force_kkt=maxf(max_force_kkt,float(f.kkt_residual_mm_s2))
 		had_reaction=had_reaction or not f.reactions.is_empty() or not f.wall_forces.is_empty()
@@ -370,6 +410,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 		var dt:float=float(g.dt)
 		if bounded:dt=minf(dt,speed_event(rows,remaining))
 		if walled:dt=minf(dt,wall_event(rows,remaining))
+		if lateral_bounded:dt=minf(dt,lateral_speed_event(rows,remaining))
 		if dt<=TE or not clear_segment(rows,dt):return {"status":"UNRESOLVED_CONTINUOUS_GEOMETRY"}
 		var interval_work:float=0.0;var interval_reaction:float=0.0
 		for a in rows:
@@ -385,7 +426,10 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 				if (end_x==0.0 and vx>VE) or (end_x==R.MAX_SPEED_MM_S and vx<R.MAX_SPEED_MM_S-VE):
 					boundary_hits.append({"id":int(a.id),"time_s":elapsed+dt,"speed_mm_s":end_x})
 			elif end_x<0.0 or end_x>R.MAX_SPEED_MM_S:return {"status":"UNSUPPORTED_SPEED_BOUNDARY"}
-			if absf(end_y)>1400.0+VE:return {"status":"UNSUPPORTED_SPEED_BOUNDARY"}
+			if absf(end_y)>1400.0+VE:return {"status":"UNRESOLVED_LATERAL_SPEED_BOUNDARY" if lateral_bounded else "UNSUPPORTED_SPEED_BOUNDARY"}
+			if lateral_bounded and absf(absf(end_y)-1400.0)<=KKT:
+				end_y=signf(end_y)*1400.0
+				if absf(end_y-vy)>VE:lateral_hits.append({"id":int(a.id),"time_s":elapsed+dt,"speed_mm_s":end_y})
 			var dx:float=travel(vx,ax,dt);var dy:float=travel(vy,ay,dt)
 			var m:int=int(a.mass_kg);var fx:float=float(a.free_ax_mm_s2);var fy:float=float(a.free_ay_mm_s2)
 			var ext:float=m*(fx*dx+fy*dy)/1000000.0
@@ -397,11 +441,17 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 			var wa:float=wf*1000.0/m
 			var ww:float=wf*dy/1000.0;var wi:float=wf*dt
 			if absf(ww)>0.000001:return {"status":"WALL_REACTION_WORK_FAILURE"}
-			var react:float=m*((ax-fx-ba)*dx+(ay-fy-wa)*dy)/1000000.0
+			var lf:float=float(f.lateral_forces.get(int(a.id),0.0))
+			var la:float=lf*1000.0/m
+			var lw:float=lf*dy/1000.0;var li:float=lf*dt
+			if lw>0.000001:return {"status":"LATERAL_LIMIT_ENERGY_INJECTION"}
+			var react:float=m*((ax-fx-ba)*dx+(ay-fy-wa-la)*dy)/1000000.0
 			var l:Dictionary=ledger[a.id]
 			l.external_work_j+=ext;l.contact_work_j+=react
 			l.external_x_work_j+=m*fx*dx/1000000.0;l.external_y_work_j+=m*fy*dy/1000000.0
-			l.contact_x_work_j+=m*(ax-fx-ba)*dx/1000000.0;l.contact_y_work_j+=m*(ay-fy-wa)*dy/1000000.0
+			l.contact_x_work_j+=m*(ax-fx-ba)*dx/1000000.0;l.contact_y_work_j+=m*(ay-fy-wa-la)*dy/1000000.0
+			l.lateral_limit_work_j+=lw;l.lateral_limit_iy_ns+=li
+			lateral_work+=lw;lateral_iy+=li
 			l.wall_reaction_iy_ns+=wi;l.wall_reaction_work_j+=ww
 			wall_iy+=wi;wall_reaction_work+=ww
 			l.boundary_work_j+=bw;l.boundary_ix_ns+=bi
@@ -415,24 +465,24 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 					var extreme:float=y0+travel(vy,ay,turn)
 					l.min_y_mm=minf(float(l.min_y_mm),extreme);l.max_y_mm=maxf(float(l.max_y_mm),extreme)
 			if walled and (float(l.min_y_mm)< -TRACK_HALF_MM-GE or float(l.max_y_mm)>TRACK_HALF_MM+GE):return {"status":"UNRESOLVED_TRACK_BOUNDARY"}
-			l.contact_ix_ns+=m*(ax-fx-ba)*dt/1000.0;l.contact_iy_ns+=m*(ay-fy-wa)*dt/1000.0
+			l.contact_ix_ns+=m*(ax-fx-ba)*dt/1000.0;l.contact_iy_ns+=m*(ay-fy-wa-la)*dt/1000.0
 			interval_work+=ext;interval_reaction+=react
 			a.x_mm=float(a.x_mm)+dx;a.y_mm=float(a.y_mm)+dy;a.vx_mm_s=end_x;a.vy_mm_s=end_y
 			# Analytic root roundoff only, never repair overshoot.
 			if walled and absf(absf(float(a.y_mm))-TRACK_HALF_MM)<=KKT:a.y_mm=signf(float(a.y_mm))*TRACK_HALF_MM
 		if absf(interval_reaction)>0.00001:return {"status":"REACTION_WORK_FAILURE"}
 		work+=interval_work;reaction_work+=interval_reaction
-		intervals.append({"start_s":elapsed,"end_s":elapsed+dt,"reactions":f.reactions,"external_work_j":interval_work,"reaction_work_j":interval_reaction,"boundary_forces_n":f.boundaries,"wall_forces_n":f.wall_forces})
+		intervals.append({"start_s":elapsed,"end_s":elapsed+dt,"reactions":f.reactions,"external_work_j":interval_work,"reaction_work_j":interval_reaction,"boundary_forces_n":f.boundaries,"wall_forces_n":f.wall_forces,"lateral_limit_forces_n":f.lateral_forces})
 		elapsed=DT if dt==remaining else elapsed+dt
 	var final:Dictionary=M.totals(rows)
 	var max_actor:float=0.0;var ix:float=0.0;var iy:float=0.0;var cw:float=0.0
 	for a in rows:
 		var l:Dictionary=ledger[a.id];var m:int=int(a.mass_kg)
-		var err:float=absf(P.energy(a)-float(l.initial_energy_j)-float(l.external_work_j)-float(l.contact_work_j)-float(l.boundary_work_j)-float(l.wall_impact_work_j)-float(l.wall_reaction_work_j))
+		var err:float=absf(P.energy(a)-float(l.initial_energy_j)-float(l.external_work_j)-float(l.contact_work_j)-float(l.boundary_work_j)-float(l.wall_impact_work_j)-float(l.wall_reaction_work_j)-float(l.lateral_limit_work_j))
 		max_actor=maxf(max_actor,err)
 		if absf(float(l.external_x_work_j)+float(l.external_y_work_j)-float(l.external_work_j))>0.00001 or absf(float(l.contact_x_work_j)+float(l.contact_y_work_j)-float(l.contact_work_j))>0.00001:return {"status":"AXIS_WORK_FAILURE"}
-		if absf(m*(pow(float(a.vx_mm_s),2)-pow(float(l.initial_vx),2))/2000000.0-float(l.external_x_work_j)-float(l.contact_x_work_j)-float(l.boundary_work_j))>0.00001 or absf(m*(pow(float(a.vy_mm_s),2)-pow(float(l.initial_vy),2))/2000000.0-float(l.external_y_work_j)-float(l.contact_y_work_j)-float(l.wall_impact_work_j)-float(l.wall_reaction_work_j))>0.00001:return {"status":"AXIS_ENERGY_FAILURE"}
-		if err>0.00001 or absf(m*(float(a.vx_mm_s)-float(l.initial_vx)-float(a.free_ax_mm_s2)*DT)/1000.0-float(l.contact_ix_ns)-float(l.boundary_ix_ns))>0.000001 or absf(m*(float(a.vy_mm_s)-float(l.initial_vy)-float(a.free_ay_mm_s2)*DT)/1000.0-float(l.contact_iy_ns)-float(l.wall_impact_iy_ns)-float(l.wall_reaction_iy_ns))>0.000001:return {"status":"ACTOR_BALANCE_FAILURE"}
+		if absf(m*(pow(float(a.vx_mm_s),2)-pow(float(l.initial_vx),2))/2000000.0-float(l.external_x_work_j)-float(l.contact_x_work_j)-float(l.boundary_work_j))>0.00001 or absf(m*(pow(float(a.vy_mm_s),2)-pow(float(l.initial_vy),2))/2000000.0-float(l.external_y_work_j)-float(l.contact_y_work_j)-float(l.wall_impact_work_j)-float(l.wall_reaction_work_j)-float(l.lateral_limit_work_j))>0.00001:return {"status":"AXIS_ENERGY_FAILURE"}
+		if err>0.00001 or absf(m*(float(a.vx_mm_s)-float(l.initial_vx)-float(a.free_ax_mm_s2)*DT)/1000.0-float(l.contact_ix_ns)-float(l.boundary_ix_ns))>0.000001 or absf(m*(float(a.vy_mm_s)-float(l.initial_vy)-float(a.free_ay_mm_s2)*DT)/1000.0-float(l.contact_iy_ns)-float(l.wall_impact_iy_ns)-float(l.wall_reaction_iy_ns)-float(l.lateral_limit_iy_ns))>0.000001:return {"status":"ACTOR_BALANCE_FAILURE"}
 		ix+=float(l.contact_ix_ns);iy+=float(l.contact_iy_ns);cw+=float(l.contact_work_j)
-	if absf(ix)>0.000001 or absf(iy)>0.000001 or absf(cw+wall_impact_work+loss)>0.00001 or absf(float(final.px)-float(initial.px)-net_x*DT-boundary_ix*1000.0)>0.0001 or absf(float(final.py)-float(initial.py)-net_y*DT-wall_iy*1000.0)>0.0001 or absf(float(initial.energy)+work+boundary_work+wall_reaction_work-float(final.energy)-loss)>0.00001 or loss< -0.000001:return {"status":"FIELD_BALANCE_FAILURE"}
-	return {"status":"CONTACT" if had_reaction or not events.is_empty() else "NO_CONTACT","actors":rows,"events":events,"intervals":intervals,"ledger":ledger,"initial":initial,"final":final,"external_work_j":work,"external_ix_kg_mm_s":net_x*DT,"external_iy_kg_mm_s":net_y*DT,"reaction_work_j":reaction_work,"dissipated_j":loss,"elapsed_s":elapsed,"max_actor_energy_error_j":max_actor,"max_kkt_residual_mm_s":max_kkt,"max_force_kkt_residual_mm_s2":max_force_kkt,"boundary_work_j":boundary_work,"boundary_ix_ns":boundary_ix,"boundary_hits":boundary_hits,"wall_iy_ns":wall_iy,"wall_impact_work_j":wall_impact_work,"wall_reaction_work_j":wall_reaction_work}
+	if absf(ix)>0.000001 or absf(iy)>0.000001 or absf(cw+wall_impact_work+loss)>0.00001 or absf(float(final.px)-float(initial.px)-net_x*DT-boundary_ix*1000.0)>0.0001 or absf(float(final.py)-float(initial.py)-net_y*DT-(wall_iy+lateral_iy)*1000.0)>0.0001 or absf(float(initial.energy)+work+boundary_work+wall_reaction_work+lateral_work-float(final.energy)-loss)>0.00001 or loss< -0.000001:return {"status":"FIELD_BALANCE_FAILURE"}
+	return {"status":"CONTACT" if had_reaction or not events.is_empty() else "NO_CONTACT","actors":rows,"events":events,"intervals":intervals,"ledger":ledger,"initial":initial,"final":final,"external_work_j":work,"external_ix_kg_mm_s":net_x*DT,"external_iy_kg_mm_s":net_y*DT,"reaction_work_j":reaction_work,"dissipated_j":loss,"elapsed_s":elapsed,"max_actor_energy_error_j":max_actor,"max_kkt_residual_mm_s":max_kkt,"max_force_kkt_residual_mm_s2":max_force_kkt,"boundary_work_j":boundary_work,"boundary_ix_ns":boundary_ix,"boundary_hits":boundary_hits,"wall_iy_ns":wall_iy,"wall_impact_work_j":wall_impact_work,"wall_reaction_work_j":wall_reaction_work,"lateral_limit_work_j":lateral_work,"lateral_limit_iy_ns":lateral_iy,"lateral_limit_hits":lateral_hits}

@@ -130,6 +130,9 @@ func run()->void:
 			ck(L.valid(wall.state[L.KEY],wall.state.cars,int(wall.state.tick)),"boundary checkpoint audit")
 			var bad:Dictionary=wall.state[L.KEY].duplicate(true);bad.last.wall_iy_ns+=1.0
 			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered wall impulse rejected")
+			ck(h.has_all(["lateral_limit_work_j","lateral_limit_iy_ns","lateral_limit_hits"]),"lateral speed audit recorded in live kernel")
+			bad=wall.state[L.KEY].duplicate(true);bad.last.lateral_limit_iy_ns+=1.0
+			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered lateral speed impulse rejected")
 			var replay=K.new()
 			ck(replay.restore(bytes_to_var(var_to_bytes(wall.checkpoint()))) and replay.sporting_hash()==wall.sporting_hash(),"real boundary checkpoint restore")
 			if replay.initialized:

@@ -28,6 +28,9 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 	# Old schema-1 checkpoints without boundary audit remain readable.
 	# Newly emitted records certify source and boundary partition.
 	var boundary_keys:Array=["free_work_j","boundary_work_j","boundary_ix_ns","wall_iy_ns","wall_impact_work_j","wall_reaction_work_j","free_ix","free_iy"]
+	var lateral_audit:bool=s.last.has("lateral_limit_work_j") or s.last.has("lateral_limit_iy_ns") or s.last.has("lateral_limit_hits")
+	if lateral_audit:
+		if not number(s.last.get("lateral_limit_work_j")) or not number(s.last.get("lateral_limit_iy_ns")) or not s.last.get("lateral_limit_hits") is Array or float(s.last.lateral_limit_work_j)>0.000001:return false
 	var new_audit:bool=false
 	for key in boundary_keys:new_audit=new_audit or s.last.has(key)
 	if new_audit:
@@ -35,8 +38,8 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 			if not number(s.last.get(key)):return false
 		if not s.last.get("boundary_hits") is Array:return false
 		if float(s.last.boundary_work_j)>0.000001 or absf(float(s.last.wall_reaction_work_j))>0.00001:return false
-		if absf(float(s.last.external_work_j)-float(s.last.free_work_j)-float(s.last.boundary_work_j)-float(s.last.wall_reaction_work_j))>0.00001:return false
-		if absf(float(s.last.external_ix)-float(s.last.free_ix)-float(s.last.boundary_ix_ns)*1000.0)>0.0001 or absf(float(s.last.external_iy)-float(s.last.free_iy)-float(s.last.wall_iy_ns)*1000.0)>0.0001:return false
+		if absf(float(s.last.external_work_j)-float(s.last.free_work_j)-float(s.last.boundary_work_j)-float(s.last.wall_reaction_work_j)-float(s.last.get("lateral_limit_work_j",0.0)))>0.00001:return false
+		if absf(float(s.last.external_ix)-float(s.last.free_ix)-float(s.last.boundary_ix_ns)*1000.0)>0.0001 or absf(float(s.last.external_iy)-float(s.last.free_iy)-(float(s.last.wall_iy_ns)+float(s.last.get("lateral_limit_iy_ns",0.0)))*1000.0)>0.0001:return false
 		var sums:Array=[0.0,0.0,0.0,0.0,0.0]
 		for report in s.last.actors.values():
 			if not report is Dictionary:return false
@@ -48,6 +51,13 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 		for i in range(5):
 			var key:String=["boundary_work_j","boundary_ix_ns","wall_iy_ns","wall_impact_work_j","wall_reaction_work_j"][i]
 			if absf(float(sums[i])-float(s.last[key]))>0.00001:return false
+	if lateral_audit:
+		if not new_audit:return false
+		var work:float=0.0;var impulse:float=0.0
+		for report in s.last.actors.values():
+			if not report is Dictionary or not number(report.get("lateral_limit_work_j")) or not number(report.get("lateral_limit_iy_ns")) or float(report.lateral_limit_work_j)>0.000001:return false
+			work+=float(report.lateral_limit_work_j);impulse+=float(report.lateral_limit_iy_ns)
+		if absf(work-float(s.last.lateral_limit_work_j))>0.00001 or absf(impulse-float(s.last.lateral_limit_iy_ns))>0.000001:return false
 	for car in roster:
 		var id:int=int(car.id)
 		var x:Variant=s.actors.get(id)
@@ -152,7 +162,7 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		effective[id]=plan
 		row.free_ax_mm_s2=int(plan.acceleration_mm_s2)
 		starts[id].free_ax_mm_s2=row.free_ax_mm_s2
-	var report:Dictionary=F.step(rows,not s.actors.is_empty(),true,true)
+	var report:Dictionary=F.step(rows,not s.actors.is_empty(),true,true,true)
 	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
 	var next:Dictionary={};var settled:Dictionary={};var history_actors:Dictionary={};var actuator:float=0.0
 	for row in report.actors:
@@ -176,6 +186,6 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		audit.v8_budget_j=int(plan.v8_budget);audit.kers_budget_j=int(plan.kers_budget)
 		history_actors[id]=audit
 		actuator+=float(ledger.external_y_work_j)
-	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+float(report.wall_iy_ns)*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
+	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j)+float(report.lateral_limit_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"lateral_limit_work_j":float(report.lateral_limit_work_j),"lateral_limit_iy_ns":float(report.lateral_limit_iy_ns),"lateral_limit_hits":report.lateral_limit_hits,"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+(float(report.wall_iy_ns)+float(report.lateral_limit_iy_ns))*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
 	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":history,"impacts":int(s.impacts)+report.events.size(),"dissipated_j":float(s.dissipated_j)+float(report.dissipated_j),"actuator_work_j":float(s.actuator_work_j)+actuator}
 	return {"status":"PASS","settled":settled,"state":updated}

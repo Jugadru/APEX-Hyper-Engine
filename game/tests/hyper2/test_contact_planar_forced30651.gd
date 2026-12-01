@@ -163,6 +163,53 @@ func run()->void:
 	if h.status=="CONTACT":
 		ck(absf(float(h.boundary_ix_ns)-140.0)<0.000001 and absf(float(h.wall_iy_ns)+280.0)<0.000001,"both-axis external impulse")
 		ck(absf(float(h.boundary_work_j))+absf(float(h.wall_reaction_work_j))<0.00001,"stationary both-axis work")
+	# E4B3B: separate lateral actuator speed limit.
+	var lateral_cap:Array=[actor(1,700,0,0,40000,1300,0,1000),actor(2,700,100000,0,40000,0,0,0)]
+	ck(F.step(lateral_cap,false,true,true).status=="UNSUPPORTED_SPEED_BOUNDARY","previous strict lateral speed rejection")
+	h=F.step(lateral_cap,false,true,true,true)
+	ck(h.status=="NO_CONTACT","positive lateral speed event "+str(h.status))
+	if h.status=="NO_CONTACT":
+		ck(h.events.is_empty() and h.lateral_limit_hits.size()==1 and absf(float(h.lateral_limit_hits[0].time_s)-0.1)<0.000000000001,"lateral cap event chronology")
+		ck(absf(float(h.actors[0].y_mm)-275.0)<0.000001 and float(h.actors[0].vy_mm_s)==1400.0,"piecewise lateral motion")
+		ck(absf(float(h.lateral_limit_work_j)+98.0)<0.00001 and absf(float(h.lateral_limit_iy_ns)+70.0)<0.000001,"lateral governor work and impulse")
+		ck(absf(float(h.wall_iy_ns))<0.000001 and absf(float(h.ledger[1].contact_work_j))<0.00001,"governor not wall or internal contact")
+	var capped_contact:Array=[actor(8,700,0,-1000,40000,1400,0,2000),actor(2,700,0,800,40000,1400,0,-1000)]
+	h=F.step(capped_contact,false,true,true,true)
+	ck(h.status=="CONTACT","coupled lateral cap and face "+str(h.status))
+	if h.status=="CONTACT":
+		ck(absf(float(h.intervals[0].reactions[0].force_n)-700.0)<0.000001,"canonical lateral contact reaction")
+		ck(absf(float(h.intervals[0].lateral_limit_forces_n.get(8,0.0))+700.0)<0.000001 and absf(float(h.intervals[0].lateral_limit_forces_n.get(2,0.0)))<0.000001,"no redundant lateral governor")
+		ck(absf(float(h.lateral_limit_work_j)+196.0)<0.00001 and absf(float(h.lateral_limit_iy_ns)+140.0)<0.000001,"coupled lateral work balance")
+		ck(absf(float(h.actors[0].vy_mm_s)-1400.0)<0.000001 and absf(float(h.actors[1].vy_mm_s)-1400.0)<0.000001,"coupled cap feasible")
+		var perm:Array=[capped_contact[1],capped_contact[0]]
+		ck(var_to_bytes(F.step(perm,false,true,true,true))==var_to_bytes(h),"lateral cap input order")
+	var cap_wall:Array=[actor(1,700,0,2000,40000,1300,0,1000),actor(2,700,100000,0,40000,0,0,0)]
+	h=F.step(cap_wall,false,true,true,true)
+	ck(h.status=="CONTACT","cap followed by wall impact "+str(h.status))
+	if h.status=="CONTACT":
+		ck(h.lateral_limit_hits.size()==1 and h.events.size()==1 and float(h.lateral_limit_hits[0].time_s)<float(h.events[0].time_s),"cap then wall chronological")
+		ck(absf(float(h.events[0].time_s)-(0.1+65.0/1400.0))<0.000000000001,"analytic wall after cap time")
+		ck(absf(float(h.actors[0].y_mm)-2200.0)<0.000001 and absf(float(h.actors[0].vy_mm_s))<0.000001,"wall stops capped actor")
+	var cap_cases:int=0;var cap_pass:int=0
+	for mass in [641,700,787]:
+		for direction in [-1,1]:
+			for speed in [1000,1200,1300]:
+				for accel in [2500,4000]:
+					var data:Array=[actor(1,mass,0,0,40000,direction*speed,0,direction*accel),actor(2,700,100000,0,40000,0,0,0)]
+					var out:Dictionary=F.step(data,false,true,true,true)
+					var ok:bool=out.status=="NO_CONTACT"
+					if ok:
+						var t:float=float(1400-speed)/accel
+						var dist:float=speed*t+0.5*accel*t*t+1400.0*(0.2-t)
+						var impulse:float=mass*accel*(0.2-t)/1000.0
+						ok=out.lateral_limit_hits.size()==1 and absf(float(out.lateral_limit_hits[0].time_s)-t)<0.000000000001
+						ok=ok and absf(float(out.actors[0].y_mm)-direction*dist)<0.000001 and absf(float(out.actors[0].vy_mm_s)-direction*1400.0)<0.000001
+						ok=ok and absf(float(out.lateral_limit_iy_ns)+direction*impulse)<0.000001 and absf(float(out.lateral_limit_work_j)+impulse*1.4)<0.00001
+						data.reverse();ok=ok and var_to_bytes(F.step(data,false,true,true,true))==var_to_bytes(out)
+					cap_cases+=1
+					if ok:cap_pass+=1
+					else:failures.append("lateral cap matrix "+str([mass,direction,speed,accel,out.status]))
+	ck(cap_cases==36 and cap_pass==cap_cases,"complete lateral speed parameter matrix")
 	var wall_cases:int=0;var wall_pass:int=0
 	for mass in [641,700,787]:
 		for direction in [-1,1]:
@@ -211,5 +258,5 @@ func run()->void:
 						if ok:passed+=1
 						else:failures.append("matrix "+str([ma,mb,axis,direction,accel,out.status]))
 	ck(cases==108 and passed==cases,"complete accelerated contact matrix")
-	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
+	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"lateral_cap_cases":cap_cases,"lateral_cap_pass":cap_pass,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
