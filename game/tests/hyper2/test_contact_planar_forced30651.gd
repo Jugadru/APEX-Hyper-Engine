@@ -124,6 +124,64 @@ func run()->void:
 		for reaction in h.intervals[0].reactions:total+=float(reaction.force_n)
 		ck(h.intervals[0].reactions.size()==2 and absf(total-2800.0)<0.000001,"true compression preserved through driven middle")
 		ck(absf(float(h.intervals[0].boundary_forces_n.get(9,0.0)))<0.000001 and absf(float(h.intervals[0].boundary_forces_n.get(2,0.0)))<0.000001 and absf(float(h.intervals[0].boundary_forces_n.get(5,0.0))-700.0)<0.000001,"loaded chain boundary remains physical")
+	# E4B2: ideal lateral centre boundary, not actual barrier geometry.
+	var wall_hit:Array=[actor(1,700,0,2100,40000,1000,0,0),actor(2,700,100000,0,40000,0,0,0)]
+	var wall_before:PackedByteArray=var_to_bytes(wall_hit)
+	h=F.step(wall_hit,false,true,true)
+	ck(h.status=="CONTACT","lateral boundary impact "+str(h.status))
+	if h.status=="CONTACT":
+		ck(h.events.size()==1 and absf(float(h.events[0].time_s)-0.1)<0.000000000001,"exact wall impact time")
+		ck(absf(float(h.actors[0].y_mm)-2200.0)<0.000001 and absf(float(h.actors[0].vy_mm_s))<0.000001,"no lateral overshoot")
+		ck(absf(float(h.wall_iy_ns)+700.0)<0.000001 and absf(float(h.dissipated_j)-350.0)<0.00001,"external wall impulse and energy loss")
+		ck(h.events[0].impulses.is_empty() and h.events[0].wall_impulses.size()==1,"wall not counted as car collision")
+		ck(absf(float(h.wall_impact_work_j)+350.0)<0.00001,"isolated wall impact work")
+	ck(var_to_bytes(wall_hit)==wall_before,"wall input immutable")
+	var pushed:Array=[actor(1,700,0,400,40000,0,0,2000),actor(2,700,0,2200,40000,0,0,1000)]
+	h=F.step(pushed,false,true,true)
+	ck(h.status=="CONTACT","coupled sustained wall contact "+str(h.status))
+	if h.status=="CONTACT":
+		ck(h.events.is_empty() and absf(float(h.intervals[0].reactions[0].force_n)-1400.0)<0.000001,"sustained car contact force")
+		ck(absf(float(h.intervals[0].wall_forces_n[2])+2100.0)<0.000001,"sustained external wall reaction")
+		ck(absf(float(h.wall_iy_ns)+420.0)<0.000001 and absf(float(h.wall_reaction_work_j))<0.00001,"sustained wall zero work")
+		ck(absf(float(h.actors[0].y_mm)-400.0)<0.000001 and absf(float(h.actors[1].y_mm)-2200.0)<0.000001,"coupled wall clearance")
+	var strike:Array=[actor(1,700,0,300,40000,1000,0,0),actor(2,700,0,2200,40000,0,0,0)]
+	h=F.step(strike,false,true,true)
+	ck(h.status=="CONTACT","simultaneous car-wall impact "+str(h.status))
+	if h.status=="CONTACT":
+		ck(h.events.size()==1 and absf(float(h.events[0].time_s)-0.1)<0.000000000001 and h.events[0].impulses.size()==1 and h.events[0].wall_impulses.size()==1,"joint event not sequential correction")
+		ck(absf(float(h.wall_iy_ns)+700.0)<0.000001 and absf(float(h.dissipated_j)-350.0)<0.00001,"joint momentum and energy")
+		ck(absf(float(h.actors[0].vy_mm_s))<0.000001 and absf(float(h.actors[1].vy_mm_s))<0.000001,"joint convergence")
+		var permutation:Array=[strike[1],strike[0]]
+		ck(var_to_bytes(F.step(permutation,false,true,true))==var_to_bytes(h),"joint order parity")
+	var departure:Array=[actor(1,700,0,-2200,40000,0,0,1000),actor(2,700,100000,0,40000,0,0,0)]
+	h=F.step(departure,false,true,true)
+	ck(h.status=="NO_CONTACT" and absf(float(h.actors[0].y_mm)+2180.0)<0.000001 and h.intervals[0].wall_forces_n.is_empty(),"wall release without attraction")
+	ck(F.step([actor(1,700,0,2201,40000,0,0,0),actor(2,700,100000,0,40000,0,0,0)],false,true,true).status=="INITIAL_TRACK_BOUNDARY_VIOLATION","initial exterior rejected")
+	var both:Array=[actor(1,700,0,2200,0,0,-1000,2000),actor(2,700,100000,0,40000,0,0,0)]
+	h=F.step(both,false,true,true)
+	ck(h.status=="CONTACT","both-axis boundaries "+str(h.status))
+	if h.status=="CONTACT":
+		ck(absf(float(h.boundary_ix_ns)-140.0)<0.000001 and absf(float(h.wall_iy_ns)+280.0)<0.000001,"both-axis external impulse")
+		ck(absf(float(h.boundary_work_j))+absf(float(h.wall_reaction_work_j))<0.00001,"stationary both-axis work")
+	var wall_cases:int=0;var wall_pass:int=0
+	for mass in [641,700,787]:
+		for direction in [-1,1]:
+			for speed in [500,1000,1200]:
+				for accel in [0,1000]:
+					var data:Array=[actor(1,mass,0,direction*2150.0,40000,direction*speed,0,direction*accel),actor(2,700,100000,0,40000,0,0,0)]
+					var out:Dictionary=F.step(data,false,true,true)
+					var ok:bool=out.status=="CONTACT"
+					if ok:
+						var t:float=100.0/(speed+sqrt(float(speed*speed+100*accel)))
+						var hit_speed:float=speed+accel*t
+						ok=out.events.size()==1 and absf(float(out.events[0].time_s)-t)<0.000000000001
+						ok=ok and absf(float(out.dissipated_j)-0.5*mass*hit_speed*hit_speed/1000000.0)<0.00001
+						ok=ok and absf(float(out.wall_iy_ns)+direction*mass*(speed+accel*0.2)/1000.0)<0.000001
+						ok=ok and absf(float(out.actors[0].y_mm)-direction*2200.0)<0.000001 and absf(float(out.actors[0].vy_mm_s))<0.000001
+					wall_cases+=1
+					if ok:wall_pass+=1
+					else:failures.append("wall matrix "+str([mass,direction,speed,accel,out.status]))
+	ck(wall_cases==36 and wall_pass==wall_cases,"complete wall parameter matrix")
 	var cases:int=0;var passed:int=0;var max_error:float=0.0;var max_force:float=0.0
 	for ma in [641,700,787]:
 		for mb in [641,700,787]:
@@ -153,5 +211,5 @@ func run()->void:
 						if ok:passed+=1
 						else:failures.append("matrix "+str([ma,mb,axis,direction,accel,out.status]))
 	ck(cases==108 and passed==cases,"complete accelerated contact matrix")
-	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
+	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
