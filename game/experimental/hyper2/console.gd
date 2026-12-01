@@ -39,6 +39,17 @@ const SAVE30: String = "user://hyper_engine_30_checkpoint.bin"
 const CAREER_SAVE30: String = "user://hyper_career_30_race_checkpoint.bin"
 const Quality = preload("res://experimental/hyper2/quality.gd")
 const View3D = preload("res://experimental/hyper2/view_3d.gd")
+const PlanarPreview=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
+const PreviewVehicle=preload("res://experimental/apex2/vehicle_dynamics.gd")
+var preview_window:Window
+var preview_view:Control
+var preview_kernel:Variant=null
+var preview_label:Label
+var preview_time:float=0.0
+var preview_rate:float=1.0
+var preview_running:bool=false
+var preview_done:bool=false
+var preview_notice:String=""
 var quality = Quality.new()
 var view_3d: Control
 var view_window: Window
@@ -169,6 +180,7 @@ func _ready() -> void:
 	_button(controls,"CARREGAR",_load)
 	_button(controls,"VOLTAR AO MENU",_close)
 	_button(controls,"3D / TV",_open_3d)
+	_button(controls,"PRÉVIA FÍSICA 3D (24 carros)",_open_physical_preview)
 	_button(controls,"ENGENHEIRO",_engineer_report)
 	_button(controls,"QUALIDADE",_quality_report)
 	_button(controls,"REPLAY",_replay_window)
@@ -255,6 +267,7 @@ func _bind_session() -> void:
 	pit_lap.max_value = int(k.state.race_laps)-1; pit_lap.value = 1
 	auto_pit.set_pressed_no_signal(bool(k.state.hyper_player_pit_auto)); pause_button.disabled = false; _redraw()
 func _process(delta: float) -> void:
+	_update_physical_preview(delta)
 	if not k.initialized: return
 	if running and not bool(k.state.finished):
 		accumulator = minf(accumulator + delta*speed,8.0)
@@ -600,3 +613,86 @@ func _replay_window()->void:
 		for item in copy.classification():lines.append("%s • V%d • %s • %d boxes" % [item.name,item.laps,item.tire,item.stops])
 		report.text="\n".join(lines)
 	_button(row,"RECONSTRUIR TICK",seek);dialog.close_requested.connect(dialog.queue_free);dialog.popup_centered();seek.call()
+
+## Separate controlled preview. Never replaces k, the official GP,
+## its queue, save path, strategy, career or replay anchors.
+func make_physical_preview(weather_text:String):
+	var s:Dictionary=Scenario.create("ITA",weather_text,2026,"Ferrari",false)
+	s.hyper3065_physics=true;s.hyper3065_shadow=true
+	s.hyper_strategy_auto=false;s.hyper_errors_enabled=false
+	s.hyper30651_contact_response=true;s.hyper30651_planar_response=true
+	if s.cars.size()!=24:return null
+	var candidate=Kernel.new()
+	if not candidate.initialize(s):return null
+	for i in range(24):
+		var car:Dictionary=candidate.state.cars[i]
+		var pair:int=i/2
+		car.dynamics.distance_mm=100000+pair*300000+(i%2)*2000
+		car.dynamics.distance_remainder=0;car.dynamics.speed_mm_s=40000
+		car.progress_units=int(int(car.dynamics.distance_mm)*PreviewVehicle.LAP_UNITS/int(candidate.state.lap_length_mm))
+		car.laps_done=0;car.racecraft.cooldown_until=1000;car.racecraft.lane="CENTER"
+		car.mega_30.lateral_mm=-1000 if i%2==0 else 1000
+		car.mega_30.lateral_velocity_mm_s=1000 if i%2==0 else -1000
+	return candidate
+
+func _open_physical_preview()->void:
+	if is_instance_valid(preview_window):return
+	var weather_text:String="Chuva intensa" if weather.selected==1 else "Seco"
+	preview_kernel=make_physical_preview(weather_text)
+	if preview_kernel==null:status.text="Falha ao preparar prévia física.";return
+	if not preview_kernel.step_tick():
+		status.text="Prévia física bloqueada: "+str(preview_kernel.live_contact_error_30651)
+		preview_kernel=null;return
+	preview_time=0.0;preview_rate=1.0;preview_running=true;preview_done=false;preview_notice=""
+	preview_window=Window.new();preview_window.title="APEX — PRÉVIA FÍSICA 3D | ITA | "+weather_text
+	preview_window.size=Vector2i(1100,700);add_child(preview_window)
+	var body:=VBoxContainer.new();body.set_anchors_and_offsets_preset(PRESET_FULL_RECT);preview_window.add_child(body)
+	_label(body,"Laboratório controlado: 24 carros, 30 ticks. Sem largada, boxes, carreira ou gravação. Não é um GP completo.",14)
+	var buttons:=HBoxContainer.new();body.add_child(buttons)
+	_button(buttons,"PAUSAR / RETOMAR",func(): 
+		if not preview_done:preview_running=not preview_running)
+	for rate in [1.0,2.0,5.0]:_button(buttons,str(int(rate))+"×",_preview_speed.bind(float(rate)))
+	for style in ["aerial","chase","trackside","director"]:_button(buttons,str(style).to_upper(),_preview_camera.bind(str(style)))
+	preview_label=_label(body,"",14)
+	preview_view=View3D.new();preview_view.size_flags_vertical=SIZE_EXPAND_FILL;body.add_child(preview_view)
+	preview_view.set_process(false)
+	for track in data.tracks:
+		if str(track.code)=="ITA":
+			preview_view.configure_profile(preview_kernel.state.track_profile,int(preview_kernel.state.lap_length_mm),str(track.name),data.teams,team_colors)
+			break
+	preview_window.close_requested.connect(_close_physical_preview)
+	preview_window.popup_centered()
+	_update_physical_preview(0.0)
+
+func _preview_speed(value:float)->void:preview_rate=value
+func _preview_camera(value:String)->void:
+	if is_instance_valid(preview_view):preview_view.camera_style=value
+
+func _close_physical_preview()->void:
+	preview_running=false;preview_done=true;preview_kernel=null
+	if is_instance_valid(preview_window):preview_window.queue_free()
+	preview_window=null;preview_view=null;preview_label=null
+
+func _update_physical_preview(delta:float)->void:
+	if preview_kernel==null or not is_instance_valid(preview_view):return
+	# Do not discard physics ticks at accelerated playback. Consume
+	# the previous interval before asking the independent kernel for
+	# the next one; cap catch-up after a long UI stall.
+	var render_delta:float=0.0
+	if preview_running and not preview_done:
+		render_delta=maxf(0.0,delta)
+		preview_time+=minf(render_delta,0.2)*preview_rate
+		while preview_time>=0.2:
+			if int(preview_kernel.state.tick)>=30:
+				preview_time=0.2;preview_running=false;preview_done=true;preview_notice="Prévia concluída.";break
+			if not preview_kernel.step_tick():
+				preview_time=0.2;preview_running=false;preview_done=true
+				preview_notice="Bloqueio físico: "+str(preview_kernel.live_contact_error_30651);break
+			preview_time-=0.2
+	var trace:Dictionary=preview_kernel.state[PlanarPreview.KEY].last
+	var selected:int=int(preview_kernel.state.cars[0].id)
+	if not preview_view.show_physical(preview_kernel.state.cars,trace,preview_time,selected,render_delta):
+		preview_running=false;preview_done=true;preview_notice="Trajetória indisponível: visualização interrompida."
+	var sample:Dictionary=PlanarPreview.sample_motion(trace,selected,preview_time)
+	var kmh:float=float(sample.get("vx_mm_s",0.0))*0.0036
+	preview_label.text="Tick %d/30 • %.3f s • %.1f km/h • %.0f× • %s" % [int(preview_kernel.state.tick),preview_time,kmh,preview_rate,preview_notice if not preview_notice.is_empty() else ("Reproduzindo" if preview_running else "Pausado")]
