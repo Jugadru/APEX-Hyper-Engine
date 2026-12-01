@@ -145,7 +145,7 @@ func check_persistent_kernel()->Dictionary:
 				completed+=1;total_ticks+=1
 				var live:Dictionary=k.state[L.KEY];var h:Dictionary=live.last
 				var parity:bool=k.sporting_hash()==twin.sporting_hash() and var_to_bytes(k.queue.export_state())==var_to_bytes(twin.queue.export_state()) and var_to_bytes(live)==var_to_bytes(twin.state[L.KEY])
-				var audit:bool=L.valid(live,k.state.cars,int(k.state.tick)) and h.actors.size()==n
+				var audit:bool=L.valid(live,k.state.cars,int(k.state.tick)) and h.actors.size()==n and L.motion_valid(h)
 				var physical:bool=true;var reaction:bool=false
 				var last_time:float=-1.0
 				for event in h.events:
@@ -171,6 +171,8 @@ func check_persistent_kernel()->Dictionary:
 					physical=physical and int(car.progress_units)==int(int(car.dynamics.distance_mm)*V.LAP_UNITS/int(k.state.lap_length_mm))
 					physical=physical and absi(int(car.dynamics.energy_301.residual_j))<=5 and float(a.v8_exact_j)<=int(a.v8_budget_j)+0.000001 and float(a.kers_exact_j)<=int(a.kers_budget_j)+0.000001
 					physical=physical and T.maneuver_exchange(a.maneuver_budget,float(a.y_mm)-float(a.start_y_mm),a)
+					var sample:Dictionary=L.sample_motion(h,id,0.2)
+					physical=physical and not sample.is_empty() and absf(float(sample.distance_mm)-float(car.dynamics.distance_mm)-float(now.position_fraction_mm))<0.000001 and absf(float(sample.y_mm)-float(now.y_mm))<0.000001
 				cumulative_input+=float(h.maneuver_input_j);cumulative_removed+=float(h.maneuver_removed_j);cumulative_loss+=float(h.dissipated_j)
 				var exchange:Dictionary=live.maneuver_exchange
 				var energy:bool=absf(float(exchange.input_j)-cumulative_input)<0.00001 and absf(float(exchange.removed_j)-cumulative_removed)<0.00001 and absf(float(live.dissipated_j)-cumulative_loss)<0.00001
@@ -232,6 +234,11 @@ func run()->void:
 				var ev:Dictionary=h.events[0]
 				ck(float(ev.time_s)>0.0 and float(ev.time_s)<0.2,"impact strictly inside real tick")
 				ck(ev.impulses.any(func(edge:Dictionary)->bool:return edge.axis=="vy_mm_s" and float(edge.impulse_ns)>0.0),"nonzero physical lateral impulse")
+				var trace_before:PackedByteArray=var_to_bytes(h)
+				var id:int=int(k.state.cars[0].id);var t:float=float(ev.time_s)
+				var prior:Dictionary=L.sample_motion(h,id,t-0.000001);var at:Dictionary=L.sample_motion(h,id,t)
+				ck(not prior.is_empty() and not at.is_empty() and absf(float(at.y_mm)-float(prior.y_mm))<0.002 and absf(float(at.vy_mm_s)-float(prior.vy_mm_s))>1.0,"visual collision velocity changes at event without teleport")
+				ck(var_to_bytes(h)==trace_before,"visual sampling is read only")
 			ck(absf(float(h.energy_before_j)+float(h.external_work_j)-float(h.energy_after_j)-float(h.dissipated_j))<0.00001,"total planar energy balance")
 			ck(absf(float(h.momentum_y_after)-float(h.momentum_y_before)-float(h.external_iy))<0.0001,"lateral momentum balance")
 			var work:float=0.0
@@ -343,6 +350,14 @@ func run()->void:
 		ck(absf(float(cap.result.travel_mm)-21195.0)<0.000001 and float(cap.result.speed_mm_s)==106000.0,"physical cap piecewise displacement")
 		ck(not ce.is_empty() and ce.governor_j==7420 and absi(int(ce.residual_j))<=5,"governor separate from engine and brake work")
 		ck(solved.state.last.boundary_hits.size()==2,"both hard endpoint events recorded")
+		var h:Dictionary=solved.state.last
+		var before_stop:Dictionary=L.sample_motion(h,0,0.05)
+		var after_stop:Dictionary=L.sample_motion(h,0,0.15)
+		ck(L.motion_valid(h) and absf(float(before_stop.distance_mm)-100037.5)<0.000001 and absf(float(before_stop.vx_mm_s)-500.0)<0.000001,"visual sample follows braking parabola")
+		ck(absf(float(after_stop.distance_mm)-100050.0)<0.000001 and float(after_stop.vx_mm_s)==0.0,"visual sample stays stopped")
+		ck(L.sample_motion(h,0,-0.001).is_empty() and L.sample_motion(h,0,0.201).is_empty(),"visual trace never extrapolates")
+		var bad_trace:Dictionary=h.duplicate(true);bad_trace.intervals[0].motion[0].ax_mm_s2+=100.0
+		ck(not L.motion_valid(bad_trace),"altered visual acceleration rejected")
 	# Controlled actual adapter path: limited lateral free force with
 	# unchanged 4000 N rear drive, already reserved corner force.
 	var maneuver:Array=[]

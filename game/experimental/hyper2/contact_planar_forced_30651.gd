@@ -342,7 +342,7 @@ static func lateral_speed_event(rows:Array,remaining:float)->float:
 		if t>TE and t<next:next=t
 	return next
 
-static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:bool=false,lateral_bounded:bool=false)->Dictionary:
+static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:bool=false,lateral_bounded:bool=false,trace_motion:bool=false)->Dictionary:
 	if input.size()<2 or input.size()>24:return {"status":"INVALID_INPUT"}
 	var rows:Array=[];var seen:Dictionary={};var ledger:Dictionary={}
 	var net_x:float=0.0;var net_y:float=0.0
@@ -413,6 +413,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 		if lateral_bounded:dt=minf(dt,lateral_speed_event(rows,remaining))
 		if dt<=TE or not clear_segment(rows,dt):return {"status":"UNRESOLVED_CONTINUOUS_GEOMETRY"}
 		var interval_work:float=0.0;var interval_reaction:float=0.0
+		var motion:Dictionary={}
 		for a in rows:
 			var vx:float=float(a.vx_mm_s);var vy:float=float(a.vy_mm_s)
 			var ax:float=float(a.ax_mm_s2);var ay:float=float(a.ay_mm_s2)
@@ -430,6 +431,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 			if lateral_bounded and absf(absf(end_y)-1400.0)<=KKT:
 				end_y=signf(end_y)*1400.0
 				if absf(end_y-vy)>VE:lateral_hits.append({"id":int(a.id),"time_s":elapsed+dt,"speed_mm_s":end_y})
+			if trace_motion:motion[int(a.id)]={"x_mm":float(a.x_mm),"y_mm":float(a.y_mm),"vx_mm_s":vx,"vy_mm_s":vy,"ax_mm_s2":ax,"ay_mm_s2":ay}
 			var dx:float=travel(vx,ax,dt);var dy:float=travel(vy,ay,dt)
 			var m:int=int(a.mass_kg);var fx:float=float(a.free_ax_mm_s2);var fy:float=float(a.free_ay_mm_s2)
 			var ext:float=m*(fx*dx+fy*dy)/1000000.0
@@ -487,6 +489,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 		if absf(interval_reaction)>0.00001:return {"status":"REACTION_WORK_FAILURE"}
 		work+=interval_work;reaction_work+=interval_reaction
 		intervals.append({"start_s":elapsed,"end_s":elapsed+dt,"reactions":f.reactions,"external_work_j":interval_work,"reaction_work_j":interval_reaction,"boundary_forces_n":f.boundaries,"wall_forces_n":f.wall_forces,"lateral_limit_forces_n":f.lateral_forces})
+		if trace_motion:intervals[-1].motion=motion
 		elapsed=DT if dt==remaining else elapsed+dt
 	var final:Dictionary=M.totals(rows)
 	var max_actor:float=0.0;var ix:float=0.0;var iy:float=0.0;var cw:float=0.0
