@@ -57,6 +57,37 @@ func run()->void:
 	var corner:Array=[actor(1,700,0,0,45000,0,0,1000),actor(2,700,5000,1800,35000,0,0,-1000)]
 	ck(F.step(corner).status=="UNSUPPORTED_CORNER_NORMAL","accelerated corner fails explicitly")
 	ck(F.step([actor(1,700,0,0,40000,0,0,0),actor(2,700,0,1799,40000,0,0,0)]).status=="INITIAL_PENETRATION","initial overlap rejected")
+	# E4B1: longitudinal velocity bounds as chronological external
+	# reactions, independent from the previous strict reject path.
+	var stop:Array=[actor(1,700,0,0,1000,0,-10000,0),actor(2,700,100000,0,40000,0,0,0)]
+	var stop_bytes:PackedByteArray=var_to_bytes(stop)
+	ck(F.step(stop).status=="UNSUPPORTED_SPEED_BOUNDARY","legacy strict domain preserved")
+	h=F.step(stop,false,true)
+	ck(h.status=="NO_CONTACT","bounded braking stop "+str(h.status))
+	if h.status=="NO_CONTACT":
+		ck(absf(float(h.actors[0].x_mm)-50.0)<0.000001 and float(h.actors[0].vx_mm_s)==0.0,"analytic stop displacement and velocity")
+		ck(h.boundary_hits.size()==1 and absf(float(h.boundary_hits[0].time_s)-0.1)<0.000000000001,"stop occurs inside tick")
+		ck(absf(float(h.boundary_work_j))<0.000001 and absf(float(h.boundary_ix_ns)-700.0)<0.000001,"stationary reaction impulse without work")
+		ck(h.intervals.size()==2 and absf(float(h.intervals[-1].boundary_forces_n[1])-7000.0)<0.000001,"sustained nonreverse reaction")
+	ck(var_to_bytes(stop)==stop_bytes,"bounded input immutable")
+	var cap:Array=[actor(1,700,0,0,105000,0,10000,0),actor(2,700,100000,0,40000,0,0,0)]
+	h=F.step(cap,false,true)
+	ck(h.status=="NO_CONTACT","maximum speed event "+str(h.status))
+	if h.status=="NO_CONTACT":
+		ck(absf(float(h.actors[0].x_mm)-21150.0)<0.000001 and float(h.actors[0].vx_mm_s)==106000.0,"analytic cap displacement")
+		ck(absf(float(h.boundary_work_j)+74200.0)<0.00001 and absf(float(h.boundary_ix_ns)+700.0)<0.000001,"governor external work and impulse")
+		ck(h.boundary_hits.size()==1 and absf(float(h.boundary_hits[0].time_s)-0.1)<0.000000000001,"cap event chronology")
+	# A touching stopped pair with asymmetric inward free acceleration
+	# needs coupled normal and boundary reactions, not a sequential clip.
+	var held:Array=[actor(1,700,0,0,0,0,1000,0),actor(2,700,5000,0,0,0,-3000,0)]
+	h=F.step(held,false,true)
+	ck(h.status=="CONTACT","coupled zero-speed face "+str(h.status))
+	if h.status=="CONTACT":
+		ck(absf(float(h.actors[0].vx_mm_s))<0.000001 and absf(float(h.actors[1].vx_mm_s))<0.000001,"both actors remain stopped")
+		ck(absf(float(h.boundary_ix_ns)-280.0)<0.000001 and absf(float(h.boundary_work_j))<0.00001,"coupled reaction external balance")
+		ck(absf(float(h.intervals[0].reactions[0].force_n)-700.0)<0.000001,"coupled contact force")
+		var perm:Array=[held[1],held[0]]
+		ck(var_to_bytes(F.step(perm,false,true))==var_to_bytes(h),"bounded canonical input order")
 	var cases:int=0;var passed:int=0;var max_error:float=0.0;var max_force:float=0.0
 	for ma in [641,700,787]:
 		for mb in [641,700,787]:
