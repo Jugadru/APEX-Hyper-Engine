@@ -118,3 +118,16 @@ static func maneuver_work(budget:Dictionary,displacement_mm:float,work_j:float)-
 	if budget.is_empty() or not is_finite(displacement_mm) or not is_finite(work_j) or absf(displacement_mm)>280.000001:return false
 	var expected:float=float(budget.force_n)*displacement_mm/1000.0
 	return absf(expected-work_j)<=0.00001 and absf(work_j)<=float(budget.work_upper_j)+0.00001
+
+## E4C2B: gross mechanical exchange certificate. A negative contribution
+## is removed mechanical energy, not a claim of tyre heat or regeneration.
+static func maneuver_exchange(budget:Dictionary,displacement_mm:float,ledger:Dictionary)->bool:
+	for key in ["external_y_work_j","lateral_path_mm","lateral_input_j","lateral_removed_j"]:
+		if typeof(ledger.get(key))!=TYPE_FLOAT or not is_finite(float(ledger[key])):return false
+	if not maneuver_work(budget,displacement_mm,float(ledger.external_y_work_j)):return false
+	var path:float=float(ledger.lateral_path_mm)
+	var supplied:float=float(ledger.lateral_input_j);var removed:float=float(ledger.lateral_removed_j)
+	if path<0.0 or path>280.000001 or path+0.000001<absf(displacement_mm) or supplied<0.0 or removed<0.0:return false
+	if absf(supplied-removed-float(ledger.external_y_work_j))>0.00001:return false
+	if absf(supplied+removed-absf(float(budget.force_n))*path/1000.0)>0.00001:return false
+	return supplied+removed<=float(budget.work_upper_j)+0.00001

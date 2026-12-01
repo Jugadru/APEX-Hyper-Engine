@@ -207,11 +207,21 @@ func run()->void:
 			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered grip force rejected")
 			bad=wall.state[L.KEY].duplicate(true);bad.last.maneuver_work_upper_j+=1.0
 			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered grip work envelope rejected")
+			ck(h.has_all(["maneuver_input_j","maneuver_removed_j"]) and wall.state[L.KEY].has("maneuver_exchange"),"live gross energy audit")
+			ck(absf(float(h.maneuver_input_j)-float(h.maneuver_removed_j)-float(h.actuator_work_j))<0.00001,"live gross energy closure")
+			bad=wall.state[L.KEY].duplicate(true);bad.last.actors[int(car.id)].lateral_input_j+=1.0
+			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered actor gross work rejected")
+			bad=wall.state[L.KEY].duplicate(true);bad.maneuver_exchange.removed_j+=1.0
+			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered cumulative exchange rejected")
 			var replay=K.new()
 			ck(replay.restore(bytes_to_var(var_to_bytes(wall.checkpoint()))) and replay.sporting_hash()==wall.sporting_hash(),"real boundary checkpoint restore")
 			if replay.initialized:
 				var first:bool=wall.step_tick();var second:bool=replay.step_tick()
 				ck(first and second and wall.sporting_hash()==replay.sporting_hash(),"real boundary next tick replay "+str(wall.live_contact_error_30651))
+				if first and second:
+					var sum:Dictionary=wall.state[L.KEY].maneuver_exchange
+					var latest:Dictionary=wall.state[L.KEY].last
+					ck(absf(float(sum.input_j)-float(h.maneuver_input_j)-float(latest.maneuver_input_j))<0.00001 and absf(float(sum.removed_j)-float(h.maneuver_removed_j)-float(latest.maneuver_removed_j))<0.00001,"two-tick gross totals")
 	# Independent real-plan settlement contract at both hard endpoints.
 	# These prepared plans are controlled fixtures, not a full race stop.
 	var endpoint:Array=[]
@@ -251,5 +261,23 @@ func run()->void:
 	ck(var_to_bytes(maneuver)==unchanged,"maneuver adapter input immutable")
 	maneuver[0].plan.erase("wheel_state")
 	ck(L.solve(maneuver,L.initial(),5000000,1).status=="INVALID_PLANAR_TYRE_BUDGET","missing prepared axle state rejects instead of bypass")
+	# Controlled adapter reverses lateral direction without spending
+	# any V8/KERS energy. The previous checkpoint has signed work only.
+	var reversal:Array=[]
+	for i in range(2):
+		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":40000,"next_speed":40000,"unclamped_speed":40000,"braking":false,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":0,"proposal_n":0,"force_n":0,"acceleration_mm_s2":0,"share":0,"v8_budget":0,"kers_budget":0,"brake_force":0,"wheel_state":synthetic_wheels()}
+		reversal.append({"id":i,"distance_mm":100000+i*100000,"distance_remainder":0,"speed_mm_s":40000,"lateral_mm":0,"lateral_velocity_mm_s":-1000 if i==0 else 0,"lateral_goal_mm":2200 if i==0 else 0,"plan":plan})
+	var legacy:Dictionary=L.initial()
+	legacy.actuator_work_j=123.0
+	solved=L.solve(reversal,legacy,5000000,9)
+	ck(solved.status=="PASS","actual adapter gross reversal "+str(solved.status))
+	if solved.status=="PASS":
+		var h:Dictionary=solved.state.last;var a:Dictionary=h.actors[0];var exchange:Dictionary=solved.state.maneuver_exchange
+		ck(absf(float(a.lateral_input_j)-686.0)<0.00001 and absf(float(a.lateral_removed_j)-350.0)<0.00001,"independent gross reversal energy")
+		ck(absf(float(a.lateral_path_mm)-123.33333333333333)<0.000001 and absf(float(a.y_mm)-40.0)<0.000001,"reversal path exceeds net displacement")
+		ck(exchange.first_tick==9 and exchange.baseline_net_j==123.0 and absf(float(solved.state.actuator_work_j)-459.0)<0.00001,"legacy net baseline without fabricated gross history")
+		ck(float(a.v8_exact_j)==0.0 and float(a.kers_exact_j)==0.0,"lateral exchange not charged to longitudinal sources")
+		var altered:Dictionary=a.duplicate(true);altered.lateral_path_mm=absf(float(a.y_mm))
+		ck(not T.maneuver_exchange(a.maneuver_budget,float(a.y_mm),altered),"net-only path substitution rejected")
 	print("HYPER30651_LIVE_PLANAR "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_opt_in_planar_controlled_track","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)

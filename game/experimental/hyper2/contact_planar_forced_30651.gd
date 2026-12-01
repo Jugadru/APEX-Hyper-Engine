@@ -355,7 +355,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 	rows.sort_custom(func(a:Dictionary,b:Dictionary)->bool:return int(a.id)<int(b.id))
 	for a in rows:
 		net_x+=int(a.mass_kg)*float(a.free_ax_mm_s2);net_y+=int(a.mass_kg)*float(a.free_ay_mm_s2)
-		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0,"external_x_work_j":0.0,"external_y_work_j":0.0,"contact_x_work_j":0.0,"contact_y_work_j":0.0,"min_y_mm":float(a.y_mm),"max_y_mm":float(a.y_mm),"boundary_work_j":0.0,"boundary_ix_ns":0.0,"wall_impact_iy_ns":0.0,"wall_impact_work_j":0.0,"wall_reaction_iy_ns":0.0,"wall_reaction_work_j":0.0,"lateral_limit_work_j":0.0,"lateral_limit_iy_ns":0.0}
+		ledger[a.id]={"initial_energy_j":P.energy(a),"initial_vx":float(a.vx_mm_s),"initial_vy":float(a.vy_mm_s),"external_work_j":0.0,"contact_work_j":0.0,"contact_ix_ns":0.0,"contact_iy_ns":0.0,"external_x_work_j":0.0,"external_y_work_j":0.0,"lateral_path_mm":0.0,"lateral_input_j":0.0,"lateral_removed_j":0.0,"contact_x_work_j":0.0,"contact_y_work_j":0.0,"min_y_mm":float(a.y_mm),"max_y_mm":float(a.y_mm),"boundary_work_j":0.0,"boundary_ix_ns":0.0,"wall_impact_iy_ns":0.0,"wall_impact_work_j":0.0,"wall_reaction_iy_ns":0.0,"wall_reaction_work_j":0.0,"lateral_limit_work_j":0.0,"lateral_limit_iy_ns":0.0}
 	for i in range(rows.size()):
 		for j in range(i+1,rows.size()):
 			var eps:float=GE if continuous else 0.0
@@ -449,6 +449,20 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 			var l:Dictionary=ledger[a.id]
 			l.external_work_j+=ext;l.contact_work_j+=react
 			l.external_x_work_j+=m*fx*dx/1000000.0;l.external_y_work_j+=m*fy*dy/1000000.0
+			# Split mechanical work at a velocity zero inside each
+			# continuous interval. An impulse has no travel and does
+			# not enter the actuator ledger.
+			var path:float=absf(dy)
+			if ay!=0.0:
+				var reversal:float=-vy/ay
+				if reversal>0.0 and reversal<dt:
+					var first:float=travel(vy,ay,reversal)
+					path=absf(first)+absf(dy-first)
+			var signed_work:float=m*fy*dy/1000000.0
+			var absolute_work:float=m*absf(fy)*path/1000000.0
+			l.lateral_path_mm+=path
+			l.lateral_input_j+=maxf(0.0,(absolute_work+signed_work)*0.5)
+			l.lateral_removed_j+=maxf(0.0,(absolute_work-signed_work)*0.5)
 			l.contact_x_work_j+=m*(ax-fx-ba)*dx/1000000.0;l.contact_y_work_j+=m*(ay-fy-wa-la)*dy/1000000.0
 			l.lateral_limit_work_j+=lw;l.lateral_limit_iy_ns+=li
 			lateral_work+=lw;lateral_iy+=li
@@ -480,6 +494,7 @@ static func step(input:Array,continuous:bool=false,bounded:bool=false,walled:boo
 		var l:Dictionary=ledger[a.id];var m:int=int(a.mass_kg)
 		var err:float=absf(P.energy(a)-float(l.initial_energy_j)-float(l.external_work_j)-float(l.contact_work_j)-float(l.boundary_work_j)-float(l.wall_impact_work_j)-float(l.wall_reaction_work_j)-float(l.lateral_limit_work_j))
 		max_actor=maxf(max_actor,err)
+		if float(l.lateral_path_mm)>1400.0*DT+GE or absf(float(l.lateral_input_j)-float(l.lateral_removed_j)-float(l.external_y_work_j))>0.00001 or absf(float(l.lateral_input_j)+float(l.lateral_removed_j)-m*absf(float(a.free_ay_mm_s2))*float(l.lateral_path_mm)/1000000.0)>0.00001:return {"status":"LATERAL_GROSS_WORK_FAILURE"}
 		if absf(float(l.external_x_work_j)+float(l.external_y_work_j)-float(l.external_work_j))>0.00001 or absf(float(l.contact_x_work_j)+float(l.contact_y_work_j)-float(l.contact_work_j))>0.00001:return {"status":"AXIS_WORK_FAILURE"}
 		if absf(m*(pow(float(a.vx_mm_s),2)-pow(float(l.initial_vx),2))/2000000.0-float(l.external_x_work_j)-float(l.contact_x_work_j)-float(l.boundary_work_j))>0.00001 or absf(m*(pow(float(a.vy_mm_s),2)-pow(float(l.initial_vy),2))/2000000.0-float(l.external_y_work_j)-float(l.contact_y_work_j)-float(l.wall_impact_work_j)-float(l.wall_reaction_work_j)-float(l.lateral_limit_work_j))>0.00001:return {"status":"AXIS_ENERGY_FAILURE"}
 		if err>0.00001 or absf(m*(float(a.vx_mm_s)-float(l.initial_vx)-float(a.free_ax_mm_s2)*DT)/1000.0-float(l.contact_ix_ns)-float(l.boundary_ix_ns))>0.000001 or absf(m*(float(a.vy_mm_s)-float(l.initial_vy)-float(a.free_ay_mm_s2)*DT)/1000.0-float(l.contact_iy_ns)-float(l.wall_impact_iy_ns)-float(l.wall_reaction_iy_ns)-float(l.lateral_limit_iy_ns))>0.000001:return {"status":"ACTOR_BALANCE_FAILURE"}

@@ -229,6 +229,32 @@ func run()->void:
 					if ok:wall_pass+=1
 					else:failures.append("wall matrix "+str([mass,direction,speed,accel,out.status]))
 	ck(wall_cases==36 and wall_pass==wall_cases,"complete wall parameter matrix")
+	# E4C2B: equal positive/negative mechanical work cannot disappear
+	# just because the endpoint displacement and net work are zero.
+	var reversal_cases:int=0;var reversal_pass:int=0
+	for mass in [641,700,787]:
+		for direction in [-1,1]:
+			for speed in [200,500,700]:
+				var rows:Array=[actor(1,mass,0,0,40000,-direction*speed,0,direction*speed*10),actor(2,700,100000,0,40000,0,0,0)]
+				var out:Dictionary=F.step(rows,false,true,true,true)
+				var ok:bool=out.status=="NO_CONTACT"
+				if ok:
+					var l:Dictionary=out.ledger[1]
+					var expected:float=0.5*mass*speed*speed/1000000.0
+					ok=absf(float(out.actors[0].y_mm))<0.000001 and absf(float(l.external_y_work_j))<0.00001
+					ok=ok and absf(float(l.lateral_path_mm)-speed*0.1)<0.000001 and absf(float(l.lateral_input_j)-expected)<0.00001 and absf(float(l.lateral_removed_j)-expected)<0.00001
+					rows.reverse();ok=ok and var_to_bytes(out)==var_to_bytes(F.step(rows,false,true,true,true))
+				reversal_cases+=1
+				if ok:reversal_pass+=1
+				else:failures.append("gross reversal matrix "+str([mass,direction,speed,out.status]))
+	ck(reversal_cases==18 and reversal_pass==reversal_cases,"complete gross lateral reversal matrix")
+	# The wall impulse removes kinetic energy but must not be assigned
+	# to the free actuator. Constant 1000 mm/s hits at 0.1 s.
+	var pure_wall:Array=[actor(1,700,0,2100,40000,1000,0,0),actor(2,700,100000,0,40000,0,0,0)]
+	h=F.step(pure_wall,false,true,true,true)
+	ck(h.status=="CONTACT","gross work isolated wall "+str(h.status))
+	if h.status=="CONTACT":
+		ck(absf(float(h.ledger[1].lateral_path_mm)-100.0)<0.000001 and float(h.ledger[1].lateral_input_j)==0.0 and float(h.ledger[1].lateral_removed_j)==0.0 and absf(float(h.dissipated_j)-350.0)<0.00001,"wall energy excluded from actuator")
 	var cases:int=0;var passed:int=0;var max_error:float=0.0;var max_force:float=0.0
 	for ma in [641,700,787]:
 		for mb in [641,700,787]:
@@ -258,5 +284,5 @@ func run()->void:
 						if ok:passed+=1
 						else:failures.append("matrix "+str([ma,mb,axis,direction,accel,out.status]))
 	ck(cases==108 and passed==cases,"complete accelerated contact matrix")
-	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"lateral_cap_cases":cap_cases,"lateral_cap_pass":cap_pass,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
+	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"lateral_cap_cases":cap_cases,"lateral_cap_pass":cap_pass,"reversal_cases":reversal_cases,"reversal_pass":reversal_pass,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)

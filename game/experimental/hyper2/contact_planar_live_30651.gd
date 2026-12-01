@@ -16,10 +16,10 @@ static func initial()->Dictionary:
 static func number(v:Variant)->bool:
 	return typeof(v)==TYPE_FLOAT and is_finite(float(v))
 static func valid(s:Variant,roster:Array,tick:int)->bool:
-	if not s is Dictionary or s.size()!=6 or not s.has_all(initial().keys()):return false
+	if not s is Dictionary or s.size() not in [6,7] or not s.has_all(initial().keys()) or (s.size()==7 and not s.has("maneuver_exchange")):return false
 	if typeof(s.schema)!=TYPE_INT or s.schema!=SCHEMA or typeof(s.impacts)!=TYPE_INT or s.impacts<0 or not number(s.dissipated_j) or float(s.dissipated_j)< -0.000001 or not number(s.actuator_work_j):return false
 	if not s.actors is Dictionary or not s.last is Dictionary:return false
-	if s.actors.is_empty():return s.last.is_empty() and s.impacts==0 and s.dissipated_j==0.0 and s.actuator_work_j==0.0
+	if s.actors.is_empty():return not s.has("maneuver_exchange") and s.last.is_empty() and s.impacts==0 and s.dissipated_j==0.0 and s.actuator_work_j==0.0
 	if s.actors.size()!=roster.size() or s.last.get("tick",-1)!=tick or not s.last.get("actors") is Dictionary or s.last.actors.size()!=roster.size() or not s.last.get("events") is Array:return false
 	for key in ["external_work_j","actuator_work_j","dissipated_j","energy_before_j","energy_after_j","momentum_x_before","momentum_x_after","momentum_y_before","momentum_y_after","external_ix","external_iy"]:
 		if not number(s.last.get(key)):return false
@@ -66,6 +66,17 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 	var grip_count:int=0;var grip_upper:float=0.0;var grip_work:float=0.0
 	if grip_audit:
 		if not new_audit or not lateral_audit or typeof(s.last.get("grip_limited_actors"))!=TYPE_INT or not number(s.last.get("maneuver_work_upper_j")):return false
+	var exchange_audit:bool=s.has("maneuver_exchange") or s.last.has("maneuver_input_j") or s.last.has("maneuver_removed_j")
+	var supplied:float=0.0;var removed:float=0.0
+	if exchange_audit:
+		if not grip_audit or not number(s.last.get("maneuver_input_j")) or not number(s.last.get("maneuver_removed_j")):return false
+		var exchange:Variant=s.get("maneuver_exchange")
+		if not exchange is Dictionary or exchange.size()!=4 or not exchange.has_all(["first_tick","baseline_net_j","input_j","removed_j"]):return false
+		if typeof(exchange.first_tick)!=TYPE_INT or int(exchange.first_tick)<1 or int(exchange.first_tick)>tick:return false
+		for key in ["baseline_net_j","input_j","removed_j"]:
+			if not number(exchange[key]):return false
+		if float(exchange.input_j)<0.0 or float(exchange.removed_j)<0.0:return false
+		if absf(float(exchange.baseline_net_j)+float(exchange.input_j)-float(exchange.removed_j)-float(s.actuator_work_j))>0.00001:return false
 	for car in roster:
 		var id:int=int(car.id)
 		var x:Variant=s.actors.get(id)
@@ -95,7 +106,16 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 			if not Tyres.maneuver_work(rebuilt,float(x.y_mm)-y,float(report.external_y_work_j)):return false
 			grip_count+=1 if bool(rebuilt.limited) else 0
 			grip_upper+=float(rebuilt.work_upper_j);grip_work+=float(report.external_y_work_j)
+			if exchange_audit:
+				if not Tyres.maneuver_exchange(rebuilt,float(x.y_mm)-y,report):return false
+				supplied+=float(report.lateral_input_j);removed+=float(report.lateral_removed_j)
 	if grip_audit and (grip_count!=int(s.last.grip_limited_actors) or absf(grip_upper-float(s.last.maneuver_work_upper_j))>0.00001 or absf(grip_work-float(s.last.actuator_work_j))>0.00001):return false
+	if exchange_audit:
+		if absf(supplied-float(s.last.maneuver_input_j))>0.00001 or absf(removed-float(s.last.maneuver_removed_j))>0.00001:return false
+		if absf(supplied-removed-float(s.last.actuator_work_j))>0.00001:return false
+		var exchange:Dictionary=s.maneuver_exchange
+		if float(exchange.input_j)+0.00001<supplied or float(exchange.removed_j)+0.00001<removed:return false
+		if int(exchange.first_tick)==tick and (absf(float(exchange.input_j)-supplied)>0.00001 or absf(float(exchange.removed_j)-removed)>0.00001):return false
 	return true
 static func fail(status:String)->Dictionary:
 	return {"status":status}
@@ -201,6 +221,7 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
 	var next:Dictionary={};var settled:Dictionary={};var history_actors:Dictionary={};var actuator:float=0.0
 	var grip_count:int=0;var grip_upper:float=0.0
+	var supplied:float=0.0;var removed:float=0.0
 	for row in report.actors:
 		var id:int=int(row.id);var start:Dictionary=starts[id];var entry:Dictionary=by_id[id];var plan:Dictionary=effective[id];var ledger:Dictionary=report.ledger[id]
 		if float(ledger.min_y_mm)< -2200.0-F.GE or float(ledger.max_y_mm)>2200.0+F.GE or absf(float(row.y_mm))>2200.0:return fail("UNRESOLVED_LATERAL_TRACK_BOUNDARY")
@@ -212,7 +233,8 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		if travel<0.0 or travel>upper or whole<0 or absf(rounding)>int(plan.mass_kg)*travel/1000000.0+0.000001:return fail("PLANAR_FORCE_ROUNDING_FAILURE")
 		var result:Dictionary={"start_speed_mm_s":float(start.vx_mm_s),"start_distance_mm":int(entry.distance_mm),"travel_mm":travel,"speed_mm_s":vx,"distance_delta_mm":whole,"distance_remainder":floori(xf*1000.0),"accel_mm_s2":float(row.ax_mm_s2),"contact_work_j":float(ledger.contact_x_work_j),"boundary_work_j":float(ledger.boundary_work_j),"force_rounding_work_j":rounding,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		var grip:Dictionary=grip_budgets[id]
-		if not Tyres.maneuver_work(grip,float(row.y_mm)-float(start.y_mm),float(ledger.external_y_work_j)):return fail("PLANAR_TYRE_WORK_FAILURE")
+		if not Tyres.maneuver_exchange(grip,float(row.y_mm)-float(start.y_mm),ledger):return fail("PLANAR_TYRE_WORK_FAILURE")
+		supplied+=float(ledger.lateral_input_j);removed+=float(ledger.lateral_removed_j)
 		if V.contact_energy(plan,result).is_empty():return fail("UNSUPPORTED_PLANAR_WHEEL_WORK_BUDGET")
 		next[id]={"position_fraction_mm":xf,"speed_fraction_mm_s":vf,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		settled[id]={"plan":plan,"result":result}
@@ -227,6 +249,12 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		audit.v8_budget_j=int(plan.v8_budget);audit.kers_budget_j=int(plan.kers_budget)
 		history_actors[id]=audit
 		actuator+=float(ledger.external_y_work_j)
-	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j)+float(report.lateral_limit_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"lateral_limit_work_j":float(report.lateral_limit_work_j),"lateral_limit_iy_ns":float(report.lateral_limit_iy_ns),"lateral_limit_hits":report.lateral_limit_hits,"actuator_work_j":actuator,"grip_limited_actors":grip_count,"maneuver_work_upper_j":grip_upper,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+(float(report.wall_iy_ns)+float(report.lateral_limit_iy_ns))*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
+	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j)+float(report.lateral_limit_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"lateral_limit_work_j":float(report.lateral_limit_work_j),"lateral_limit_iy_ns":float(report.lateral_limit_iy_ns),"lateral_limit_hits":report.lateral_limit_hits,"actuator_work_j":actuator,"grip_limited_actors":grip_count,"maneuver_work_upper_j":grip_upper,"maneuver_input_j":supplied,"maneuver_removed_j":removed,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+(float(report.wall_iy_ns)+float(report.lateral_limit_iy_ns))*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
 	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":history,"impacts":int(s.impacts)+report.events.size(),"dissipated_j":float(s.dissipated_j)+float(report.dissipated_j),"actuator_work_j":float(s.actuator_work_j)+actuator}
+	# Preserve earlier signed work as a migration baseline. Gross
+	# exchange before the first certified tick is unknown, not invented.
+	var exchange:Dictionary=s.get("maneuver_exchange",{"first_tick":tick,"baseline_net_j":float(s.actuator_work_j),"input_j":0.0,"removed_j":0.0}).duplicate(true)
+	exchange.input_j+=supplied;exchange.removed_j+=removed
+	if absf(supplied-removed-actuator)>0.00001 or absf(float(exchange.baseline_net_j)+float(exchange.input_j)-float(exchange.removed_j)-float(updated.actuator_work_j))>0.00001:return fail("PLANAR_GROSS_WORK_FAILURE")
+	updated.maneuver_exchange=exchange
 	return {"status":"PASS","settled":settled,"state":updated}
