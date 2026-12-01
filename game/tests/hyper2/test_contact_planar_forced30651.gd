@@ -9,7 +9,130 @@ func ck(ok:bool,label:String)->void:
 func _initialize()->void:call_deferred("run")
 func actor(id:int,m:int,x:float,y:float,vx:float,vy:float,ax:float,ay:float)->Dictionary:
 	return {"id":id,"mass_kg":m,"x_mm":x,"y_mm":y,"vx_mm_s":vx,"vy_mm_s":vy,"free_ax_mm_s2":ax,"free_ay_mm_s2":ay}
+# E4C3A: an independent prefix-momentum oracle for a compressed
+# chain. Monotonically descending free acceleration guarantees that
+# every face is active; no fitted reference values from the solver.
+func chain_case(n:int,axis:String,direction:int,scale:int,mixed:bool)->bool:
+	var rows:Array=[];var mass_sum:int=0;var weighted:float=0.0
+	for i in range(n):
+		var mass:int=[641,700,787][i%3] if mixed else 700
+		var accel:float=direction*scale*(float(n-1)/2.0-i)/maxi(1,n-1)
+		var x:float=direction*i*5000.0 if axis=="X" else 0.0
+		var y:float=direction*(i-1)*1800.0 if axis=="Y" else 0.0
+		# Reverse the IDs relative to the geometric sequence.
+		rows.append(actor(n-i,mass,x,y,40000,0,accel if axis=="X" else 0.0,accel if axis=="Y" else 0.0))
+		mass_sum+=mass;weighted+=mass*accel
+	var common:float=weighted/mass_sum
+	var original:PackedByteArray=var_to_bytes(rows)
+	var out:Dictionary=F.step(rows,false,true,true,true)
+	if out.status!="CONTACT":return false
+	if not out.events.is_empty() or out.intervals.size()!=1 or out.intervals[0].reactions.size()!=n-1:return false
+	var by_id:Dictionary={}
+	for row in out.actors:by_id[int(row.id)]=row
+	var prefix:float=0.0
+	var key:String="vx_mm_s" if axis=="X" else "vy_mm_s"
+	var pos:String="x_mm" if axis=="X" else "y_mm"
+	var free_key:String="free_ax_mm_s2" if axis=="X" else "free_ay_mm_s2"
+	var start_v:float=40000.0 if axis=="X" else 0.0
+	for i in range(n):
+		var old:Dictionary=rows[i];var now:Dictionary=by_id[int(old.id)]
+		if absf(float(now[key])-start_v-common*0.2)>0.000001 or absf(float(now[pos])-float(old[pos])-start_v*0.2-common*0.02)>0.000001:return false
+		prefix+=int(old.mass_kg)*(float(old[free_key])-common)*direction/1000.0
+		if i<n-1:
+			var expected:float=prefix;var found:bool=false
+			for edge in out.intervals[0].reactions:
+				if mini(int(edge.a_id),int(edge.b_id))==n-i-1 and maxi(int(edge.a_id),int(edge.b_id))==n-i:
+					found=str(edge.axis)==key and expected>0.0 and absf(float(edge.force_n)-expected)<0.000001
+			if not found:return false
+	if absf(prefix)>0.000001 or absf(float(out.dissipated_j))>0.000001 or absf(float(out.reaction_work_j))>0.00001:return false
+	if var_to_bytes(rows)!=original:return false
+	rows.reverse()
+	return var_to_bytes(F.step(rows,false,true,true,true))==var_to_bytes(out)
+
+func check_accelerated_graphs()->Dictionary:
+	var cases:int=0;var passed:int=0
+	for n in [3,24]:
+		for direction in [-1,1]:
+			for scale in [1000,2000,4000]:
+				for mixed in [false,true]:
+					var ok:bool=chain_case(n,"X",direction,scale,mixed)
+					cases+=1
+					if ok:passed+=1
+					else:failures.append("accelerated longitudinal chain "+str([n,direction,scale,mixed]))
+	# The fixed lateral centre corridor admits a three-car chain,
+	# not 24 side-by-side bodies. Exercise both signs and mixed masses.
+	for direction in [-1,1]:
+		for scale in [1000,2000,4000]:
+			for mixed in [false,true]:
+				var ok:bool=chain_case(3,"Y",direction,scale,mixed)
+				cases+=1
+				if ok:passed+=1
+				else:failures.append("accelerated lateral chain "+str([direction,scale,mixed]))
+	ck(cases==36 and passed==cases,"complete accelerated chain matrix")
+	# Orthogonal three-body graph: A touches B longitudinally and C
+	# laterally. C is offset behind A, so B/C are separated by
+	# 6000 mm longitudinally and do not introduce a corner constraint.
+	var mixed_graph:Array=[actor(1,700,0,0,40000,0,2000,1000),actor(2,700,5000,0,40000,0,-2000,0),actor(3,700,-1000,1800,40000,0,0,-1000)]
+	var h:Dictionary=F.step(mixed_graph,false,true,true,true)
+	ck(h.status=="CONTACT","accelerated orthogonal graph "+str(h.status))
+	if h.status=="CONTACT":
+		ck(h.events.is_empty() and h.intervals.size()==1 and h.intervals[0].reactions.size()==2,"two simultaneous orthogonal reactions")
+		var fx:float=0.0;var fy:float=0.0
+		for edge in h.intervals[0].reactions:
+			if edge.axis=="vx_mm_s":fx+=float(edge.force_n)
+			else:fy+=float(edge.force_n)
+		ck(absf(fx-1400.0)<0.000001 and absf(fy-700.0)<0.000001,"orthogonal analytical forces")
+		ck(absf(float(h.actors[0].vx_mm_s)-40000.0)<0.000001 and absf(float(h.actors[0].vy_mm_s))<0.000001 and absf(float(h.reaction_work_j))<0.00001,"orthogonal constrained acceleration")
+		mixed_graph.reverse()
+		ck(var_to_bytes(F.step(mixed_graph,false,true,true,true))==var_to_bytes(h),"orthogonal order determinism")
+	# 24 actual touching cars across several ticks: sustained force,
+	# release, and reactivation. Analytical three-phase oracle uses
+	# only equal masses and two groups of equal free acceleration.
+	var rows:Array=[]
+	for i in range(24):rows.append(actor(i+1,700,i*5000.0,0,40000,0,1000 if i<12 else -1000,0))
+	var sustained:bool=true
+	for tick in range(10):
+		var out:Dictionary=F.step(rows,tick>0,true,true,true)
+		if out.status!="CONTACT":sustained=false;break
+		if not out.events.is_empty() or out.intervals.size()!=1 or out.intervals[0].reactions.size()!=23:sustained=false;break
+		for i in range(24):
+			if absf(float(out.actors[i].vx_mm_s)-40000.0)>0.000001 or absf(float(out.actors[i].x_mm)-(i*5000.0+(tick+1)*8000.0))>0.000001:sustained=false
+		rows=bytes_to_var(var_to_bytes(out.actors))
+		if not sustained:break
+	ck(sustained,"24-car ten-tick compressed chain")
+	if sustained:
+		# Open a 40 mm gap between the groups without tension.
+		for i in range(24):rows[i].free_ax_mm_s2=-1000.0 if i<12 else 1000.0
+		h=F.step(rows,true,true,true,true)
+		ck(h.status=="NO_CONTACT","24-car chain release "+str(h.status))
+		if h.status=="NO_CONTACT":
+			ck(h.events.is_empty() and absf(float(h.actors[12].x_mm)-float(h.actors[11].x_mm)-5040.0)<0.000001,"exact released gap")
+			rows=bytes_to_var(var_to_bytes(h.actors))
+			# Close again. Relative initial speed +400 mm/s and
+			# relative acceleration -8000 mm/s2 give the positive
+			# root (400+sqrt(800000))/8000 = 0.1618... seconds.
+			for i in range(24):rows[i].free_ax_mm_s2=4000.0 if i<12 else -4000.0
+			var saved:PackedByteArray=var_to_bytes(rows)
+			h=F.step(rows,true,true,true,true)
+			ck(h.status=="CONTACT","24-car accelerated reactivation "+str(h.status))
+			if h.status=="CONTACT":
+				var t:float=(400.0+sqrt(800000.0))/8000.0
+				var approach:float=8000.0*t-400.0
+				# Reduced mass of the two 8400 kg groups = 4200 kg.
+				var expected:float=0.5*4200.0*approach*approach/1000000.0
+				ck(h.events.size()==1 and absf(float(h.events[0].time_s)-t)<0.000000001,"analytic reactivation chronology")
+				ck(absf(float(h.dissipated_j)-expected)<0.00001,"analytic 24-car impact loss")
+				var joined:bool=true
+				for i in range(24):
+					joined=joined and absf(float(h.actors[i].vx_mm_s)-40000.0)<0.000001
+					if i>0:joined=joined and absf(float(h.actors[i].x_mm)-float(h.actors[i-1].x_mm)-5000.0)<0.000001
+				ck(joined,"24-car post-impact sustained convergence")
+				ck(var_to_bytes(F.step(bytes_to_var(saved),true,true,true,true))==var_to_bytes(h),"24-car binary input replay")
+			ck(var_to_bytes(rows)==saved,"reactivation input immutable")
+	return {"cases":cases,"passed":passed}
+
 func run()->void:
+	var graph_report:Dictionary=check_accelerated_graphs()
 	var free:Array=[actor(1,700,0,0,30000,0,10000,1000),actor(2,700,100000,0,30000,0,-10000,-1000)]
 	var h:Dictionary=F.step(free)
 	ck(h.status=="NO_CONTACT","free acceleration")
@@ -284,5 +407,5 @@ func run()->void:
 						if ok:passed+=1
 						else:failures.append("matrix "+str([ma,mb,axis,direction,accel,out.status]))
 	ck(cases==108 and passed==cases,"complete accelerated contact matrix")
-	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"lateral_cap_cases":cap_cases,"lateral_cap_pass":cap_pass,"reversal_cases":reversal_cases,"reversal_pass":reversal_pass,"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
+	print("HYPER30651_PLANAR_FORCED "+JSON.stringify({"checks":checks,"parameter_cases":cases,"parameter_pass":passed,"wall_parameter_cases":wall_cases,"wall_parameter_pass":wall_pass,"lateral_cap_cases":cap_cases,"lateral_cap_pass":cap_pass,"reversal_cases":reversal_cases,"reversal_pass":reversal_pass,"accelerated_graph_cases":int(graph_report.cases),"accelerated_graph_pass":int(graph_report.passed),"max_actor_energy_error_j":max_error,"max_force_kkt_residual_mm_s2":max_force,"failures":failures,"scope":"isolated_binary64_planar_constant_forces","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
