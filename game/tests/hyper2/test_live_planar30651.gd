@@ -92,8 +92,109 @@ func check_grip()->void:
 						var rear_y:int=int(grip.rear_corner_n)+int(grip.rear_maneuver_n)
 						ck(int(grip.front_long_n)*int(grip.front_long_n)+front_y*front_y<=int(grip.front_grip_n)*int(grip.front_grip_n) and int(grip.rear_long_n)*int(grip.rear_long_n)+rear_y*rear_y<=int(grip.rear_grip_n)*int(grip.rear_grip_n),"real axle circle certificate")
 
+# E4C3B: actual race kernel, not a prepared-plan surrogate.
+# Freeze existing lane commitments, disable automatic strategy and
+# driver error injection. No commands alter a car after initialization.
+func persistent_fixture(n:int,weather:String):
+	var s:Dictionary=S.create("ITA",weather,2026,"Ferrari",false)
+	s.hyper3065_physics=true;s.hyper3065_shadow=true
+	s.hyper_strategy_auto=false;s.hyper_errors_enabled=false
+	s.hyper30651_contact_response=true;s.hyper30651_planar_response=true
+	if s.cars.size()<n:return null
+	s.cars=s.cars.slice(0,n)
+	var k=K.new()
+	if not k.initialize(s):return null
+	for i in range(n):
+		var car:Dictionary=k.state.cars[i]
+		var pair:int=i/2
+		car.dynamics.distance_mm=100000+pair*300000+(i%2)*2000
+		car.dynamics.distance_remainder=0
+		car.dynamics.speed_mm_s=40000
+		car.progress_units=int(int(car.dynamics.distance_mm)*V.LAP_UNITS/int(k.state.lap_length_mm))
+		car.laps_done=0;car.racecraft.cooldown_until=1000
+		car.racecraft.lane="CENTER"
+		car.mega_30.lateral_mm=-1000 if i%2==0 else 1000
+		car.mega_30.lateral_velocity_mm_s=1000 if i%2==0 else -1000
+	return k
+
+func check_persistent_kernel()->Dictionary:
+	var cases:int=0;var passed:int=0;var total_ticks:int=0
+	var total_impacts:int=0;var total_reaction_ticks:int=0
+	for n in [3,24]:
+		for weather in ["Seco","Chuva intensa"]:
+			cases+=1
+			var label:String=str([n,weather])
+			var k=persistent_fixture(n,weather)
+			ck(k!=null,"persistent actual roster "+label)
+			if k==null:continue
+			var twin=K.new()
+			var restored:bool=twin.restore(bytes_to_var(var_to_bytes(k.checkpoint())))
+			ck(restored and twin.sporting_hash()==k.sporting_hash(),"persistent initial checkpoint "+label)
+			if not restored:continue
+			var completed:int=0;var impacts:int=0;var reaction_ticks:int=0
+			var cumulative_input:float=0.0;var cumulative_removed:float=0.0;var cumulative_loss:float=0.0
+			var ok:bool=true
+			for j in range(30):
+				var old:Dictionary=k.snapshot()
+				var old_live:Dictionary=old[L.KEY]
+				var advanced:bool=k.step_tick()
+				var replayed:bool=twin.step_tick()
+				if not advanced or not replayed:
+					failures.append("persistent tick rejected "+label+" tick "+str(j+1)+" "+str(k.live_contact_error_30651)+" / "+str(twin.live_contact_error_30651))
+					ok=false;break
+				completed+=1;total_ticks+=1
+				var live:Dictionary=k.state[L.KEY];var h:Dictionary=live.last
+				var parity:bool=k.sporting_hash()==twin.sporting_hash() and var_to_bytes(k.queue.export_state())==var_to_bytes(twin.queue.export_state()) and var_to_bytes(live)==var_to_bytes(twin.state[L.KEY])
+				var audit:bool=L.valid(live,k.state.cars,int(k.state.tick)) and h.actors.size()==n
+				var physical:bool=true;var reaction:bool=false
+				var last_time:float=-1.0
+				for event in h.events:
+					physical=physical and float(event.time_s)>=last_time and float(event.time_s)>=0.0 and float(event.time_s)<=0.2
+					last_time=float(event.time_s)
+					for impulse in event.impulses:
+						if float(impulse.impulse_ns)>0.0:impacts+=1
+				for interval in h.intervals:
+					reaction=reaction or not interval.reactions.is_empty()
+				if reaction:reaction_ticks+=1
+				for i in range(n):
+					var car:Dictionary=k.state.cars[i];var prev:Dictionary=old.cars[i];var id:int=int(car.id)
+					var a:Dictionary=h.actors[id];var now:Dictionary=live.actors[id]
+					var saved:Dictionary=old_live.actors.get(id,{})
+					var xf:float=float(saved.get("position_fraction_mm",float(prev.dynamics.distance_remainder)/1000.0))
+					var vf:float=float(saved.get("speed_fraction_mm_s",0.0))
+					var dx:float=float(int(car.dynamics.distance_mm)-int(prev.dynamics.distance_mm))+float(now.position_fraction_mm)-xf
+					physical=physical and absf(dx-float(a.travel_mm))<0.000001
+					physical=physical and absf(float(a.start_speed_mm_s)-float(prev.dynamics.speed_mm_s)-vf)<0.000001
+					physical=physical and absf(float(a.speed_mm_s)-float(car.dynamics.speed_mm_s)-float(now.speed_fraction_mm_s))<0.000001
+					physical=physical and absf(float(a.start_y_mm)-float(saved.get("y_mm",float(prev.mega_30.lateral_mm))))<0.000001
+					physical=physical and absf(float(a.start_vy_mm_s)-float(saved.get("vy_mm_s",float(prev.mega_30.lateral_velocity_mm_s))))<0.000001
+					physical=physical and int(car.progress_units)==int(int(car.dynamics.distance_mm)*V.LAP_UNITS/int(k.state.lap_length_mm))
+					physical=physical and absi(int(car.dynamics.energy_301.residual_j))<=5 and float(a.v8_exact_j)<=int(a.v8_budget_j)+0.000001 and float(a.kers_exact_j)<=int(a.kers_budget_j)+0.000001
+					physical=physical and T.maneuver_exchange(a.maneuver_budget,float(a.y_mm)-float(a.start_y_mm),a)
+				cumulative_input+=float(h.maneuver_input_j);cumulative_removed+=float(h.maneuver_removed_j);cumulative_loss+=float(h.dissipated_j)
+				var exchange:Dictionary=live.maneuver_exchange
+				var energy:bool=absf(float(exchange.input_j)-cumulative_input)<0.00001 and absf(float(exchange.removed_j)-cumulative_removed)<0.00001 and absf(float(live.dissipated_j)-cumulative_loss)<0.00001
+				energy=energy and absf(float(h.energy_before_j)+float(h.external_work_j)-float(h.energy_after_j)-float(h.dissipated_j))<0.00001
+				energy=energy and absf(float(h.momentum_x_after)-float(h.momentum_x_before)-float(h.external_ix))<0.0001 and absf(float(h.momentum_y_after)-float(h.momentum_y_before)-float(h.external_iy))<0.0001
+				if not parity or not audit or not physical or not energy:
+					failures.append("persistent certificate "+label+" tick "+str(j+1)+" "+str([parity,audit,physical,energy]))
+					ok=false;break
+				if j in [0,9,19,29]:
+					var resumed=K.new()
+					if not resumed.restore(bytes_to_var(var_to_bytes(k.checkpoint()))) or resumed.sporting_hash()!=k.sporting_hash():
+						failures.append("persistent binary restore "+label+" tick "+str(j+1));ok=false;break
+					twin=resumed
+			ck(completed==30 and ok,"30 real consecutive ticks "+label+" completed "+str(completed))
+			ck(impacts>0,"nonzero real car-to-car impulse "+label)
+			ck(reaction_ticks>=2,"persistent car-to-car reaction over multiple ticks "+label)
+			total_impacts+=impacts;total_reaction_ticks+=reaction_ticks
+			if completed==30 and ok and impacts>0 and reaction_ticks>=2:passed+=1
+	ck(cases==4 and passed==cases and total_ticks==120,"complete live persistence matrix")
+	return {"cases":cases,"passed":passed,"ticks":total_ticks,"impulses":total_impacts,"reaction_ticks":total_reaction_ticks}
+
 func run()->void:
 	check_grip()
+	var persistence:Dictionary=check_persistent_kernel()
 	# Exact independent source-bound arithmetic, including all-V8,
 	# all-KERS, split, zero-energy and unchanged braking commands.
 	var req:Dictionary={"mass_kg":700,"engine_n":2000,"share":0,"v8_budget":1000,"kers_budget":0,"braking":false,"drag_n":200,"rolling_n":100,"force_n":1700,"acceleration_mm_s2":2428}
@@ -279,5 +380,5 @@ func run()->void:
 		ck(float(a.v8_exact_j)==0.0 and float(a.kers_exact_j)==0.0,"lateral exchange not charged to longitudinal sources")
 		var altered:Dictionary=a.duplicate(true);altered.lateral_path_mm=absf(float(a.y_mm))
 		ck(not T.maneuver_exchange(a.maneuver_budget,float(a.y_mm),altered),"net-only path substitution rejected")
-	print("HYPER30651_LIVE_PLANAR "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_opt_in_planar_controlled_track","status":"PASS" if failures.is_empty() else "FAIL"}))
+	print("HYPER30651_LIVE_PLANAR "+JSON.stringify({"checks":checks,"failures":failures,"persistence_cases":int(persistence.cases),"persistence_pass":int(persistence.passed),"persistence_ticks":int(persistence.ticks),"persistence_impulses":int(persistence.impulses),"persistence_reaction_ticks":int(persistence.reaction_ticks),"scope":"real_kernel_opt_in_planar_controlled_track","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
