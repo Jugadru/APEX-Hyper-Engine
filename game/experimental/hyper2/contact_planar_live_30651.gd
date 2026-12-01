@@ -8,6 +8,7 @@ const C=preload("res://experimental/hyper2/contact_3065.gd")
 const V=preload("res://experimental/apex2/vehicle_dynamics.gd")
 const R=preload("res://experimental/hyper2/contact_response_30651.gd")
 const Energy=preload("res://experimental/hyper2/energy_301.gd")
+const Tyres=preload("res://experimental/hyper2/tyres_304.gd")
 const KEY:="live_planar_30651"
 const SCHEMA:=1
 static func initial()->Dictionary:
@@ -58,6 +59,13 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 			if not report is Dictionary or not number(report.get("lateral_limit_work_j")) or not number(report.get("lateral_limit_iy_ns")) or float(report.lateral_limit_work_j)>0.000001:return false
 			work+=float(report.lateral_limit_work_j);impulse+=float(report.lateral_limit_iy_ns)
 		if absf(work-float(s.last.lateral_limit_work_j))>0.00001 or absf(impulse-float(s.last.lateral_limit_iy_ns))>0.000001:return false
+	# E4C2 records are independently reconstructed from the committed
+	# axle state and applied longitudinal force, not trusted telemetry.
+	# Older schema-1 records without a grip certificate remain readable.
+	var grip_audit:bool=s.last.has("grip_limited_actors") or s.last.has("maneuver_work_upper_j")
+	var grip_count:int=0;var grip_upper:float=0.0;var grip_work:float=0.0
+	if grip_audit:
+		if not new_audit or not lateral_audit or typeof(s.last.get("grip_limited_actors"))!=TYPE_INT or not number(s.last.get("maneuver_work_upper_j")):return false
 	for car in roster:
 		var id:int=int(car.id)
 		var x:Variant=s.actors.get(id)
@@ -70,6 +78,24 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 		var report:Variant=s.last.actors.get(id)
 		if not report is Dictionary or report.get("y_mm")!=x.y_mm or report.get("vy_mm_s")!=x.vy_mm_s:return false
 		if new_audit and (typeof(report.get("governor_j"))!=TYPE_INT or int(report.governor_j)!=roundi(-float(report.boundary_work_j)) or int(car.dynamics.energy_301.get("governor_j",-1))!=int(report.governor_j)):return false
+		if grip_audit:
+			if not report.get("maneuver_budget") is Dictionary or not number(report.get("start_y_mm")) or not number(report.get("start_vy_mm_s")) or not number(report.get("lateral_goal_mm")) or not number(report.get("external_y_work_j")):return false
+			var budget:Dictionary=report.maneuver_budget
+			if not number(budget.get("requested_accel_mm_s2")) or typeof(budget.get("mass_kg"))!=TYPE_INT:return false
+			var y:float=float(report.start_y_mm);var vy:float=float(report.start_vy_mm_s);var goal:float=float(report.lateral_goal_mm)
+			if absf(y)>2200.0 or absf(vy)>1400.0+F.VE or goal not in [-2200.0,0.0,2200.0]:return false
+			var requested:float=(clampf((goal-y)/F.DT,-1400.0,1400.0)-vy)/F.DT
+			if absf(requested-float(budget.requested_accel_mm_s2))>0.000000001:return false
+			var wheels:Dictionary=car.dynamics[Tyres.KEY]
+			var drive:int=int(car.dynamics.energy_301.applied_n)
+			var brake:int=int(wheels.applied_brake_n)
+			var prepared:Dictionary={"mass_kg":int(budget.mass_kg),"wheel_state":wheels,"engine_n":drive,"brake_force":brake,"braking":brake>0}
+			var rebuilt:Dictionary=Tyres.maneuver_budget(prepared,requested)
+			if rebuilt.is_empty() or var_to_bytes(rebuilt)!=var_to_bytes(budget):return false
+			if not Tyres.maneuver_work(rebuilt,float(x.y_mm)-y,float(report.external_y_work_j)):return false
+			grip_count+=1 if bool(rebuilt.limited) else 0
+			grip_upper+=float(rebuilt.work_upper_j);grip_work+=float(report.external_y_work_j)
+	if grip_audit and (grip_count!=int(s.last.grip_limited_actors) or absf(grip_upper-float(s.last.maneuver_work_upper_j))>0.00001 or absf(grip_work-float(s.last.actuator_work_j))>0.00001):return false
 	return true
 static func fail(status:String)->Dictionary:
 	return {"status":status}
@@ -136,7 +162,7 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		if gap>largest:largest=gap;cut=j
 	if largest<=C.LENGTH_MM+C.MAX_STEP_MM+2:return fail("UNSUPPORTED_PLANAR_CYCLIC_COMPONENT")
 	var origin:int=int(ordered[cut].track_mm)
-	var rows:Array=[];var effective:Dictionary={};var starts:Dictionary={}
+	var rows:Array=[];var effective:Dictionary={};var starts:Dictionary={};var requests:Dictionary={};var grip_budgets:Dictionary={}
 	for e in ordered:
 		var id:int=int(e.id)
 		if not s.actors.is_empty() and not s.actors.has(id):return fail("UNSUPPORTED_PLANAR_ROSTER_CHANGE")
@@ -154,6 +180,7 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		var ay:float=(desired-vy)/F.DT
 		var row:Dictionary={"id":id,"mass_kg":int(plan.mass_kg),"x_mm":x,"y_mm":y,"vx_mm_s":vx,"vy_mm_s":vy,"free_ax_mm_s2":int(plan.acceleration_mm_s2),"free_ay_mm_s2":ay}
 		rows.append(row);starts[id]=row.duplicate(true);effective[id]=plan
+		requests[id]={"accel":ay,"goal":goal}
 	var upper:int=travel_upper(rows)
 	for row in rows:
 		var id:int=int(row.id)
@@ -162,9 +189,18 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		effective[id]=plan
 		row.free_ax_mm_s2=int(plan.acceleration_mm_s2)
 		starts[id].free_ax_mm_s2=row.free_ax_mm_s2
+		# Reserve cornering demand and use the *final* source-limited
+		# longitudinal force. Do not modify braking or apply lateral
+		# force after integrating the trajectory.
+		var grip:Dictionary=Tyres.maneuver_budget(plan,float(requests[id].accel))
+		if grip.is_empty():return fail("INVALID_PLANAR_TYRE_BUDGET")
+		grip_budgets[id]=grip
+		row.free_ay_mm_s2=float(grip.accel_mm_s2)
+		starts[id].free_ay_mm_s2=row.free_ay_mm_s2
 	var report:Dictionary=F.step(rows,not s.actors.is_empty(),true,true,true)
 	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
 	var next:Dictionary={};var settled:Dictionary={};var history_actors:Dictionary={};var actuator:float=0.0
+	var grip_count:int=0;var grip_upper:float=0.0
 	for row in report.actors:
 		var id:int=int(row.id);var start:Dictionary=starts[id];var entry:Dictionary=by_id[id];var plan:Dictionary=effective[id];var ledger:Dictionary=report.ledger[id]
 		if float(ledger.min_y_mm)< -2200.0-F.GE or float(ledger.max_y_mm)>2200.0+F.GE or absf(float(row.y_mm))>2200.0:return fail("UNRESOLVED_LATERAL_TRACK_BOUNDARY")
@@ -175,10 +211,15 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		var rounding:float=float(ledger.external_x_work_j)-int(plan.force_n)*travel/1000.0
 		if travel<0.0 or travel>upper or whole<0 or absf(rounding)>int(plan.mass_kg)*travel/1000000.0+0.000001:return fail("PLANAR_FORCE_ROUNDING_FAILURE")
 		var result:Dictionary={"start_speed_mm_s":float(start.vx_mm_s),"start_distance_mm":int(entry.distance_mm),"travel_mm":travel,"speed_mm_s":vx,"distance_delta_mm":whole,"distance_remainder":floori(xf*1000.0),"accel_mm_s2":float(row.ax_mm_s2),"contact_work_j":float(ledger.contact_x_work_j),"boundary_work_j":float(ledger.boundary_work_j),"force_rounding_work_j":rounding,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
+		var grip:Dictionary=grip_budgets[id]
+		if not Tyres.maneuver_work(grip,float(row.y_mm)-float(start.y_mm),float(ledger.external_y_work_j)):return fail("PLANAR_TYRE_WORK_FAILURE")
 		if V.contact_energy(plan,result).is_empty():return fail("UNSUPPORTED_PLANAR_WHEEL_WORK_BUDGET")
 		next[id]={"position_fraction_mm":xf,"speed_fraction_mm_s":vf,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		settled[id]={"plan":plan,"result":result}
 		var audit:Dictionary=result.duplicate(true);audit.merge(ledger)
+		audit.maneuver_budget=grip.duplicate(true);audit.start_y_mm=float(start.y_mm);audit.start_vy_mm_s=float(start.vy_mm_s);audit.lateral_goal_mm=float(requests[id].goal)
+		grip_count+=1 if bool(grip.limited) else 0
+		grip_upper+=float(grip.work_upper_j)
 		audit.governor_j=roundi(-float(ledger.boundary_work_j))
 		audit.budget_upper_mm=upper;audit.budget_limited=bool(plan.contact_budget_limited);audit.drive_n=0 if bool(plan.braking) else int(plan.engine_n)
 		audit.v8_exact_j=float(audit.drive_n)*travel*(1000-int(plan.share))/1000000.0
@@ -186,6 +227,6 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		audit.v8_budget_j=int(plan.v8_budget);audit.kers_budget_j=int(plan.kers_budget)
 		history_actors[id]=audit
 		actuator+=float(ledger.external_y_work_j)
-	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j)+float(report.lateral_limit_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"lateral_limit_work_j":float(report.lateral_limit_work_j),"lateral_limit_iy_ns":float(report.lateral_limit_iy_ns),"lateral_limit_hits":report.lateral_limit_hits,"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+(float(report.wall_iy_ns)+float(report.lateral_limit_iy_ns))*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
+	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j)+float(report.lateral_limit_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"lateral_limit_work_j":float(report.lateral_limit_work_j),"lateral_limit_iy_ns":float(report.lateral_limit_iy_ns),"lateral_limit_hits":report.lateral_limit_hits,"actuator_work_j":actuator,"grip_limited_actors":grip_count,"maneuver_work_upper_j":grip_upper,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+(float(report.wall_iy_ns)+float(report.lateral_limit_iy_ns))*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
 	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":history,"impacts":int(s.impacts)+report.events.size(),"dissipated_j":float(s.dissipated_j)+float(report.dissipated_j),"actuator_work_j":float(s.actuator_work_j)+actuator}
 	return {"status":"PASS","settled":settled,"state":updated}

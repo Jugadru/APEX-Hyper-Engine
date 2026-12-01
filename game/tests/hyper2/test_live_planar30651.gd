@@ -37,6 +37,14 @@ func grip_plan()->Dictionary:
 	T.allocate(wheels,6000,8000)
 	return {"mass_kg":700,"wheel_state":wheels,"engine_n":4000,"brake_force":0,"braking":false}
 
+# Explicit high-capacity wheel fixtures for the earlier synthetic
+# longitudinal tests; no missing-wheel fallback in the live solver.
+func synthetic_wheels()->Dictionary:
+	var wheels:Dictionary=T.initial()
+	wheels.front_grip_n=10000;wheels.rear_grip_n=10000
+	T.allocate(wheels,0,10000)
+	return wheels
+
 func check_grip()->void:
 	var plan:Dictionary=grip_plan()
 	var before:PackedByteArray=var_to_bytes(plan)
@@ -134,6 +142,12 @@ func run()->void:
 				ck(absi(int(car.dynamics.energy_301.residual_j))<=5,"wheel energy remains longitudinal")
 				ck(float(a.travel_mm)<=int(a.budget_upper_mm) and float(a.v8_exact_j)<=int(a.v8_budget_j)+0.000001 and float(a.kers_exact_j)<=int(a.kers_budget_j)+0.000001,"actual integrated work inside pre-motion source bounds")
 				ck(int(car.dynamics.energy_301.applied_n)==int(a.drive_n),"budgeted drive committed to wheel ledger")
+				var grip:Dictionary=a.maneuver_budget
+				var fy:int=int(grip.front_corner_n)+int(grip.front_maneuver_n)
+				var ry:int=int(grip.rear_corner_n)+int(grip.rear_maneuver_n)
+				ck(int(grip.front_long_n)*int(grip.front_long_n)+fy*fy<=int(grip.front_grip_n)*int(grip.front_grip_n) and int(grip.rear_long_n)*int(grip.rear_long_n)+ry*ry<=int(grip.rear_grip_n)*int(grip.rear_grip_n),"actual live axle force certificate")
+				ck(T.maneuver_work(grip,float(a.y_mm)-float(a.start_y_mm),float(a.external_y_work_j)),"actual live signed lateral work")
+				ck(int(grip.rear_long_n)==int(car.dynamics.tyres_304.applied_drive_n)+ceili(float(car.dynamics.tyres_304.applied_brake_n)*(1000-int(car.dynamics.tyres_304.brake_bias))/1000.0),"actual final longitudinal force reserved")
 				work+=float(a.external_y_work_j)
 			ck(absf(work-float(h.actuator_work_j))<0.00001,"separate actuator work")
 			var saved:Dictionary=bytes_to_var(var_to_bytes(k.checkpoint()))
@@ -155,7 +169,7 @@ func run()->void:
 	for i in range(2):
 		var v:int=55000 if i==0 else 40000
 		var drive:int=0 if i==0 else 125
-		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":v,"next_speed":v,"unclamped_speed":v,"braking":false,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive,"acceleration_mm_s2":int(drive*1000/700),"share":0,"v8_budget":1000,"kers_budget":0,"brake_force":0}
+		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":v,"next_speed":v,"unclamped_speed":v,"braking":false,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive,"acceleration_mm_s2":int(drive*1000/700),"share":0,"v8_budget":1000,"kers_budget":0,"brake_force":0,"wheel_state":synthetic_wheels()}
 		entries.append({"id":i,"distance_mm":100000+i*6000,"distance_remainder":0,"speed_mm_s":v,"lateral_mm":0,"lateral_velocity_mm_s":0,"lateral_goal_mm":0,"plan":plan})
 	var solved:Dictionary=L.solve(entries,L.initial(),5000000,1)
 	ck(solved.status=="PASS","controlled collision source budget adaptation "+str(solved.status))
@@ -189,6 +203,10 @@ func run()->void:
 			ck(h.has_all(["lateral_limit_work_j","lateral_limit_iy_ns","lateral_limit_hits"]),"lateral speed audit recorded in live kernel")
 			bad=wall.state[L.KEY].duplicate(true);bad.last.lateral_limit_iy_ns+=1.0
 			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered lateral speed impulse rejected")
+			bad=wall.state[L.KEY].duplicate(true);bad.last.actors[int(car.id)].maneuver_budget.force_n+=1
+			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered grip force rejected")
+			bad=wall.state[L.KEY].duplicate(true);bad.last.maneuver_work_upper_j+=1.0
+			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered grip work envelope rejected")
 			var replay=K.new()
 			ck(replay.restore(bytes_to_var(var_to_bytes(wall.checkpoint()))) and replay.sporting_hash()==wall.sporting_hash(),"real boundary checkpoint restore")
 			if replay.initialized:
@@ -202,7 +220,7 @@ func run()->void:
 		var v:int=1000 if stop else 105900
 		var drive:int=0 if stop else 700
 		var brake:int=7000 if stop else 0
-		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":v,"next_speed":0 if stop else 106000,"unclamped_speed":-1000 if stop else 106100,"braking":stop,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive-brake,"acceleration_mm_s2":int((drive-brake)*1000/700),"share":0,"v8_budget":110000,"kers_budget":0,"brake_force":brake}
+		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":v,"next_speed":0 if stop else 106000,"unclamped_speed":-1000 if stop else 106100,"braking":stop,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive-brake,"acceleration_mm_s2":int((drive-brake)*1000/700),"share":0,"v8_budget":110000,"kers_budget":0,"brake_force":brake,"wheel_state":synthetic_wheels()}
 		endpoint.append({"id":i,"distance_mm":100000+i*100000,"distance_remainder":0,"speed_mm_s":v,"lateral_mm":0,"lateral_velocity_mm_s":0,"lateral_goal_mm":0,"plan":plan})
 	solved=L.solve(endpoint,L.initial(),5000000,1)
 	ck(solved.status=="PASS","hard endpoint wheel settlement "+str(solved.status))
@@ -214,5 +232,24 @@ func run()->void:
 		ck(absf(float(cap.result.travel_mm)-21195.0)<0.000001 and float(cap.result.speed_mm_s)==106000.0,"physical cap piecewise displacement")
 		ck(not ce.is_empty() and ce.governor_j==7420 and absi(int(ce.residual_j))<=5,"governor separate from engine and brake work")
 		ck(solved.state.last.boundary_hits.size()==2,"both hard endpoint events recorded")
+	# Controlled actual adapter path: limited lateral free force with
+	# unchanged 4000 N rear drive, already reserved corner force.
+	var maneuver:Array=[]
+	for i in range(2):
+		var drive:int=4000 if i==0 else 0
+		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":40000,"next_speed":40000,"unclamped_speed":40000,"braking":false,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive,"acceleration_mm_s2":int(drive*1000/700),"share":0,"v8_budget":100000,"kers_budget":0,"brake_force":0,"wheel_state":grip_plan().wheel_state}
+		maneuver.append({"id":i,"distance_mm":100000+i*100000,"distance_remainder":0,"speed_mm_s":40000,"lateral_mm":0,"lateral_velocity_mm_s":0,"lateral_goal_mm":2200 if i==0 else 0,"plan":plan})
+	var unchanged:PackedByteArray=var_to_bytes(maneuver)
+	solved=L.solve(maneuver,L.initial(),5000000,1)
+	ck(solved.status=="PASS","actual adapter maneuver budget "+str(solved.status))
+	if solved.status=="PASS":
+		var h:Dictionary=solved.state.last;var a:Dictionary=h.actors[0];var g:Dictionary=a.maneuver_budget
+		ck(g.limited and int(g.force_n)==2000 and int(h.grip_limited_actors)==1,"actual spare force limited before solver")
+		ck(absf(float(a.y_mm)-2000.0/700.0*20.0)<0.000001 and absf(float(a.vy_mm_s)-2000.0/700.0*200.0)<0.000001,"actual bounded trajectory matches independent arithmetic")
+		ck(absf(float(a.external_y_work_j)-2000.0*float(a.y_mm)/1000.0)<0.00001 and absf(float(h.maneuver_work_upper_j)-560.0)<0.00001,"actual separate mechanical work certificate")
+		ck(int(a.drive_n)==4000 and int(g.rear_long_n)==4000 and V.contact_energy(solved.settled[0].plan,solved.settled[0].result).applied_n==4000,"maneuver does not change funded drive")
+	ck(var_to_bytes(maneuver)==unchanged,"maneuver adapter input immutable")
+	maneuver[0].plan.erase("wheel_state")
+	ck(L.solve(maneuver,L.initial(),5000000,1).status=="INVALID_PLANAR_TYRE_BUDGET","missing prepared axle state rejects instead of bypass")
 	print("HYPER30651_LIVE_PLANAR "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_opt_in_planar_controlled_track","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
