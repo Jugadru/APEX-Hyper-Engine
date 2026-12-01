@@ -361,7 +361,9 @@ static func contact_force_plan(plan:Dictionary, start_speed:float)->Dictionary:
 
 static func contact_energy(plan:Dictionary, result:Dictionary)->Dictionary:
 	if not bool(plan.settle_energy) or not bool(plan.advanced):return {}
-	if int(plan.next_speed)!=int(plan.unclamped_speed) and not bool(plan.get("contact_target_limited",false)):return {}
+	var bounded:bool=bool(plan.get("contact_boundaries",false))
+	var hard:bool=bounded and bool(plan.get("contact_domain_limited",false)) and ((int(plan.next_speed)==0 and int(plan.unclamped_speed)<0) or (int(plan.next_speed)==MAX_V_MM_S and int(plan.unclamped_speed)>MAX_V_MM_S))
+	if int(plan.next_speed)!=int(plan.unclamped_speed) and not bool(plan.get("contact_target_limited",false)) and not hard:return {}
 	var ds:float=float(result.travel_mm)
 	var v0:float=float(result.start_speed_mm_s)
 	var v1:float=float(result.speed_mm_s)
@@ -377,8 +379,11 @@ static func contact_energy(plan:Dictionary, result:Dictionary)->Dictionary:
 	var resistance:int=floori((int(plan.drag_n)+int(plan.rolling_n))*ds/1000.0)
 	var brake:int=floori(int(plan.brake_force)*ds/1000.0)
 	var delta:int=roundi(float(plan.mass_kg)*(v1*v1-v0*v0)/2000000.0)
-	var residual:int=work-resistance-brake+roundi(float(result.contact_work_j))+roundi(float(result.force_rounding_work_j))-delta
+	var boundary:float=float(result.get("boundary_work_j",0.0))
+	if not is_finite(boundary) or boundary>0.000001 or (not bounded and boundary!=0.0):return {}
+	var residual:int=work-resistance-brake+roundi(float(result.contact_work_j))+roundi(float(result.force_rounding_work_j))+roundi(boundary)-delta
 	var energy:Dictionary={"proposed_n":int(plan.proposal_n),"applied_n":drive,"v8_j":v8,"kers_j":kers,"v8_budget_j":int(plan.v8_budget),"kers_budget_j":int(plan.kers_budget),"resistance_j":resistance,"brake_j":brake,"delta_ke_j":delta,"residual_j":residual,"distance_mm":int(result.distance_delta_mm),"power_limited":bool(plan.get("contact_power_limited",drive<int(plan.proposal_n))),"target_limited":bool(plan.get("contact_target_limited",false))}
+	if bounded:energy.governor_j=roundi(-boundary)
 	return energy if Energy301.valid(energy) and absi(residual)<=5 else {}
 
 static func commit_contact_motion(car:Dictionary, profile:Array, lap_mm:int, ambient_centi:int, plan:Dictionary, result:Dictionary)->bool:

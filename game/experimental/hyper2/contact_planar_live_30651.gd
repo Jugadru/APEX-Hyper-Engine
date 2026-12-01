@@ -25,6 +25,29 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 	if absf(float(s.last.energy_before_j)+float(s.last.external_work_j)-float(s.last.energy_after_j)-float(s.last.dissipated_j))>0.00001:return false
 	if absf(float(s.last.momentum_x_after)-float(s.last.momentum_x_before)-float(s.last.external_ix))>0.0001 or absf(float(s.last.momentum_y_after)-float(s.last.momentum_y_before)-float(s.last.external_iy))>0.0001:return false
 	if int(s.impacts)<s.last.events.size() or float(s.dissipated_j)+0.000001<float(s.last.dissipated_j):return false
+	# Old schema-1 checkpoints without boundary audit remain readable.
+	# Newly emitted records certify source and boundary partition.
+	var boundary_keys:Array=["free_work_j","boundary_work_j","boundary_ix_ns","wall_iy_ns","wall_impact_work_j","wall_reaction_work_j","free_ix","free_iy"]
+	var new_audit:bool=false
+	for key in boundary_keys:new_audit=new_audit or s.last.has(key)
+	if new_audit:
+		for key in boundary_keys:
+			if not number(s.last.get(key)):return false
+		if not s.last.get("boundary_hits") is Array:return false
+		if float(s.last.boundary_work_j)>0.000001 or absf(float(s.last.wall_reaction_work_j))>0.00001:return false
+		if absf(float(s.last.external_work_j)-float(s.last.free_work_j)-float(s.last.boundary_work_j)-float(s.last.wall_reaction_work_j))>0.00001:return false
+		if absf(float(s.last.external_ix)-float(s.last.free_ix)-float(s.last.boundary_ix_ns)*1000.0)>0.0001 or absf(float(s.last.external_iy)-float(s.last.free_iy)-float(s.last.wall_iy_ns)*1000.0)>0.0001:return false
+		var sums:Array=[0.0,0.0,0.0,0.0,0.0]
+		for report in s.last.actors.values():
+			if not report is Dictionary:return false
+			for key in ["boundary_work_j","boundary_ix_ns","wall_impact_iy_ns","wall_reaction_iy_ns","wall_impact_work_j","wall_reaction_work_j"]:
+				if not number(report.get(key)):return false
+			sums[0]+=float(report.boundary_work_j);sums[1]+=float(report.boundary_ix_ns)
+			sums[2]+=float(report.wall_impact_iy_ns)+float(report.wall_reaction_iy_ns)
+			sums[3]+=float(report.wall_impact_work_j);sums[4]+=float(report.wall_reaction_work_j)
+		for i in range(5):
+			var key:String=["boundary_work_j","boundary_ix_ns","wall_iy_ns","wall_impact_work_j","wall_reaction_work_j"][i]
+			if absf(float(sums[i])-float(s.last[key]))>0.00001:return false
 	for car in roster:
 		var id:int=int(car.id)
 		var x:Variant=s.actors.get(id)
@@ -36,6 +59,7 @@ static func valid(s:Variant,roster:Array,tick:int)->bool:
 		if absf(float(x.y_mm))>2200.0 or absf(float(x.vy_mm_s))>1400.0+F.VE or roundi(float(x.y_mm))!=int(car.mega_30.lateral_mm) or roundi(float(x.vy_mm_s))!=int(car.mega_30.lateral_velocity_mm_s):return false
 		var report:Variant=s.last.actors.get(id)
 		if not report is Dictionary or report.get("y_mm")!=x.y_mm or report.get("vy_mm_s")!=x.vy_mm_s:return false
+		if new_audit and (typeof(report.get("governor_j"))!=TYPE_INT or int(report.governor_j)!=roundi(-float(report.boundary_work_j)) or int(car.dynamics.energy_301.get("governor_j",-1))!=int(report.governor_j)):return false
 	return true
 static func fail(status:String)->Dictionary:
 	return {"status":status}
@@ -69,6 +93,22 @@ static func budget_force_plan(plan:Dictionary,upper:int)->Dictionary:
 		out.acceleration_mm_s2=int(int(out.force_n)*1000/int(plan.mass_kg))
 	return out
 
+## Preserve the physical force at a hard domain endpoint. A tactical
+## target is still prepared by the existing drive limiter. Only the
+## actual zero/max domain is permitted to defer to event integration.
+static func bounded_force_plan(plan:Dictionary,vx:float)->Dictionary:
+	var hard:bool=(int(plan.next_speed)==0 and int(plan.unclamped_speed)<0) or (int(plan.next_speed)==R.MAX_SPEED_MM_S and int(plan.unclamped_speed)>R.MAX_SPEED_MM_S)
+	var out:Dictionary={}
+	if hard:
+		if not bool(plan.settle_energy) or not bool(plan.advanced) or int(plan.step_ms)!=V.STEP_MS or not is_finite(vx) or vx<0.0 or vx>R.MAX_SPEED_MM_S:return {}
+		out=plan.duplicate(true)
+		out.contact_domain_limited=true
+	else:
+		out=V.contact_force_plan(plan,vx).duplicate(true)
+	if out.is_empty():return {}
+	out.contact_boundaries=true
+	return out
+
 static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 	if entries.size()<2 or entries.size()>24 or lap<1000000 or lap>30000000:return fail("UNSUPPORTED_PLANAR_ROSTER")
 	if not s.actors.is_empty() and s.actors.size()!=entries.size():return fail("UNSUPPORTED_PLANAR_ROSTER_CHANGE")
@@ -95,7 +135,7 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		var vx:float=float(e.speed_mm_s)+float(saved.get("speed_fraction_mm_s",0.0))
 		var y:float=float(saved.get("y_mm",float(e.lateral_mm)))
 		var vy:float=float(saved.get("vy_mm_s",float(e.lateral_velocity_mm_s)))
-		var plan:Dictionary=V.contact_force_plan(e.plan,vx)
+		var plan:Dictionary=bounded_force_plan(e.plan,vx)
 		if plan.is_empty():return fail("UNSUPPORTED_PLANAR_SPEED_CAP")
 		var goal:float=float(e.lateral_goal_mm)
 		var desired:float=clampf((goal-y)/F.DT,-1400.0,1400.0)
@@ -112,29 +152,30 @@ static func solve(entries:Array,s:Dictionary,lap:int,tick:int)->Dictionary:
 		effective[id]=plan
 		row.free_ax_mm_s2=int(plan.acceleration_mm_s2)
 		starts[id].free_ax_mm_s2=row.free_ax_mm_s2
-	var report:Dictionary=F.step(rows,not s.actors.is_empty())
+	var report:Dictionary=F.step(rows,not s.actors.is_empty(),true,true)
 	if report.status not in ["CONTACT","NO_CONTACT"]:return fail(str(report.status))
 	var next:Dictionary={};var settled:Dictionary={};var history_actors:Dictionary={};var actuator:float=0.0
 	for row in report.actors:
 		var id:int=int(row.id);var start:Dictionary=starts[id];var entry:Dictionary=by_id[id];var plan:Dictionary=effective[id];var ledger:Dictionary=report.ledger[id]
-		if float(ledger.min_y_mm)< -2200.0 or float(ledger.max_y_mm)>2200.0:return fail("UNSUPPORTED_LATERAL_TRACK_BOUNDARY")
+		if float(ledger.min_y_mm)< -2200.0-F.GE or float(ledger.max_y_mm)>2200.0+F.GE or absf(float(row.y_mm))>2200.0:return fail("UNRESOLVED_LATERAL_TRACK_BOUNDARY")
 		var travel:float=float(row.x_mm)-float(start.x_mm)
 		var relative:float=float(row.x_mm)-float(posmod(int(entry.track_mm)-origin,lap))
 		var whole:int=floori(relative);var xf:float=relative-whole
 		var vx:float=float(row.vx_mm_s);var vf:float=vx-floori(vx)
 		var rounding:float=float(ledger.external_x_work_j)-int(plan.force_n)*travel/1000.0
 		if travel<0.0 or travel>upper or whole<0 or absf(rounding)>int(plan.mass_kg)*travel/1000000.0+0.000001:return fail("PLANAR_FORCE_ROUNDING_FAILURE")
-		var result:Dictionary={"start_speed_mm_s":float(start.vx_mm_s),"start_distance_mm":int(entry.distance_mm),"travel_mm":travel,"speed_mm_s":vx,"distance_delta_mm":whole,"distance_remainder":floori(xf*1000.0),"accel_mm_s2":float(row.ax_mm_s2),"contact_work_j":float(ledger.contact_x_work_j),"force_rounding_work_j":rounding,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
+		var result:Dictionary={"start_speed_mm_s":float(start.vx_mm_s),"start_distance_mm":int(entry.distance_mm),"travel_mm":travel,"speed_mm_s":vx,"distance_delta_mm":whole,"distance_remainder":floori(xf*1000.0),"accel_mm_s2":float(row.ax_mm_s2),"contact_work_j":float(ledger.contact_x_work_j),"boundary_work_j":float(ledger.boundary_work_j),"force_rounding_work_j":rounding,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		if V.contact_energy(plan,result).is_empty():return fail("UNSUPPORTED_PLANAR_WHEEL_WORK_BUDGET")
 		next[id]={"position_fraction_mm":xf,"speed_fraction_mm_s":vf,"y_mm":float(row.y_mm),"vy_mm_s":float(row.vy_mm_s)}
 		settled[id]={"plan":plan,"result":result}
 		var audit:Dictionary=result.duplicate(true);audit.merge(ledger)
+		audit.governor_j=roundi(-float(ledger.boundary_work_j))
 		audit.budget_upper_mm=upper;audit.budget_limited=bool(plan.contact_budget_limited);audit.drive_n=0 if bool(plan.braking) else int(plan.engine_n)
 		audit.v8_exact_j=float(audit.drive_n)*travel*(1000-int(plan.share))/1000000.0
 		audit.kers_exact_j=float(audit.drive_n)*travel*int(plan.share)/1000000.0
 		audit.v8_budget_j=int(plan.v8_budget);audit.kers_budget_j=int(plan.kers_budget)
 		history_actors[id]=audit
 		actuator+=float(ledger.external_y_work_j)
-	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j),"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s),"external_iy":float(report.external_iy_kg_mm_s)}
+	var history:Dictionary={"tick":tick,"status":str(report.status),"events":report.events,"intervals":report.intervals,"actors":history_actors,"external_work_j":float(report.external_work_j)+float(report.boundary_work_j)+float(report.wall_reaction_work_j),"free_work_j":float(report.external_work_j),"boundary_work_j":float(report.boundary_work_j),"boundary_ix_ns":float(report.boundary_ix_ns),"boundary_hits":report.boundary_hits,"wall_iy_ns":float(report.wall_iy_ns),"wall_impact_work_j":float(report.wall_impact_work_j),"wall_reaction_work_j":float(report.wall_reaction_work_j),"actuator_work_j":actuator,"dissipated_j":float(report.dissipated_j),"energy_before_j":float(report.initial.energy),"energy_after_j":float(report.final.energy),"momentum_x_before":float(report.initial.px),"momentum_x_after":float(report.final.px),"momentum_y_before":float(report.initial.py),"momentum_y_after":float(report.final.py),"external_ix":float(report.external_ix_kg_mm_s)+float(report.boundary_ix_ns)*1000.0,"external_iy":float(report.external_iy_kg_mm_s)+float(report.wall_iy_ns)*1000.0,"free_ix":float(report.external_ix_kg_mm_s),"free_iy":float(report.external_iy_kg_mm_s)}
 	var updated:Dictionary={"schema":SCHEMA,"actors":next,"last":history,"impacts":int(s.impacts)+report.events.size(),"dissipated_j":float(s.dissipated_j)+float(report.dissipated_j),"actuator_work_j":float(s.actuator_work_j)+actuator}
 	return {"status":"PASS","settled":settled,"state":updated}

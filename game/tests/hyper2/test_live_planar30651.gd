@@ -109,5 +109,51 @@ func run()->void:
 		ck(h.status=="CONTACT" and h.events.size()>0,"controlled longitudinal impulse occurred")
 		ck(float(front.travel_mm)>8000.0 and float(front.travel_mm)*125.0/1000.0>1000.0,"uncorrected drive would exceed energy budget")
 		ck(bool(front.budget_limited) and int(front.drive_n)<125 and float(front.v8_exact_j)<=1000.0,"source adaptation prevents real collision overspend")
+	# Real kernel lateral domain event, starting inside the limit with
+	# outward velocity. Driver command is frozen before the physical tick.
+	var wall=fixture(100000,0)
+	ck(wall!=null,"initialize real boundary race")
+	if wall!=null:
+		var car:Dictionary=wall.state.cars[0]
+		car.mega_30.lateral_mm=2150;car.mega_30.lateral_velocity_mm_s=1000
+		car.racecraft.lane="RIGHT"
+		wall.state.cars[1].mega_30.lateral_velocity_mm_s=0
+		var ran:bool=wall.step_tick()
+		ck(ran,"real lateral boundary tick "+str(wall.live_contact_error_30651))
+		if ran:
+			var h:Dictionary=wall.state[L.KEY].last
+			var a:Dictionary=h.actors[int(car.id)]
+			ck(h.events.any(func(e:Dictionary)->bool:return not e.get("wall_impulses",[]).is_empty() and float(e.time_s)>0.0 and float(e.time_s)<0.2),"actual within-tick boundary impact")
+			ck(float(h.wall_iy_ns)<0.0 and float(h.wall_impact_work_j)<0.0,"actual wall impulse and loss")
+			ck(absf(float(a.max_y_mm)-2200.0)<0.000001 and absf(float(a.y_mm))<=2200.0 and int(car.mega_30.lateral_mm)==roundi(float(a.y_mm)),"actual bounded lateral trajectory")
+			ck(absf(float(h.momentum_y_after)-float(h.momentum_y_before)-float(h.external_iy))<0.0001,"actual external lateral impulse balance")
+			ck(L.valid(wall.state[L.KEY],wall.state.cars,int(wall.state.tick)),"boundary checkpoint audit")
+			var bad:Dictionary=wall.state[L.KEY].duplicate(true);bad.last.wall_iy_ns+=1.0
+			ck(not L.valid(bad,wall.state.cars,int(wall.state.tick)),"tampered wall impulse rejected")
+			var replay=K.new()
+			ck(replay.restore(bytes_to_var(var_to_bytes(wall.checkpoint()))) and replay.sporting_hash()==wall.sporting_hash(),"real boundary checkpoint restore")
+			if replay.initialized:
+				var first:bool=wall.step_tick();var second:bool=replay.step_tick()
+				ck(first and second and wall.sporting_hash()==replay.sporting_hash(),"real boundary next tick replay "+str(wall.live_contact_error_30651))
+	# Independent real-plan settlement contract at both hard endpoints.
+	# These prepared plans are controlled fixtures, not a full race stop.
+	var endpoint:Array=[]
+	for i in range(2):
+		var stop:bool=i==0
+		var v:int=1000 if stop else 105900
+		var drive:int=0 if stop else 700
+		var brake:int=7000 if stop else 0
+		var plan:Dictionary={"settle_energy":true,"advanced":true,"step_ms":200,"old_velocity":v,"next_speed":0 if stop else 106000,"unclamped_speed":-1000 if stop else 106100,"braking":stop,"mass_kg":700,"drag_n":0,"rolling_n":0,"engine_n":drive,"proposal_n":drive,"force_n":drive-brake,"acceleration_mm_s2":int((drive-brake)*1000/700),"share":0,"v8_budget":110000,"kers_budget":0,"brake_force":brake}
+		endpoint.append({"id":i,"distance_mm":100000+i*100000,"distance_remainder":0,"speed_mm_s":v,"lateral_mm":0,"lateral_velocity_mm_s":0,"lateral_goal_mm":0,"plan":plan})
+	solved=L.solve(endpoint,L.initial(),5000000,1)
+	ck(solved.status=="PASS","hard endpoint wheel settlement "+str(solved.status))
+	if solved.status=="PASS":
+		var stop:Dictionary=solved.settled[0];var cap:Dictionary=solved.settled[1]
+		var se:Dictionary=V.contact_energy(stop.plan,stop.result);var ce:Dictionary=V.contact_energy(cap.plan,cap.result)
+		ck(absf(float(stop.result.travel_mm)-50.0)<0.000001 and float(stop.result.speed_mm_s)==0.0,"physical stop not clamped free distance")
+		ck(not se.is_empty() and se.brake_j==350 and se.governor_j==0 and absi(int(se.residual_j))<=5,"stop wheel energy closure")
+		ck(absf(float(cap.result.travel_mm)-21195.0)<0.000001 and float(cap.result.speed_mm_s)==106000.0,"physical cap piecewise displacement")
+		ck(not ce.is_empty() and ce.governor_j==7420 and absi(int(ce.residual_j))<=5,"governor separate from engine and brake work")
+		ck(solved.state.last.boundary_hits.size()==2,"both hard endpoint events recorded")
 	print("HYPER30651_LIVE_PLANAR "+JSON.stringify({"checks":checks,"failures":failures,"scope":"real_kernel_opt_in_planar_controlled_track","status":"PASS" if failures.is_empty() else "FAIL"}))
 	quit(0 if failures.is_empty() else 1)
