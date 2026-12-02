@@ -150,6 +150,9 @@ func render_physical_rows(field:Array,id:int,delta:float)->bool:
 	for row in field:
 		if int(row.id)==id:focus=row;break
 	track_3d.set_race_cars(field,id,maxf(0.0,delta))
+	for row in field:
+		var model:Node3D=track_3d.live_cars.get(int(row.id))
+		if not is_instance_valid(model) or not bool(model.get_meta("physical_linkage_ok",false)):return false
 	var rival:Variant=null
 	for row in field:
 		if int(row.id)==int(focus.combat_target_id) and str(focus.combat_state) in ["ATTACK","SIDE_BY_SIDE"]:rival=row.route_point;break

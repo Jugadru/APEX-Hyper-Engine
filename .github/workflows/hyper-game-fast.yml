@@ -163,6 +163,9 @@ jobs:
           assert r["wheel_cases"] == r["wheel_pass"] == 7 and r["wheel_stopped"] is True and r["wheel_direction"] is True
           assert r["attitude_cases"] == r["attitude_pass"] == 7 and r["attitude_invalid"] is True
           assert r["attitude_samples"] == 240 and r["max_attitude_error_rad"] < 0.0000001
+          assert r["linkage_cases"] == r["linkage_pass"] == 27 and r["linkage_analytic_links"] == 216
+          assert r["linkage_restored"] is True and r["linkage_rejected"] is True
+          assert r["linkage_samples"] == 1920 and r["max_linkage_error"] < 0.000002 and r["max_linkage_analytic_error"] < 0.000002
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY

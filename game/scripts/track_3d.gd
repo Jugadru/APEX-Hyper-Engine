@@ -264,7 +264,9 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			# screen-space travel or wall-clock frame rate.
 			apply_physical_wheels(model,float(car.physical_distance_mm))
 			apply_physical_attitude(model,car.physical_attitude)
+			model.set_meta("physical_linkage_ok",apply_physical_linkage(model))
 		else:
+			restore_physical_linkage(model)
 			model.call("update_motion", distance, steering, delta)
 		model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
 		model.call("set_tire_compound", str(car.get("tire", "Médio")))
@@ -345,6 +347,63 @@ static func apply_physical_attitude(model:Node3D,attitude:Dictionary)->void:
 	# Convert physical metres to visual world scale, then into
 	# the existing model's local scale. Wheel roots remain fixed.
 	model.chassis.position.y=float(attitude.heave_m)*WORLD_SCALE/model.scale.y
+
+## E-V2B2: geometric articulation of the eight original decorative
+## suspension links. Keep their authored inboard anchors in chassis
+## space and outboard anchors in wheel-carrier (model) space.
+## No new mesh, no changed wheel pivot, no multibody force feedback.
+## The existing model has no steering/camber/upright kinematic state;
+## this is a telescoping visual linkage, not a rigid wishbone solver.
+const PHYSICAL_LINKAGE_META: StringName=&"physical_linkage_30651"
+static func capture_physical_linkage(model:Node3D)->Array:
+	var links:Array=[]
+	var used:Dictionary={}
+	for side in [-1.0,1.0]:
+		for z in [-1.63,1.17]:
+			for upper in [false,true]:
+				var a:Vector3=Vector3(side*0.38,0.63,z+0.18) if upper else Vector3(side*0.32,0.48,z)
+				var b:Vector3=Vector3(side*0.94,0.37,z+0.18) if upper else Vector3(side*0.93,0.36,z)
+				var radius:float=0.026 if upper else 0.029
+				var found:MeshInstance3D=null
+				for child in model.chassis.get_children():
+					if not child is MeshInstance3D or not child.mesh is CylinderMesh:continue
+					var cylinder:CylinderMesh=child.mesh
+					if absf(cylinder.top_radius-radius)>0.000001 or absf(cylinder.bottom_radius-radius)>0.000001 or absf(cylinder.height-a.distance_to(b))>0.000001:continue
+					var half:Vector3=Vector3.UP*cylinder.height*0.5
+					if (child.transform*(-half)).distance_to(a)>0.000002 or (child.transform*half).distance_to(b)>0.000002:continue
+					if found!=null or used.has(child.get_instance_id()):return []
+					found=child
+				if found==null:return []
+				used[found.get_instance_id()]=true
+				links.append({"node":found,"inner":a,"outer":b,"original":found.transform,"height":float(found.mesh.height)})
+	return links
+
+static func apply_physical_linkage(model:Node3D)->bool:
+	var links:Array=model.get_meta(PHYSICAL_LINKAGE_META,[])
+	if links.is_empty():
+		links=capture_physical_linkage(model)
+		if links.size()!=8:return false
+		model.set_meta(PHYSICAL_LINKAGE_META,links)
+	if links.size()!=8:return false
+	var inverse:Transform3D=model.chassis.transform.affine_inverse()
+	var transforms:Array[Transform3D]=[]
+	for link in links:
+		if not is_instance_valid(link.node):return false
+		var a:Vector3=link.inner;var b:Vector3=inverse*Vector3(link.outer)
+		var d:Vector3=b-a;var length:float=d.length()
+		if not d.is_finite() or length<0.001 or float(link.height)<=0.0:return false
+		var basis:Basis=Basis(Quaternion(Vector3.UP,d/length))*Basis.from_scale(Vector3(1.0,length/float(link.height),1.0))
+		transforms.append(Transform3D(basis,(a+b)*0.5))
+	# Validate all links before changing any of their transforms.
+	for i in range(links.size()):links[i].node.transform=transforms[i]
+	return true
+
+static func restore_physical_linkage(model:Node3D)->void:
+	if not model.has_meta(PHYSICAL_LINKAGE_META):return
+	for link in model.get_meta(PHYSICAL_LINKAGE_META):
+		if is_instance_valid(link.node):link.node.transform=link.original
+	model.remove_meta(PHYSICAL_LINKAGE_META)
+	if model.has_meta("physical_linkage_ok"):model.remove_meta("physical_linkage_ok")
 
 func _sample_occupied_pose(car: Dictionary, requested_lane: float, retreat: float) -> Dictionary:
 	var perf_started := Perf.begin() if Perf.enabled else 0

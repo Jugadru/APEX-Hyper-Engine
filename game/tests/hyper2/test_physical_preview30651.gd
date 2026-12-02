@@ -142,6 +142,81 @@ func attitude_checks()->Dictionary:
 	model.free()
 	return {"cases":cases,"passed":passed,"invalid":Track.physical_load_attitude({"fl":-1,"fr":1,"rl":1,"rr":1,"normal_n":2},1000).is_empty() and Track.physical_load_attitude({},1000).is_empty()}
 
+# Independent endpoint oracle using actual cylinder geometry and
+# authored anchor locations, without reading implementation metadata.
+# Check in model coordinates, where wheel carriers are stationary.
+func linkage_certificate(model:Node3D)->Dictionary:
+	var count:int=0;var max_error:float=0.0;var used:Dictionary={}
+	for side in [-1.0,1.0]:
+		for z in [-1.63,1.17]:
+			for upper in [false,true]:
+				var a:Vector3=model.chassis.transform*(Vector3(side*0.38,0.63,z+0.18) if upper else Vector3(side*0.32,0.48,z))
+				var b:Vector3=Vector3(side*0.94,0.37,z+0.18) if upper else Vector3(side*0.93,0.36,z)
+				var radius:float=0.026 if upper else 0.029
+				var best:float=INF;var found:int=-1
+				for child in model.chassis.get_children():
+					if not child is MeshInstance3D or not child.mesh is CylinderMesh or used.has(child.get_instance_id()):continue
+					var mesh:CylinderMesh=child.mesh
+					if absf(mesh.top_radius-radius)>0.000001 or absf(mesh.bottom_radius-radius)>0.000001:continue
+					var transform:Transform3D=model.chassis.transform*child.transform
+					var half:Vector3=Vector3.UP*mesh.height*0.5
+					var p0:Vector3=transform*(-half);var p1:Vector3=transform*half
+					var error:float=maxf(p0.distance_to(a),p1.distance_to(b))
+					# Cylinders may scale only axially. Preserve radius.
+					error=maxf(error,maxf(absf(child.transform.basis.x.length()-1.0),absf(child.transform.basis.z.length()-1.0)))
+					if error<best:best=error;found=child.get_instance_id()
+				if found>=0 and best<0.000002:
+					count+=1;used[found]=true;max_error=maxf(max_error,best)
+	return {"links":count,"max_error":max_error}
+
+func linkage_checks()->Dictionary:
+	var model=CarModel.new("#ffffff","Ferrari",1)
+	model.scale=Vector3.ONE*0.78
+	var original:Dictionary={}
+	for child in model.chassis.get_children():
+		if child is MeshInstance3D:original[child.get_instance_id()]={"transform":child.transform,"mesh":child.mesh}
+	var pivots:Dictionary={}
+	for wheel in model.wheel_spins:pivots[wheel.get_parent().get_instance_id()]=wheel.get_parent().transform
+	var cases:int=0;var passed:int=0;var links:int=0;var max_error:float=0.0
+	for pitch in [-0.035,0.0,0.035]:
+		for roll in [-0.035,0.0,0.035]:
+			for heave in [-0.035,0.0,0.035]:
+				cases+=1
+				var pose:Dictionary={"pitch_rad":pitch,"roll_rad":roll,"heave_m":heave}
+				Track.apply_physical_attitude(model,pose)
+				var ok:bool=Track.apply_physical_linkage(model)
+				var certificate:Dictionary=linkage_certificate(model)
+				ok=ok and int(certificate.links)==8
+				links+=int(certificate.links);max_error=maxf(max_error,float(certificate.max_error))
+				for wheel in model.wheel_spins:ok=ok and wheel.get_parent().transform==pivots[wheel.get_parent().get_instance_id()]
+				# Idempotence at a fixed sample; no frame accumulation.
+				var before:Dictionary={}
+				for child in model.chassis.get_children():
+					if child is MeshInstance3D:
+						before[child.get_instance_id()]=child.transform
+						ok=ok and child.mesh==original[child.get_instance_id()].mesh
+				ok=ok and Track.apply_physical_linkage(model)
+				for child in model.chassis.get_children():
+					if child is MeshInstance3D:ok=ok and child.transform==before[child.get_instance_id()]
+				if ok:passed+=1
+	Track.restore_physical_linkage(model)
+	var restored:bool=true
+	for child in model.chassis.get_children():
+		if child is MeshInstance3D:restored=restored and child.transform==original[child.get_instance_id()].transform and child.mesh==original[child.get_instance_id()].mesh
+	# Missing original geometry must be rejected without partial articulation.
+	var removed:Node3D=null
+	for child in model.chassis.get_children():
+		if child is MeshInstance3D and child.mesh is CylinderMesh and absf(child.mesh.top_radius-0.029)<0.000001:
+			removed=child;break
+	var rejected:bool=removed!=null
+	if removed!=null:
+		model.chassis.remove_child(removed);removed.free()
+		rejected=not Track.apply_physical_linkage(model)
+		for child in model.chassis.get_children():
+			if child is MeshInstance3D:rejected=rejected and child.transform==original[child.get_instance_id()].transform
+	model.free()
+	return {"cases":cases,"passed":passed,"links":links,"max_error":max_error,"restored":restored,"rejected":rejected}
+
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
 	if require_graphical and DisplayServer.get_name()=="headless":
@@ -149,6 +224,7 @@ func run()->void:
 	var captures:int=0;var synchronized_samples:int=0;var max_world_error:float=0.0
 	var wheel_samples:int=0;var max_wheel_error:float=0.0
 	var attitude_samples:int=0;var max_attitude_error:float=0.0
+	var linkage_samples:int=0;var max_linkage_error:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -236,6 +312,11 @@ func run()->void:
 						var attitude_ok:bool=attitude_error<0.0000001 and absf(float(node.chassis.position.y)*float(node.scale.y)-clampf(heave,-0.035,0.035)*0.6)<0.0000001
 						if attitude_ok:attitude_samples+=1
 						sync=sync and attitude_ok
+						var linkage:Dictionary=linkage_certificate(node)
+						var link_ok:bool=bool(node.get_meta("physical_linkage_ok",false)) and int(linkage.links)==8
+						linkage_samples+=int(linkage.links)
+						max_linkage_error=maxf(max_linkage_error,float(linkage.max_error))
+						sync=sync and link_ok
 						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
 					if sync:synchronized_samples+=1
 					ok=ok and sync
@@ -256,9 +337,11 @@ func run()->void:
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
-			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240
+			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
+	var linkage_report:Dictionary=linkage_checks()
+	ok=ok and int(linkage_report.cases)==27 and int(linkage_report.passed)==27 and int(linkage_report.links)==216 and bool(linkage_report.restored) and bool(linkage_report.rejected)
 	var attitude:Dictionary=attitude_checks()
 	ok=ok and int(attitude.cases)==7 and int(attitude.passed)==7 and bool(attitude.invalid)
 	var wheels:Dictionary=wheel_checks()
@@ -267,5 +350,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
