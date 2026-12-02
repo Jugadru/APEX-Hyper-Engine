@@ -263,6 +263,7 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			# Do not derive roll, vibration, pitch or roll attitude from
 			# screen-space travel or wall-clock frame rate.
 			apply_physical_wheels(model,float(car.physical_distance_mm))
+			apply_physical_attitude(model,car.physical_attitude)
 		else:
 			model.call("update_motion", distance, steering, delta)
 		model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
@@ -310,6 +311,40 @@ static func apply_physical_wheels(model:Node3D,distance_mm:float)->void:
 	model.chassis.position=Vector3.ZERO
 	model.steer_value=0.0
 	model.driven_meters=distance_mm/1000.0
+
+## E-V2B1: sampled quasi-static visual compliance. The source is
+## the committed four-wheel load state, constant throughout its tick.
+## Nominal equal wheel stiffness is an explicit presentation choice,
+## not a fitted spring, damper or actual suspension travel model.
+## Do not feed the pose back into contact, tire or sporting state.
+const PREVIEW_WHEEL_STIFFNESS_N_M:float=180000.0
+const PREVIEW_MAX_HEAVE_M:float=0.035
+const PREVIEW_MAX_ATTITUDE_RAD:float=0.035
+static func physical_load_attitude(loads:Dictionary,mass:int)->Dictionary:
+	if mass<=0 or mass>2000:return {}
+	for key in ["fl","fr","rl","rr","normal_n"]:
+		if typeof(loads.get(key))!=TYPE_INT or int(loads[key])<0:return {}
+	if int(loads.fl)+int(loads.fr)+int(loads.rl)+int(loads.rr)!=int(loads.normal_n) or int(loads.normal_n)<=0:return {}
+	var k:float=PREVIEW_WHEEL_STIFFNESS_N_M
+	# Static reference matches Tyres304 46/54 axle distribution.
+	var front_static:float=mass*9.81*0.46
+	var rear_static:float=mass*9.81*0.54
+	var front_drop:float=(float(int(loads.fl)+int(loads.fr))-front_static)/(2.0*k)
+	var rear_drop:float=(float(int(loads.rl)+int(loads.rr))-rear_static)/(2.0*k)
+	var right_drop:float=(float(int(loads.fr)+int(loads.rr))-mass*9.81*0.5)/(2.0*k)
+	var left_drop:float=(float(int(loads.fl)+int(loads.rl))-mass*9.81*0.5)/(2.0*k)
+	# Forward is -Z and right is +X in the model. Positive pitch
+	# raises the nose; positive roll raises the right side.
+	var pitch:float=atan2(rear_drop-front_drop,3.1)
+	var roll:float=atan2(left_drop-right_drop,1.5)
+	var heave:float=-(front_drop+rear_drop)*0.5
+	return {"pitch_rad":clampf(pitch,-PREVIEW_MAX_ATTITUDE_RAD,PREVIEW_MAX_ATTITUDE_RAD),"roll_rad":clampf(roll,-PREVIEW_MAX_ATTITUDE_RAD,PREVIEW_MAX_ATTITUDE_RAD),"heave_m":clampf(heave,-PREVIEW_MAX_HEAVE_M,PREVIEW_MAX_HEAVE_M),"limited":absf(pitch)>PREVIEW_MAX_ATTITUDE_RAD or absf(roll)>PREVIEW_MAX_ATTITUDE_RAD or absf(heave)>PREVIEW_MAX_HEAVE_M}
+
+static func apply_physical_attitude(model:Node3D,attitude:Dictionary)->void:
+	model.chassis.rotation=Vector3(float(attitude.pitch_rad),0.0,float(attitude.roll_rad))
+	# Convert physical metres to visual world scale, then into
+	# the existing model's local scale. Wheel roots remain fixed.
+	model.chassis.position.y=float(attitude.heave_m)*WORLD_SCALE/model.scale.y
 
 func _sample_occupied_pose(car: Dictionary, requested_lane: float, retreat: float) -> Dictionary:
 	var perf_started := Perf.begin() if Perf.enabled else 0

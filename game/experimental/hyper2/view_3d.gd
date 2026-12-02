@@ -3,6 +3,7 @@ extends SubViewportContainer
 ## No writable reference to the kernel. Hyper pits use stationary loss, not pit geometry.
 const Track=preload("res://scripts/track_3d.gd")
 const Planar=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
+const Tyres=preload("res://experimental/hyper2/tyres_304.gd")
 const PitRoute=preload("res://experimental/hyper2/pit_route_live_3065.gd")
 const PitTopo=preload("res://experimental/hyper2/pit_topology_3065.gd")
 var pit_net:Dictionary={}
@@ -129,11 +130,15 @@ func physical_rows(cars:Array,trace:Dictionary,t:float)->Array:
 		var center:Vector2=point(progress)
 		var direction:Vector2=(point(progress+0.0008)-point(progress-0.0008)).normalized()
 		if direction.length_squared()<0.000001:return []
+		var loads:Dictionary=car.get(Tyres.KEY,car.dynamics.get(Tyres.KEY,{}))
+		if not Tyres.valid(loads):return []
+		var attitude:Dictionary=Track.physical_load_attitude(loads,int(trace.actors[id].maneuver_budget.mass_kg))
+		if attitude.is_empty():return []
 		var lane:float=float(sample.y_mm)/1000.0
 		# Profile coordinates are metres; the same world scale is
 		# subsequently applied to both the centreline and lateral offset.
 		var offset:Vector2=Vector2(-direction.y,direction.x)*lane
-		field.append({"id":id,"team":str(car.team),"color":str(team_colors.get(str(car.team),"#bbbbbb")),"progress":progress,"race_lane":lane,"grid":int(car.grid),"tire":str(car.tire),"drs_active":bool(car.hyper.drs_active),"combat_target_id":int(car.racecraft.target_id),"combat_state":str(car.racecraft.phase),"finished":false,"route_point":center+offset,"route_direction":direction,"physical_motion":true,"physical_distance_mm":float(sample.distance_mm),"physical_speed_mm_s":float(sample.vx_mm_s),"physical_lateral_speed_mm_s":float(sample.vy_mm_s)})
+		field.append({"id":id,"team":str(car.team),"color":str(team_colors.get(str(car.team),"#bbbbbb")),"progress":progress,"race_lane":lane,"grid":int(car.grid),"tire":str(car.tire),"drs_active":bool(car.hyper.drs_active),"combat_target_id":int(car.racecraft.target_id),"combat_state":str(car.racecraft.phase),"finished":false,"route_point":center+offset,"route_direction":direction,"physical_motion":true,"physical_distance_mm":float(sample.distance_mm),"physical_speed_mm_s":float(sample.vx_mm_s),"physical_lateral_speed_mm_s":float(sample.vy_mm_s),"physical_attitude":attitude})
 	return field
 
 func show_physical(cars:Array,trace:Dictionary,t:float,id:int,delta:float)->bool:

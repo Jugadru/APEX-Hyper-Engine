@@ -105,12 +105,50 @@ func wheel_checks()->Dictionary:
 	model.free()
 	return {"cases":cases,"passed":passes,"stopped":stopped,"direction":direction_ok}
 
+# Independent load-to-pose checks, not a fitted dynamics model.
+func attitude_checks()->Dictionary:
+	var cases:int=0;var passed:int=0
+	var model=CarModel.new("#ffffff","Ferrari",1)
+	model.scale=Vector3.ONE*0.78
+	# 1000 kg => 9810 N. Exact static reference: front 4512.6,
+	# rear 5297.4 N. Integer load state uses 4512 / 5298 N.
+	for loads in [
+		{"fl":2256,"fr":2256,"rl":2649,"rr":2649,"normal_n":9810},
+		{"fl":3256,"fr":3256,"rl":1649,"rr":1649,"normal_n":9810},
+		{"fl":1256,"fr":1256,"rl":3649,"rr":3649,"normal_n":9810},
+		{"fl":1256,"fr":3256,"rl":1649,"rr":3649,"normal_n":9810},
+		{"fl":3256,"fr":1256,"rl":3649,"rr":1649,"normal_n":9810},
+		{"fl":3256,"fr":3256,"rl":3649,"rr":3649,"normal_n":13810},
+		{"fl":20000,"fr":20000,"rl":20000,"rr":20000,"normal_n":80000}
+	]:
+		cases+=1
+		var old:PackedByteArray=var_to_bytes(loads)
+		var pose:Dictionary=Track.physical_load_attitude(loads,1000)
+		if pose.is_empty():continue
+		var pitch:float=atan2((float(loads.rl+loads.rr-loads.fl-loads.fr)-784.8)/360000.0,3.1)
+		var roll:float=atan2(float(loads.fl+loads.rl-loads.fr-loads.rr)/360000.0,1.5)
+		var heave:float=-(float(loads.normal_n)-9810.0)/720000.0
+		var expected:Vector3=Vector3(clampf(pitch,-0.035,0.035),0,clampf(roll,-0.035,0.035))
+		Track.apply_physical_attitude(model,pose)
+		var ok:bool=model.chassis.rotation.distance_to(expected)<0.0000001 and absf(float(model.chassis.position.y)*0.78-clampf(heave,-0.035,0.035)*0.6)<0.0000001
+		ok=ok and bool(pose.limited)==(absf(pitch)>0.035 or absf(roll)>0.035 or absf(heave)>0.035)
+		ok=ok and var_to_bytes(loads)==old
+		if cases==2:ok=ok and float(pose.pitch_rad)<0.0
+		if cases==3:ok=ok and float(pose.pitch_rad)>0.0
+		if cases==4:ok=ok and float(pose.roll_rad)<0.0
+		if cases==5:ok=ok and float(pose.roll_rad)>0.0
+		if cases==6:ok=ok and float(pose.heave_m)<0.0
+		if ok:passed+=1
+	model.free()
+	return {"cases":cases,"passed":passed,"invalid":Track.physical_load_attitude({"fl":-1,"fr":1,"rl":1,"rr":1,"normal_n":2},1000).is_empty() and Track.physical_load_attitude({},1000).is_empty()}
+
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
 	if require_graphical and DisplayServer.get_name()=="headless":
 		printerr("FAIL graphical display required");quit(1);return
 	var captures:int=0;var synchronized_samples:int=0;var max_world_error:float=0.0
 	var wheel_samples:int=0;var max_wheel_error:float=0.0
+	var attitude_samples:int=0;var max_attitude_error:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -175,13 +213,29 @@ func run()->void:
 						max_world_error=maxf(max_world_error,error)
 						sync=sync and error<0.0002 and not view.track_3d.occupation.has(id) and node.visible
 						var roll_expected:float=-float(row.physical_distance_mm)/370.0
-						var wheel_ok:bool=node.wheel_spins.size()==4 and node.chassis.rotation==Vector3.ZERO
+						var wheel_ok:bool=node.wheel_spins.size()==4
 						for wheel in node.wheel_spins:
 							var roll_error:float=absf(angle_difference(float(wheel.rotation.x),roll_expected))
 							max_wheel_error=maxf(max_wheel_error,roll_error)
 							wheel_ok=wheel_ok and roll_error<0.000002
 						if wheel_ok:wheel_samples+=1
 						sync=sync and wheel_ok
+						# Independent oracle directly from committed load state,
+						# not from the computed render attitude dictionary.
+						var car:Dictionary={}
+						for candidate in ui.preview_kernel.state.cars:
+							if int(candidate.id)==id:car=candidate;break
+						var loads:Dictionary=car.get("tyres_304",car.dynamics.get("tyres_304",{}))
+						var mass:int=int(h.actors[id].maneuver_budget.mass_kg)
+						var pitch:float=atan2((float(loads.rl+loads.rr-loads.fl-loads.fr)-mass*9.81*0.08)/360000.0,3.1)
+						var roll:float=atan2(float(loads.fl+loads.rl-loads.fr-loads.rr)/360000.0,1.5)
+						var heave:float=-(float(loads.normal_n)-mass*9.81)/720000.0
+						var expected_attitude:Vector3=Vector3(clampf(pitch,-0.035,0.035),0,clampf(roll,-0.035,0.035))
+						var attitude_error:float=node.chassis.rotation.distance_to(expected_attitude)
+						max_attitude_error=maxf(max_attitude_error,attitude_error)
+						var attitude_ok:bool=attitude_error<0.0000001 and absf(float(node.chassis.position.y)*float(node.scale.y)-clampf(heave,-0.035,0.035)*0.6)<0.0000001
+						if attitude_ok:attitude_samples+=1
+						sync=sync and attitude_ok
 						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
 					if sync:synchronized_samples+=1
 					ok=ok and sync
@@ -202,14 +256,16 @@ func run()->void:
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
-			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240
+			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
+	var attitude:Dictionary=attitude_checks()
+	ok=ok and int(attitude.cases)==7 and int(attitude.passed)==7 and bool(attitude.invalid)
 	var wheels:Dictionary=wheel_checks()
 	ok=ok and int(wheels.cases)==7 and int(wheels.passed)==7 and bool(wheels.stopped) and bool(wheels.direction)
 	var clock:Dictionary=clock_checks(ui)
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
