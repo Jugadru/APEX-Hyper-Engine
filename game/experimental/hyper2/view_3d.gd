@@ -137,9 +137,10 @@ func physical_rows(cars:Array,trace:Dictionary,t:float)->Array:
 	return field
 
 func show_physical(cars:Array,trace:Dictionary,t:float,id:int,delta:float)->bool:
-	if not is_instance_valid(track_3d):return false
-	var field:Array=physical_rows(cars,trace,t)
-	if field.is_empty():return false
+	return render_physical_rows(physical_rows(cars,trace,t),id,delta)
+
+func render_physical_rows(field:Array,id:int,delta:float)->bool:
+	if not is_instance_valid(track_3d) or field.is_empty():return false
 	var focus:Dictionary=field[0]
 	for row in field:
 		if int(row.id)==id:focus=row;break

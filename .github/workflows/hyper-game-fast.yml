@@ -110,3 +110,62 @@ jobs:
           grep -q '"status":"PASS"' /tmp/hyper3064-wet.log
           if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' /tmp/hyper3064-wet.log; then exit 1; fi
           echo HYPER_GAME_FAST_PASS
+
+  physical-preview-graphics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and original inventory
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 tools/verify_evolution_inventory.py
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Prepare graphical runner and isolate user data
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          mkdir -p "$RUNNER_TEMP/hyper-preview-graphics" "$GITHUB_WORKSPACE/ci-results/physical-preview"
+          echo "XDG_DATA_HOME=$RUNNER_TEMP/hyper-preview-graphics" >> "$GITHUB_ENV"
+          echo "APEX_PREVIEW_CAPTURE_DIR=$GITHUB_WORKSPACE/ci-results/physical-preview" >> "$GITHUB_ENV"
+      - name: Import game
+        run: |
+          godot --version
+          timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > /tmp/hyper-preview-import.log 2>&1 || { tail -150 /tmp/hyper-preview-import.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' /tmp/hyper-preview-import.log; then exit 1; fi
+      - name: Real graphical preview and frame readback
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          timeout 300s xvfb-run -a -s "-screen 0 1600x1000x24" godot --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/test_physical_preview30651.gd -- --require-graphical > ci-results/physical-preview/run.log 2>&1 || { cat ci-results/physical-preview/run.log; exit 1; }
+          cat ci-results/physical-preview/run.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^FAIL ' ci-results/physical-preview/run.log; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("ci-results/physical-preview")
+          records = [json.loads(s.split("HYPER30651_PHYSICAL_PREVIEW ",1)[1]) for s in (p/"run.log").read_text().splitlines() if s.startswith("HYPER30651_PHYSICAL_PREVIEW ")]
+          assert len(records) == 1
+          r = records[0]
+          assert r["status"] == "PASS" and r["graphical"] is True
+          assert r["synchronized_samples"] == 10 and r["captures"] == 6
+          assert r["max_world_error"] < 0.0002
+          assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
+          print("HYPER30651_GRAPHICAL_GATE_PASS",r)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: physical-preview-30651
+          path: ci-results/physical-preview/
+          if-no-files-found: error
+          retention-days: 7

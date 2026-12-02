@@ -44,6 +44,8 @@ const PREVIEW_SAVE: String="user://hyper_30651_physical_preview.bin"
 const PreviewVehicle=preload("res://experimental/apex2/vehicle_dynamics.gd")
 var preview_window:Window
 var preview_view:Control
+var preview_map:Control
+var preview_sample:Dictionary={}
 var preview_kernel:Variant=null
 var preview_label:Label
 var preview_time:float=0.0
@@ -657,8 +659,11 @@ func _open_physical_preview()->void:
 	_button(buttons,"CARREGAR PRÉVIA",_load_physical_preview)
 	for style in ["aerial","chase","trackside","director"]:_button(buttons,str(style).to_upper(),_preview_camera.bind(str(style)))
 	preview_label=_label(body,"",14)
-	preview_view=View3D.new();preview_view.size_flags_vertical=SIZE_EXPAND_FILL;body.add_child(preview_view)
+	var display:=HBoxContainer.new();display.size_flags_vertical=SIZE_EXPAND_FILL;body.add_child(display)
+	preview_view=View3D.new();preview_view.size_flags_horizontal=SIZE_EXPAND_FILL;preview_view.size_flags_vertical=SIZE_EXPAND_FILL;display.add_child(preview_view)
 	preview_view.set_process(false)
+	preview_map=TrackMap.new();preview_map.custom_minimum_size=Vector2(270,200);preview_map.size_flags_vertical=SIZE_EXPAND_FILL;display.add_child(preview_map)
+	preview_map.configure_profile(preview_kernel.state.track_profile,int(preview_kernel.state.lap_length_mm),team_colors)
 	for track in data.tracks:
 		if str(track.code)=="ITA":
 			preview_view.configure_profile(preview_kernel.state.track_profile,int(preview_kernel.state.lap_length_mm),str(track.name),data.teams,team_colors)
@@ -675,7 +680,7 @@ func _preview_camera(value:String)->void:
 func _close_physical_preview()->void:
 	preview_running=false;preview_done=true;preview_kernel=null
 	if is_instance_valid(preview_window):preview_window.queue_free()
-	preview_window=null;preview_view=null;preview_label=null
+	preview_window=null;preview_view=null;preview_label=null;preview_map=null;preview_sample={}
 
 ## Clock can be exercised without a viewport. Simulation ticks are
 ## never skipped. Long frame stalls intentionally slow the preview
@@ -697,11 +702,20 @@ func _update_physical_preview(delta:float)->void:
 	advance_physical_preview(delta)
 	var trace:Dictionary=preview_kernel.state[PlanarPreview.KEY].last
 	var selected:int=int(preview_kernel.state.cars[0].id)
-	if not preview_view.show_physical(preview_kernel.state.cars,trace,preview_time,selected,render_delta):
+	var field:Array=preview_view.physical_rows(preview_kernel.state.cars,trace,preview_time)
+	if field.is_empty() or not is_instance_valid(preview_map):
 		preview_running=false;preview_done=true;preview_notice="Trajetória indisponível: visualização interrompida."
-	var sample:Dictionary=PlanarPreview.sample_motion(trace,selected,preview_time)
-	var kmh:float=float(sample.get("vx_mm_s",0.0))*0.0036
-	preview_label.text="Tick %d/30 • %.3f s • %.1f km/h • %.0f× • %s" % [int(preview_kernel.state.tick),preview_time,kmh,preview_rate,preview_notice if not preview_notice.is_empty() else ("Reproduzindo" if preview_running else "Pausado")]
+		preview_label.text=preview_notice;return
+	# One sampled field, one clock. No independent 2D interpolation.
+	var focus:Dictionary={}
+	for row in field:
+		if int(row.id)==selected:focus=row;break
+	if focus.is_empty() or not preview_map.update_physical_rows(field,selected) or not preview_view.render_physical_rows(field,selected,render_delta):
+		preview_running=false;preview_done=true;preview_notice="Trajetória indisponível: visualização interrompida."
+		preview_label.text=preview_notice;return
+	var kmh:float=float(focus.physical_speed_mm_s)*0.0036
+	preview_sample={"tick":int(trace.tick),"time_s":preview_time,"id":selected,"speed_kmh":kmh,"distance_mm":float(focus.physical_distance_mm),"lateral_m":float(focus.race_lane)}
+	preview_label.text="Tick %d/30 • %.3f s • %.1f km/h • %.0f× • %s" % [int(trace.tick),preview_time,kmh,preview_rate,preview_notice if not preview_notice.is_empty() else ("Reproduzindo" if preview_running else "Pausado")]
 
 ## Separate preview envelope: no writes to checkpoint_path, k, career
 ## or normal replay. Restore always pauses at the exact sampled instant.

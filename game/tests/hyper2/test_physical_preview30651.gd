@@ -2,6 +2,7 @@ extends SceneTree
 const Console=preload("res://experimental/hyper2/console.tscn")
 const View=preload("res://experimental/hyper2/view_3d.gd")
 const Planar=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
+const Map=preload("res://experimental/hyper/track_map.gd")
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -72,6 +73,10 @@ func clock_checks(ui)->Dictionary:
 	return {"cases":cases,"passed":passes,"disk":disk_ok,"failures":failures}
 
 func run()->void:
+	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
+	if require_graphical and DisplayServer.get_name()=="headless":
+		printerr("FAIL graphical display required");quit(1);return
+	var captures:int=0;var synchronized_samples:int=0;var max_world_error:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -90,8 +95,11 @@ func run()->void:
 		for sample in preview.state.track_profile:
 			projection.points.append(Vector2(float(sample.x)/1000.0,float(sample.y)/1000.0))
 			projection.lengths.append(float(sample.start_mm))
+		var map=Map.new()
+		map.configure_profile(preview.state.track_profile,int(preview.state.lap_length_mm),{})
 		for t in [0.0,0.05,0.1,0.15,0.2]:
 			var field:Array=projection.physical_rows(preview.state.cars,trace,t)
+			ok=ok and map.update_physical_rows(field,int(preview.state.cars[0].id)) and map.physical_positions.size()==24
 			ok=ok and field.size()==24
 			for row in field:
 				var sample:Dictionary=Planar.sample_motion(trace,int(row.id),t)
@@ -99,27 +107,65 @@ func run()->void:
 				var direction:Vector2=row.route_direction
 				var expected:Vector2=center+Vector2(-direction.y,direction.x)*float(sample.y_mm)/1000.0
 				ok=ok and row.physical_motion and Vector2(row.route_point).distance_to(expected)<0.0002 and absf(float(row.physical_speed_mm_s)-float(sample.vx_mm_s))<0.000001
+				ok=ok and map.physical_positions.has(int(row.id)) and Vector2(map.physical_positions.get(int(row.id),Vector2.ZERO)).distance_to(expected/1000.0)<0.0000002
 		ok=ok and projection.physical_rows(preview.state.cars,trace,-0.1).is_empty() and projection.physical_rows(preview.state.cars,trace,0.21).is_empty()
-		projection.free()
+		map.free();projection.free()
 		ok=ok and preview.sporting_hash()==preview_hash and ui.k.sporting_hash()==hash_value
 		if DisplayServer.get_name()!="headless":
-			ui._open_physical_preview();ui.preview_running=false
-			await process_frame;await process_frame
-			var view=ui.preview_view
-			var h:Dictionary=ui.preview_kernel.state[Planar.KEY].last
-			var physical_hash:String=ui.preview_kernel.sporting_hash()
-			for t in [0.0,0.05,0.1,0.15,0.2]:
-				ok=ok and view.show_physical(ui.preview_kernel.state.cars,h,t,int(ui.preview_kernel.state.cars[0].id),0.01)
-				var rows:Array=view.physical_rows(ui.preview_kernel.state.cars,h,t)
-				for row in rows:
-					var node:Node3D=view.track_3d.live_cars[int(row.id)]
-					var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,0.055,0)
-					ok=ok and node.position.distance_to(target)<0.0002 and not view.track_3d.occupation.has(int(row.id)) and node.visible
-			ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
-			ui._close_physical_preview()
+			# Exercise actual UI/render path at a fixed clock, with two
+			# weather conditions and real image readback from SubViewport.
+			var capture_dir:String=OS.get_environment("APEX_PREVIEW_CAPTURE_DIR")
+			for wet in [false,true]:
+				ui.weather.select(1 if wet else 0)
+				ui._open_physical_preview();ui.preview_running=false
+				await process_frame;await process_frame
+				if not is_instance_valid(ui.preview_view) or ui.preview_kernel==null:
+					ok=false;continue
+				var view=ui.preview_view
+				var h:Dictionary=ui.preview_kernel.state[Planar.KEY].last
+				var physical_hash:String=ui.preview_kernel.sporting_hash()
+				var focus_id:int=int(ui.preview_kernel.state.cars[0].id)
+				for t in [0.0,0.05,0.1,0.15,0.2]:
+					ui.preview_time=t;ui._update_physical_preview(0.0)
+					var rows:Array=view.physical_rows(ui.preview_kernel.state.cars,h,t)
+					var sample:Dictionary=Planar.sample_motion(h,focus_id,t)
+					var sync:bool=rows.size()==24 and ui.preview_map.physical_positions.size()==24 and view.track_3d.live_cars.size()==24
+					sync=sync and int(ui.preview_sample.get("tick",-1))==int(h.tick) and float(ui.preview_sample.get("time_s",-1.0))==t and absf(float(ui.preview_sample.get("speed_kmh",-1.0))-float(sample.vx_mm_s)*0.0036)<0.000001
+					sync=sync and ui.preview_label.text.contains("%.1f km/h" % (float(sample.vx_mm_s)*0.0036))
+					for row in rows:
+						var id:int=int(row.id)
+						var node:Node3D=view.track_3d.live_cars.get(id)
+						if not is_instance_valid(node):sync=false;continue
+						var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,0.055,0)
+						var error:float=node.position.distance_to(target)
+						max_world_error=maxf(max_world_error,error)
+						sync=sync and error<0.0002 and not view.track_3d.occupation.has(id) and node.visible
+						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
+					if sync:synchronized_samples+=1
+					ok=ok and sync
+					if t in [0.0,0.1,0.2]:
+						await process_frame;await RenderingServer.frame_post_draw
+						var image:Image=view.viewport_3d.get_texture().get_image()
+						var valid_image:bool=image!=null and not image.is_empty() and image.get_width()>100 and image.get_height()>100
+						if valid_image:
+							var first:Color=image.get_pixel(0,0);var different:bool=false
+							for yy in range(0,image.get_height(),16):
+								for xx in range(0,image.get_width(),16):
+									if image.get_pixel(xx,yy).is_equal_approx(first)==false:different=true
+							valid_image=valid_image and different
+						if valid_image and not capture_dir.is_empty():
+							var filename:String="%s/%s_%03d.png" % [capture_dir,"wet" if wet else "dry",roundi(t*1000.0)]
+							valid_image=image.save_png(filename)==OK
+						if valid_image:captures+=1
+						ok=ok and valid_image
+				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
+				ui._close_physical_preview();await process_frame
+			ok=ok and synchronized_samples==10 and captures==6
+			if require_graphical:ok=ok and not capture_dir.is_empty()
+
 	var clock:Dictionary=clock_checks(ui)
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
