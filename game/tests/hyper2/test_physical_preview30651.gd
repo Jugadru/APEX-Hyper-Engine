@@ -3,6 +3,8 @@ const Console=preload("res://experimental/hyper2/console.tscn")
 const View=preload("res://experimental/hyper2/view_3d.gd")
 const Planar=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
 const Map=preload("res://experimental/hyper/track_map.gd")
+const Track=preload("res://scripts/track_3d.gd")
+const CarModel=preload("res://scripts/car_model_3d.gd")
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -72,11 +74,43 @@ func clock_checks(ui)->Dictionary:
 	ui.preview_kernel=null;ui.preview_running=false
 	return {"cases":cases,"passed":passes,"disk":disk_ok,"failures":failures}
 
+# Independent analytic wheel phase tests. Include reverse seek,
+# large unwrapped distances and same position at different frame times.
+func wheel_checks()->Dictionary:
+	var cases:int=0;var passes:int=0
+	var model=CarModel.new("#ffffff","Ferrari",1)
+	var radius:float=0.37
+	for distance in [0.0,185.0*PI,370.0*PI,740.0*PI,12345.678,9999999.75,0.0]:
+		cases+=1
+		Track.apply_physical_wheels(model,distance)
+		var expected:float=-distance/(1000.0*radius)
+		var ok:bool=model.wheel_spins.size()==4 and model.chassis.rotation==Vector3.ZERO and model.chassis.position==Vector3.ZERO
+		for wheel in model.wheel_spins:
+			ok=ok and absf(angle_difference(float(wheel.rotation.x),expected))<0.000002
+		for pivot in model.steering_pivots:ok=ok and pivot.rotation.y==0.0
+		if ok:passes+=1
+	# Stationary samples: phase must not drift, even when an old
+	# animation had nonzero motion speed, chassis pitch or steering.
+	Track.apply_physical_wheels(model,100050.0)
+	var before:Array=[]
+	for wheel in model.wheel_spins:before.append(float(wheel.rotation.x))
+	model.motion_speed=30.0;model.chassis.rotation.x=0.1
+	for pivot in model.steering_pivots:pivot.rotation.y=0.2
+	for i in range(30):Track.apply_physical_wheels(model,100050.0)
+	var stopped:bool=model.chassis.rotation==Vector3.ZERO
+	for i in range(model.wheel_spins.size()):stopped=stopped and float(model.wheel_spins[i].rotation.x)==float(before[i])
+	for pivot in model.steering_pivots:stopped=stopped and pivot.rotation.y==0.0
+	# Quarter revolution travels pi*r/2, with correct forward sign.
+	var direction_ok:bool=absf(angle_difference(Track.physical_wheel_phase(0.5*PI*radius*1000.0),-PI/2.0))<0.000001
+	model.free()
+	return {"cases":cases,"passed":passes,"stopped":stopped,"direction":direction_ok}
+
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
 	if require_graphical and DisplayServer.get_name()=="headless":
 		printerr("FAIL graphical display required");quit(1);return
 	var captures:int=0;var synchronized_samples:int=0;var max_world_error:float=0.0
+	var wheel_samples:int=0;var max_wheel_error:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -140,6 +174,14 @@ func run()->void:
 						var error:float=node.position.distance_to(target)
 						max_world_error=maxf(max_world_error,error)
 						sync=sync and error<0.0002 and not view.track_3d.occupation.has(id) and node.visible
+						var roll_expected:float=-float(row.physical_distance_mm)/370.0
+						var wheel_ok:bool=node.wheel_spins.size()==4 and node.chassis.rotation==Vector3.ZERO
+						for wheel in node.wheel_spins:
+							var roll_error:float=absf(angle_difference(float(wheel.rotation.x),roll_expected))
+							max_wheel_error=maxf(max_wheel_error,roll_error)
+							wheel_ok=wheel_ok and roll_error<0.000002
+						if wheel_ok:wheel_samples+=1
+						sync=sync and wheel_ok
 						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
 					if sync:synchronized_samples+=1
 					ok=ok and sync
@@ -160,12 +202,14 @@ func run()->void:
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
-			ok=ok and synchronized_samples==10 and captures==6
+			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
+	var wheels:Dictionary=wheel_checks()
+	ok=ok and int(wheels.cases)==7 and int(wheels.passed)==7 and bool(wheels.stopped) and bool(wheels.direction)
 	var clock:Dictionary=clock_checks(ui)
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

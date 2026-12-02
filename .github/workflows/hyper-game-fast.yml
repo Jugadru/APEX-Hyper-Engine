@@ -159,6 +159,8 @@ jobs:
           assert r["status"] == "PASS" and r["graphical"] is True
           assert r["synchronized_samples"] == 10 and r["captures"] == 6
           assert r["max_world_error"] < 0.0002
+          assert r["wheel_samples"] == 240 and r["max_wheel_error_rad"] < 0.000002
+          assert r["wheel_cases"] == r["wheel_pass"] == 7 and r["wheel_stopped"] is True and r["wheel_direction"] is True
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY

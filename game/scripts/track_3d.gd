@@ -258,7 +258,13 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			var prior: Vector2 = _direction_on_route(progress - 0.0018)
 			var future: Vector2 = _direction_on_route(progress + 0.0018)
 			steering = clampf(prior.cross(future) * 0.60, -0.24, 0.24)
-		model.call("update_motion", distance, steering, delta)
+		if bool(car.get("physical_motion",false)):
+			# Absolute roll from the committed longitudinal trajectory.
+			# Do not derive roll, vibration, pitch or roll attitude from
+			# screen-space travel or wall-clock frame rate.
+			apply_physical_wheels(model,float(car.physical_distance_mm))
+		else:
+			model.call("update_motion", distance, steering, delta)
 		model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
 		model.call("set_tire_compound", str(car.get("tire", "Médio")))
 		var wheel_visual_phase: float = float(car.get("pit_phase", 0.0)) if in_pit else -1.0
@@ -281,6 +287,29 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			visual_lanes.erase(existing)
 			pit_visual_phase.erase(existing)
 			projection_hints.erase(existing)
+
+## E-V2A: nominal no-slip longitudinal wheel roll, independent of
+## render scale, frame delta, playback speed, camera and seeks.
+## The existing procedural tyre mesh has a 0.37 local radius; use
+## that same nominal radius in metres for this preview convention.
+## This is not a simulated wheel angular velocity/slip model.
+static func physical_wheel_phase(distance_mm:float)->float:
+	return fposmod(-distance_mm/1000.0/CarModelScript.WHEEL_RADIUS,TAU)
+
+static func apply_physical_wheels(model:Node3D,distance_mm:float)->void:
+	var phase:float=physical_wheel_phase(distance_mm)
+	# Local forward is -Z; negative X rotation makes the bottom
+	# contact-point velocity cancel forward translation.
+	for wheel in model.wheel_spins:
+		wheel.rotation.x=phase
+	# Until E-V2B, do not invent suspension motion or steering
+	# from the old frame-difference heuristic.
+	for pivot in model.steering_pivots:
+		pivot.rotation.y=0.0
+	model.chassis.rotation=Vector3.ZERO
+	model.chassis.position=Vector3.ZERO
+	model.steer_value=0.0
+	model.driven_meters=distance_mm/1000.0
 
 func _sample_occupied_pose(car: Dictionary, requested_lane: float, retreat: float) -> Dictionary:
 	var perf_started := Perf.begin() if Perf.enabled else 0
