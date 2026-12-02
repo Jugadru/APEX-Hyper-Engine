@@ -243,6 +243,11 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			else:
 				model.visible = true
 
+		if bool(car.get("physical_motion",false)):
+			apply_physical_dimensions(model)
+			target_world.y=physical_ground_anchor_y()
+		else:
+			restore_physical_dimensions(model)
 		var distance: float = 0.0
 		if last_positions.has(id):
 			distance = minf(target_world.distance_to(last_positions[id]), 5.0)
@@ -290,6 +295,35 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			visual_lanes.erase(existing)
 			pit_visual_phase.erase(existing)
 			projection_hints.erase(existing)
+
+## E-V2C2B1: preview-only affine fit from measured mesh extents.
+## Preserve circular wheel radial dimensions and original resources.
+const PHYSICAL_MODEL_SCALE:Vector3=Vector3(0.39,0.54,0.54)
+const PHYSICAL_DIMENSIONS_META:StringName=&"physical_dimensions_30651"
+
+static func physical_ground_anchor_y()->float:
+	# Asphalt surface .061, authored wheel hub .39, rolling radius .37m.
+	return 0.061+CarModelScript.WHEEL_RADIUS*WORLD_SCALE-0.39*PHYSICAL_MODEL_SCALE.y
+
+static func apply_physical_dimensions(model:Node3D)->void:
+	if not model.has_meta(PHYSICAL_DIMENSIONS_META):
+		var pivots:Array=[]
+		for wheel in model.wheel_spins:
+			var pivot:Node3D=wheel.get_parent()
+			pivots.append({"node":pivot,"scale":pivot.scale})
+		model.set_meta(PHYSICAL_DIMENSIONS_META,{"scale":model.scale,"pivots":pivots})
+	model.scale=PHYSICAL_MODEL_SCALE
+	for wheel in model.wheel_spins:
+		var pivot:Node3D=wheel.get_parent()
+		pivot.scale=Vector3(1.0,WORLD_SCALE/PHYSICAL_MODEL_SCALE.y,WORLD_SCALE/PHYSICAL_MODEL_SCALE.z)
+
+static func restore_physical_dimensions(model:Node3D)->void:
+	if not model.has_meta(PHYSICAL_DIMENSIONS_META):return
+	var saved:Dictionary=model.get_meta(PHYSICAL_DIMENSIONS_META)
+	model.scale=saved.scale
+	for entry in saved.pivots:
+		if is_instance_valid(entry.node):entry.node.scale=entry.scale
+	model.remove_meta(PHYSICAL_DIMENSIONS_META)
 
 ## E-V2A: nominal no-slip longitudinal wheel roll, independent of
 ## render scale, frame delta, playback speed, camera and seeks.

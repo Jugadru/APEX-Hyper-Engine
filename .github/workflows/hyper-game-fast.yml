@@ -172,7 +172,9 @@ jobs:
           assert r["envelope_samples"] == 240 and r["route_segments"] >= 8
           assert r["metric_ok"] is True and abs(r["metric_mean"] - 0.6) < 0.000002
           assert abs(r["metric_min"] - 0.6) < 0.0003 and abs(r["metric_max"] - 0.6) < 0.0003
-          assert 0 <= r["envelope_overflow"] <= 240 and r["max_envelope_ratio"] > 0
+          assert r["envelope_overflow"] == 0 and 0 < r["max_envelope_ratio"] <= 1
+          assert r["calibrated_cases"] == r["calibrated_fit"] == 54 and 0 < r["calibrated_ratio"] <= 1
+          assert r["dimensions_restored"] is True and r["dimension_wheel_samples"] == 240
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY

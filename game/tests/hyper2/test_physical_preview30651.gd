@@ -298,14 +298,18 @@ func inside_bound(actual:Dictionary,bound:Dictionary)->bool:
 
 # Exact neutral vertex extents and sampled combined compliance envelope.
 # This is a measured baseline, not a claim of collision-free geometry.
-func geometry_audit(metric:Dictionary)->Dictionary:
+func geometry_audit(metric:Dictionary,calibrated:bool=false)->Dictionary:
 	var model=CarModel.new("#ffffff","Ferrari",1)
 	model.scale=Vector3.ONE*0.78
+	if calibrated:Track.apply_physical_dimensions(model)
 	var neutral:Dictionary=measure_meshes(model,true)
 	var neutral_box:Dictionary=measure_meshes(model,false)
 	var ok:bool=inside_bound(neutral,neutral_box)
 	var lo:=Vector3(INF,INF,INF);var hi:=Vector3(-INF,-INF,-INF)
 	var cases:int=0;var passes:int=0;var vertices:int=0
+	var conservative_ratio:float=0.0;var fit:int=0
+	var half_width:float=Contact.WIDTH_MM/2000.0*float(metric.lat_scale)
+	var half_length:float=Contact.LENGTH_MM/2000.0*float(metric.long_min)
 	for pitch in [-0.035,0.0,0.035]:
 		for roll in [-0.035,0.0,0.035]:
 			for heave in [-0.035,0.0,0.035]:
@@ -322,18 +326,64 @@ func geometry_audit(metric:Dictionary)->Dictionary:
 					if link_ok and inside_bound(measured,conservative) and not neutral.is_empty() and int(measured.parts)==int(neutral.parts) and int(measured.vertices)==int(neutral.vertices):
 						passes+=1;vertices+=int(measured.vertices)
 						lo=lo.min(measured.lo);hi=hi.max(measured.hi)
+						var rx:float=maxf(absf(float(conservative.lo.x)),absf(float(conservative.hi.x)))*float(model.scale.x)/half_width
+						var rz:float=maxf(absf(float(conservative.lo.z)),absf(float(conservative.hi.z)))*float(model.scale.z)/half_length
+						var ratio:float=maxf(rx,rz)
+						conservative_ratio=maxf(conservative_ratio,ratio)
+						if ratio<=1.0:fit+=1
 					else:ok=false
 	# Compare anchored half extents, not just the overall width/length.
 	# A candidate uniform scale is diagnostic only: the centreline is
 	# schematic, so corner/tangent geometry still needs a separate fix.
 	var local_x:float=maxf(absf(lo.x),absf(hi.x));var local_z:float=maxf(absf(lo.z),absf(hi.z))
-	var half_width:float=Contact.WIDTH_MM/2000.0*float(metric.lat_scale)
-	var half_length:float=Contact.LENGTH_MM/2000.0*float(metric.long_min)
 	var candidate_scale:float=minf(half_width/local_x,half_length/local_z)
 	var neutral_size:Vector3=neutral.hi-neutral.lo if not neutral.is_empty() else Vector3.ZERO
 	var result:Dictionary={"ok":ok and cases==54 and passes==54 and local_x>0.0 and local_z>0.0 and is_finite(candidate_scale) and candidate_scale>0.0,"cases":cases,"passed":passes,"parts":int(neutral.get("parts",0)),"vertices_per_model":int(neutral.get("vertices",0)),"vertices_measured":vertices,"neutral_width_local":neutral_size.x,"neutral_length_local":neutral_size.z,"neutral_height_local":neutral_size.y,"sampled_half_width_local":local_x,"sampled_half_length_local":local_z,"legacy_half_width_world":local_x*0.78,"legacy_half_length_world":local_z*0.78,"physical_half_width_world":half_width,"physical_half_length_world_min":half_length,"candidate_uniform_scale_sampled":candidate_scale,"width_overflow_ratio":local_x*0.78/half_width,"length_overflow_ratio":local_z*0.78/half_length}
+	result["calibrated"]=calibrated
+	result["fit"]=fit
+	result["max_conservative_ratio"]=conservative_ratio
+	result["root_scale"]=[float(model.scale.x),float(model.scale.y),float(model.scale.z)]
 	model.free()
 	return result
+
+# Independent radial basis and original mesh radius certificate.
+func dimensional_wheel_certificate(model:Node3D)->bool:
+	if model.wheel_spins.size()!=4:return false
+	if model.scale.distance_to(Vector3(0.39,0.54,0.54))>0.000001:return false
+	for spin in model.wheel_spins:
+		var pivot:Node3D=spin.get_parent()
+		var radial:Basis=Basis.from_scale(model.scale)*pivot.transform.basis*spin.transform.basis
+		var y:Vector3=radial.y;var z:Vector3=radial.z
+		if absf(y.length()-0.6)>0.000001 or absf(z.length()-0.6)>0.000001 or absf(y.dot(z))>0.000001:return false
+		if absf(float(pivot.position.y)-0.39)>0.000001:return false
+		var tire:MeshInstance3D=spin.get_node_or_null("RoundedSlick")
+		if tire==null or tire.mesh==null:return false
+		var size:Vector3=tire.mesh.get_aabb().size
+		if absf(float(size.y)*y.length()*0.5-0.222)>0.000001 or absf(float(size.z)*z.length()*0.5-0.222)>0.000001:return false
+	return true
+
+func dimension_restore_checks()->bool:
+	var model=CarModel.new("#ffffff","Ferrari",1)
+	model.scale=Vector3.ONE*0.78
+	var original:Dictionary={}
+	var parts:Array=[]
+	collect_meshes(model.chassis,Transform3D.IDENTITY,parts)
+	for spin in model.wheel_spins:collect_meshes(spin.get_parent(),Transform3D.IDENTITY,parts)
+	for spin in model.wheel_spins:original[spin.get_instance_id()]=spin.get_parent().transform
+	Track.apply_physical_dimensions(model)
+	var ok:bool=dimensional_wheel_certificate(model)
+	Track.apply_physical_dimensions(model)
+	ok=ok and dimensional_wheel_certificate(model)
+	Track.restore_physical_dimensions(model)
+	ok=ok and model.scale==Vector3.ONE*0.78 and not model.has_meta(Track.PHYSICAL_DIMENSIONS_META)
+	for spin in model.wheel_spins:ok=ok and spin.get_parent().transform==original[spin.get_instance_id()]
+	var restored:Array=[]
+	collect_meshes(model.chassis,Transform3D.IDENTITY,restored)
+	for spin in model.wheel_spins:collect_meshes(spin.get_parent(),Transform3D.IDENTITY,restored)
+	ok=ok and restored.size()==parts.size()
+	for i in range(mini(restored.size(),parts.size())):ok=ok and restored[i].mesh==parts[i].mesh and restored[i].xf==parts[i].xf
+	model.free()
+	return ok
 
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
@@ -343,7 +393,8 @@ func run()->void:
 	var wheel_samples:int=0;var max_wheel_error:float=0.0
 	var attitude_samples:int=0;var max_attitude_error:float=0.0
 	var linkage_samples:int=0;var max_linkage_error:float=0.0
-	var metric:Dictionary={};var legacy_metric:Dictionary={};var metric_ok:bool=false;var geometry:Dictionary={};var envelope_samples:int=0;var envelope_overflow:int=0;var max_envelope_ratio:float=0.0
+	var metric:Dictionary={};var legacy_metric:Dictionary={};var metric_ok:bool=false;var geometry:Dictionary={};var calibrated_geometry:Dictionary={};var envelope_samples:int=0;var envelope_overflow:int=0;var max_envelope_ratio:float=0.0
+	var dimension_wheel_samples:int=0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -408,9 +459,13 @@ func run()->void:
 			# Exercise actual UI/render path at a fixed clock, with two
 			# weather conditions and real image readback from SubViewport.
 			var capture_dir:String=OS.get_environment("APEX_PREVIEW_CAPTURE_DIR")
-			if not metric.is_empty():geometry=geometry_audit(metric)
-			ok=ok and bool(geometry.get("ok",false))
+			if not metric.is_empty():
+				geometry=geometry_audit(metric)
+				calibrated_geometry=geometry_audit(metric,true)
+			ok=ok and bool(geometry.get("ok",false)) and bool(calibrated_geometry.get("ok",false))
+			ok=ok and int(calibrated_geometry.get("fit",0))==54 and int(calibrated_geometry.get("parts",0))==int(geometry.get("parts",-1)) and int(calibrated_geometry.get("vertices_per_model",0))==int(geometry.get("vertices_per_model",-1))
 			print("HYPER30651_MESH_ENVELOPE "+JSON.stringify(geometry))
+			print("HYPER30651_CALIBRATED_ENVELOPE "+JSON.stringify(calibrated_geometry))
 			for wet in [false,true]:
 				ui.weather.select(1 if wet else 0)
 				ui._open_physical_preview();ui.preview_running=false
@@ -437,7 +492,7 @@ func run()->void:
 						var id:int=int(row.id)
 						var node:Node3D=view.track_3d.live_cars.get(id)
 						if not is_instance_valid(node):sync=false;continue
-						var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,0.055,0)
+						var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,0.0724,0)
 						var error:float=node.position.distance_to(target)
 						max_world_error=maxf(max_world_error,error)
 						sync=sync and error<0.0002 and not view.track_3d.occupation.has(id) and node.visible
@@ -478,7 +533,11 @@ func run()->void:
 							var ratio:float=maxf(rx,rz)
 							max_envelope_ratio=maxf(max_envelope_ratio,ratio)
 							if ratio>1.0:envelope_overflow+=1
+							sync=sync and ratio<=1.0
 						else:sync=false
+						var dimensions_ok:bool=dimensional_wheel_certificate(node)
+						if dimensions_ok:dimension_wheel_samples+=1
+						sync=sync and dimensions_ok
 						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
 					if sync:synchronized_samples+=1
 					ok=ok and sync
@@ -499,9 +558,11 @@ func run()->void:
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
-			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240
+			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240 and envelope_overflow==0 and dimension_wheel_samples==240
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
+	var dimensions_restored:bool=dimension_restore_checks()
+	ok=ok and dimensions_restored
 	var linkage_report:Dictionary=linkage_checks()
 	ok=ok and int(linkage_report.cases)==27 and int(linkage_report.passed)==27 and int(linkage_report.links)==216 and bool(linkage_report.restored) and bool(linkage_report.rejected) and bool(linkage_report.neutral_ok) and int(linkage_report.neutral_links)==8 and int(linkage_report.upper_count)==4 and int(linkage_report.lower_count)==4
 	var attitude:Dictionary=attitude_checks()
@@ -512,5 +573,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
