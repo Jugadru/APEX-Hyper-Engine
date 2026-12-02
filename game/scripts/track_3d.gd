@@ -362,7 +362,7 @@ static func capture_physical_linkage(model:Node3D)->Array:
 		for z in [-1.63,1.17]:
 			for upper in [false,true]:
 				var a:Vector3=Vector3(side*0.38,0.63,z+0.18) if upper else Vector3(side*0.32,0.48,z)
-				var b:Vector3=Vector3(side*0.94,0.37,z+0.18) if upper else Vector3(side*0.93,0.36,z)
+				var b:Vector3=Vector3(side*0.94,0.37,z) if upper else Vector3(side*0.93,0.36,z)
 				var radius:float=0.026 if upper else 0.029
 				var found:MeshInstance3D=null
 				for child in model.chassis.get_children():

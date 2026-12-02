@@ -151,7 +151,7 @@ func linkage_certificate(model:Node3D)->Dictionary:
 		for z in [-1.63,1.17]:
 			for upper in [false,true]:
 				var a:Vector3=model.chassis.transform*(Vector3(side*0.38,0.63,z+0.18) if upper else Vector3(side*0.32,0.48,z))
-				var b:Vector3=Vector3(side*0.94,0.37,z+0.18) if upper else Vector3(side*0.93,0.36,z)
+				var b:Vector3=Vector3(side*0.94,0.37,z) if upper else Vector3(side*0.93,0.36,z)
 				var radius:float=0.026 if upper else 0.029
 				var best:float=INF;var found:int=-1
 				for child in model.chassis.get_children():
@@ -175,6 +175,26 @@ func linkage_checks()->Dictionary:
 	var original:Dictionary={}
 	for child in model.chassis.get_children():
 		if child is MeshInstance3D:original[child.get_instance_id()]={"transform":child.transform,"mesh":child.mesh}
+	# Gate authored geometry before changing attitude or applying a
+	# transform. The source model's upper rod is diagonal in Z:
+	# inboard z+0.18, outboard z. Measure actual neutral cylinders.
+	var neutral:Dictionary=linkage_certificate(model)
+	var captured:Array=Track.capture_physical_linkage(model)
+	var neutral_ok:bool=int(neutral.links)==8 and captured.size()==8
+	var upper_count:int=0;var lower_count:int=0
+	for child in model.chassis.get_children():
+		if not child is MeshInstance3D or not child.mesh is CylinderMesh:continue
+		var mesh:CylinderMesh=child.mesh
+		var half:Vector3=Vector3.UP*mesh.height*0.5
+		var pa:Vector3=child.transform*(-half);var pb:Vector3=child.transform*half
+		if absf(mesh.top_radius-0.026)<0.000001:
+			upper_count+=1
+			neutral_ok=neutral_ok and absf(float(pa.z-pb.z)-0.18)<0.000002
+		elif absf(mesh.top_radius-0.029)<0.000001:
+			lower_count+=1
+			neutral_ok=neutral_ok and absf(float(pa.z-pb.z))<0.000002
+	neutral_ok=neutral_ok and upper_count==4 and lower_count==4
+	if not neutral_ok:printerr("FAIL neutral suspension geometry ",neutral," captured=",captured.size()," upper=",upper_count," lower=",lower_count)
 	var pivots:Dictionary={}
 	for wheel in model.wheel_spins:pivots[wheel.get_parent().get_instance_id()]=wheel.get_parent().transform
 	var cases:int=0;var passed:int=0;var links:int=0;var max_error:float=0.0
@@ -186,6 +206,7 @@ func linkage_checks()->Dictionary:
 				Track.apply_physical_attitude(model,pose)
 				var ok:bool=Track.apply_physical_linkage(model)
 				var certificate:Dictionary=linkage_certificate(model)
+				if not ok or int(certificate.links)!=8:printerr("FAIL linkage sample ",pose," captured=",ok," certificate=",certificate)
 				ok=ok and int(certificate.links)==8
 				links+=int(certificate.links);max_error=maxf(max_error,float(certificate.max_error))
 				for wheel in model.wheel_spins:ok=ok and wheel.get_parent().transform==pivots[wheel.get_parent().get_instance_id()]
@@ -215,7 +236,7 @@ func linkage_checks()->Dictionary:
 		for child in model.chassis.get_children():
 			if child is MeshInstance3D:rejected=rejected and child.transform==original[child.get_instance_id()].transform
 	model.free()
-	return {"cases":cases,"passed":passed,"links":links,"max_error":max_error,"restored":restored,"rejected":rejected}
+	return {"cases":cases,"passed":passed,"links":links,"max_error":max_error,"restored":restored,"rejected":rejected,"neutral_ok":neutral_ok,"neutral_links":int(neutral.links),"upper_count":upper_count,"lower_count":lower_count}
 
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
@@ -341,7 +362,7 @@ func run()->void:
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
 	var linkage_report:Dictionary=linkage_checks()
-	ok=ok and int(linkage_report.cases)==27 and int(linkage_report.passed)==27 and int(linkage_report.links)==216 and bool(linkage_report.restored) and bool(linkage_report.rejected)
+	ok=ok and int(linkage_report.cases)==27 and int(linkage_report.passed)==27 and int(linkage_report.links)==216 and bool(linkage_report.restored) and bool(linkage_report.rejected) and bool(linkage_report.neutral_ok) and int(linkage_report.neutral_links)==8 and int(linkage_report.upper_count)==4 and int(linkage_report.lower_count)==4
 	var attitude:Dictionary=attitude_checks()
 	ok=ok and int(attitude.cases)==7 and int(attitude.passed)==7 and bool(attitude.invalid)
 	var wheels:Dictionary=wheel_checks()
@@ -350,5 +371,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
