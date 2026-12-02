@@ -245,7 +245,7 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 
 		if bool(car.get("physical_motion",false)):
 			apply_physical_dimensions(model)
-			target_world.y=physical_ground_anchor_y()
+			target_world.y=physical_ground_anchor_y(float(car.physical_distance_mm))
 		else:
 			restore_physical_dimensions(model)
 		var distance: float = 0.0
@@ -301,9 +301,18 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 const PHYSICAL_MODEL_SCALE:Vector3=Vector3(0.39,0.54,0.54)
 const PHYSICAL_DIMENSIONS_META:StringName=&"physical_dimensions_30651"
 
-static func physical_ground_anchor_y()->float:
-	# Asphalt surface .061, authored wheel hub .39, rolling radius .37m.
-	return 0.061+CarModelScript.WHEEL_RADIUS*WORLD_SCALE-0.39*PHYSICAL_MODEL_SCALE.y
+## E-V2C2B2: the original RoundedSlick is a 48-sided circular
+## tread. Use its support function, rather than an ideal circle,
+## to maintain exact flat-asphalt mesh contact at every wheel phase.
+## All four hubs are fixed at .39 and share the same rolling phase.
+## Only the vertical presentation anchor changes (submillimetre).
+const PHYSICAL_TREAD_SEGMENTS:int=48
+static func physical_ground_anchor_y(distance_mm:float)->float:
+	var phase:float=physical_wheel_phase(distance_mm)
+	var step:float=TAU/float(PHYSICAL_TREAD_SEGMENTS)
+	var nearest:float=fposmod(phase+step*0.5,step)-step*0.5
+	var support:float=CarModelScript.WHEEL_RADIUS*WORLD_SCALE*cos(nearest)
+	return 0.061+support-0.39*PHYSICAL_MODEL_SCALE.y
 
 static func apply_physical_dimensions(model:Node3D)->void:
 	if not model.has_meta(PHYSICAL_DIMENSIONS_META):

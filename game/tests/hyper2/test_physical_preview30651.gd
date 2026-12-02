@@ -385,6 +385,80 @@ func dimension_restore_checks()->bool:
 	model.free()
 	return ok
 
+# Independent exhaustive support oracle using all 48 authored tread
+# directions; no call to the production support function.
+func expected_ground_anchor(distance_mm:float)->float:
+	var phase:float=-distance_mm/370.0
+	var support:float=0.0
+	for i in range(48):
+		support=maxf(support,-0.222*cos(TAU*float(i)/48.0+phase))
+	return 0.061+support-0.2106
+
+func ground_phase_checks()->Dictionary:
+	var cases:int=0;var passed:int=0;var error_max:float=0.0
+	for i in range(97):
+		var distance:float=float(i)*TAU*370.0/96.0
+		var y:float=Track.physical_ground_anchor_y(distance)
+		var error:float=absf(y-expected_ground_anchor(distance))
+		error_max=maxf(error_max,error);cases+=1
+		if error<0.0000001 and y>=0.0719 and y<=0.0724001:passed+=1
+	# Large unwrapped distance, paused sample, backward seek.
+	var d:float=5793000.125
+	var large:bool=absf(Track.physical_ground_anchor_y(d)-expected_ground_anchor(d))<0.0000001
+	var same:float=Track.physical_ground_anchor_y(d)
+	Track.physical_ground_anchor_y(0.0)
+	large=large and same==Track.physical_ground_anchor_y(d)
+	return {"cases":cases,"pass":passed,"max_error":error_max,"seek":large}
+
+# Retrieve actual rendered asphalt triangles, excluding decorative
+# paint, curb, finish line, and shoulder overlays. World coordinates.
+func asphalt_triangles(track:Node3D)->PackedVector3Array:
+	var surface:MeshInstance3D=track.course_root.get_node_or_null("Asphalt")
+	var out:PackedVector3Array=[]
+	if surface==null or surface.mesh==null:return out
+	for vertex in surface.mesh.get_faces():out.append(surface.global_transform*vertex)
+	return out
+
+func asphalt_contains(p:Vector3,triangles:PackedVector3Array)->bool:
+	var point:=Vector2(p.x,p.z)
+	for i in range(0,triangles.size()-2,3):
+		var a:=Vector2(triangles[i].x,triangles[i].z)
+		var b:=Vector2(triangles[i+1].x,triangles[i+1].z)
+		var c:=Vector2(triangles[i+2].x,triangles[i+2].z)
+		if point.x<minf(a.x,minf(b.x,c.x))-0.0001 or point.x>maxf(a.x,maxf(b.x,c.x))+0.0001 or point.y<minf(a.y,minf(b.y,c.y))-0.0001 or point.y>maxf(a.y,maxf(b.y,c.y))+0.0001:continue
+		var area:float=(b-a).cross(c-a)
+		if absf(area)<0.0000001:continue
+		var u:float=(b-a).cross(point-a)/area
+		var v:float=(c-b).cross(point-b)/area
+		var w:float=(a-c).cross(point-c)/area
+		if minf(u,minf(v,w))>=-0.000001:return true
+	return false
+
+# Measure real tire surface vertices at the actual model transform.
+# No idealized radius/AABB used to certify the lowest vertex.
+func ground_mesh_certificate(model:Node3D,triangles:PackedVector3Array)->Dictionary:
+	var wheels:int=0;var max_error:float=0.0;var outside:int=0
+	if triangles.is_empty():return {"wheels":0,"max_error":0.0,"outside":4}
+	for spin in model.wheel_spins:
+		var tire:MeshInstance3D=spin.get_node_or_null("RoundedSlick")
+		if tire==null or tire.mesh==null:continue
+		var lowest:=Vector3(0,INF,0)
+		var vertices:int=0
+		for i in range(tire.mesh.get_surface_count()):
+			var arrays:Array=tire.mesh.surface_get_arrays(i)
+			if arrays.size()!=Mesh.ARRAY_MAX or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:continue
+			for vertex in arrays[Mesh.ARRAY_VERTEX]:
+				var world:Vector3=tire.global_transform*vertex
+				if world.y<lowest.y:lowest=world
+				vertices+=1
+		if vertices==0 or not lowest.is_finite():continue
+		var error:float=absf(lowest.y-0.061)
+		max_error=maxf(max_error,error)
+		var inside:bool=asphalt_contains(lowest,triangles)
+		if not inside:outside+=1
+		if error<0.000002 and inside:wheels+=1
+	return {"wheels":wheels,"max_error":max_error,"outside":outside}
+
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
 	if require_graphical and DisplayServer.get_name()=="headless":
@@ -395,6 +469,7 @@ func run()->void:
 	var linkage_samples:int=0;var max_linkage_error:float=0.0
 	var metric:Dictionary={};var legacy_metric:Dictionary={};var metric_ok:bool=false;var geometry:Dictionary={};var calibrated_geometry:Dictionary={};var envelope_samples:int=0;var envelope_overflow:int=0;var max_envelope_ratio:float=0.0
 	var dimension_wheel_samples:int=0
+	var ground_wheels:int=0;var ground_outside:int=0;var max_ground_error:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -478,6 +553,9 @@ func run()->void:
 				ok=ok and ui.preview_map.points.size()==view.points.size()
 				for i in range(view.points.size()):
 					ok=ok and ui.preview_map.points[i]==view.points[i]/1000.0
+				var triangles:PackedVector3Array=asphalt_triangles(view.track_3d)
+				ok=ok and triangles.size()>=6 and triangles.size()%3==0
+				for vertex in triangles:ok=ok and absf(float(vertex.y)-0.061)<0.000002
 				var h:Dictionary=ui.preview_kernel.state[Planar.KEY].last
 				var physical_hash:String=ui.preview_kernel.sporting_hash()
 				var focus_id:int=int(ui.preview_kernel.state.cars[0].id)
@@ -492,7 +570,7 @@ func run()->void:
 						var id:int=int(row.id)
 						var node:Node3D=view.track_3d.live_cars.get(id)
 						if not is_instance_valid(node):sync=false;continue
-						var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,0.0724,0)
+						var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,expected_ground_anchor(float(row.physical_distance_mm)),0)
 						var error:float=node.position.distance_to(target)
 						max_world_error=maxf(max_world_error,error)
 						sync=sync and error<0.0002 and not view.track_3d.occupation.has(id) and node.visible
@@ -538,6 +616,10 @@ func run()->void:
 						var dimensions_ok:bool=dimensional_wheel_certificate(node)
 						if dimensions_ok:dimension_wheel_samples+=1
 						sync=sync and dimensions_ok
+						var ground:Dictionary=ground_mesh_certificate(node,triangles)
+						ground_wheels+=int(ground.wheels);ground_outside+=int(ground.outside)
+						max_ground_error=maxf(max_ground_error,float(ground.max_error))
+						sync=sync and int(ground.wheels)==4
 						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
 					if sync:synchronized_samples+=1
 					ok=ok and sync
@@ -558,9 +640,11 @@ func run()->void:
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
-			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240 and envelope_overflow==0 and dimension_wheel_samples==240
+			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240 and envelope_overflow==0 and dimension_wheel_samples==240 and ground_wheels==960 and ground_outside==0
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
+	var ground_phase:Dictionary=ground_phase_checks()
+	ok=ok and int(ground_phase.cases)==97 and int(ground_phase.pass)==97 and bool(ground_phase.seek)
 	var dimensions_restored:bool=dimension_restore_checks()
 	ok=ok and dimensions_restored
 	var linkage_report:Dictionary=linkage_checks()
@@ -573,5 +657,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

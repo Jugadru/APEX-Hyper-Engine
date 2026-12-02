@@ -175,6 +175,9 @@ jobs:
           assert r["envelope_overflow"] == 0 and 0 < r["max_envelope_ratio"] <= 1
           assert r["calibrated_cases"] == r["calibrated_fit"] == 54 and 0 < r["calibrated_ratio"] <= 1
           assert r["dimensions_restored"] is True and r["dimension_wheel_samples"] == 240
+          assert r["ground_phase_cases"] == r["ground_phase_pass"] == 97 and r["ground_phase_seek"] is True
+          assert r["max_ground_phase_error"] < 0.0000001
+          assert r["ground_wheels"] == 960 and r["ground_outside"] == 0 and r["max_ground_error"] < 0.000002
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY
