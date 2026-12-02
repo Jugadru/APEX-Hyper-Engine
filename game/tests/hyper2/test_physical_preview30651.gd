@@ -343,7 +343,7 @@ func run()->void:
 	var wheel_samples:int=0;var max_wheel_error:float=0.0
 	var attitude_samples:int=0;var max_attitude_error:float=0.0
 	var linkage_samples:int=0;var max_linkage_error:float=0.0
-	var metric:Dictionary={};var geometry:Dictionary={};var envelope_samples:int=0;var envelope_overflow:int=0;var max_envelope_ratio:float=0.0
+	var metric:Dictionary={};var legacy_metric:Dictionary={};var metric_ok:bool=false;var geometry:Dictionary={};var envelope_samples:int=0;var envelope_overflow:int=0;var max_envelope_ratio:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -362,15 +362,34 @@ func run()->void:
 		for sample in preview.state.track_profile:
 			projection.points.append(Vector2(float(sample.x)/1000.0,float(sample.y)/1000.0))
 			projection.lengths.append(float(sample.start_mm))
-		metric=route_metric(projection)
-		ok=ok and not metric.is_empty()
-		if not metric.is_empty():
-			ok=ok and int(metric.segments)==projection.points.size() and float(metric.long_min)<=float(metric.mean)+0.000001 and float(metric.mean)<=float(metric.long_max)+0.000001
-			# Validate that the schematic mapping is not silently assumed
-			# to be isometric with the lateral physical projection.
+		legacy_metric=route_metric(projection)
+		var original_points:PackedVector2Array=projection.points.duplicate()
+		var original_starts:PackedFloat64Array=projection.lengths.duplicate()
+		var original_profile:PackedByteArray=var_to_bytes(preview.state.track_profile)
+		var normalized:Dictionary=View.metric_profile(preview.state.track_profile,int(preview.state.lap_length_mm))
+		ok=ok and not normalized.is_empty() and not legacy_metric.is_empty()
+		if not normalized.is_empty() and not legacy_metric.is_empty():
+			projection.points=normalized.points;projection.lengths=normalized.lengths;projection.total=normalized.total
+			metric=route_metric(projection)
+			metric_ok=not metric.is_empty() and projection.lengths==original_starts and projection.points.size()==original_points.size() and var_to_bytes(preview.state.track_profile)==original_profile
+			if not metric.is_empty():
+				metric_ok=metric_ok and absf(float(metric.mean)-0.6)<0.000002 and absf(float(metric.long_min)-0.6)<0.0003 and absf(float(metric.long_max)-0.6)<0.0003
+				# Uniform shape change: each closed segment keeps its
+				# direction and scales by the one measured arc factor.
+				var expected_factor:float=0.6/float(legacy_metric.mean)
+				metric_ok=metric_ok and absf(float(normalized.factor)-expected_factor)<0.000002
+				for i in range(original_points.size()):
+					var j:int=(i+1)%original_points.size()
+					var original_segment:Vector2=original_points[j]-original_points[i]
+					var new_segment:Vector2=projection.points[j]-projection.points[i]
+					metric_ok=metric_ok and new_segment.distance_to(original_segment*expected_factor)<0.001
+			print("HYPER30651_LEGACY_ROUTE_METRIC "+JSON.stringify(legacy_metric))
 			print("HYPER30651_ROUTE_METRIC "+JSON.stringify(metric))
+		ok=ok and metric_ok and View.metric_profile([],5793000).is_empty() and View.metric_profile(preview.state.track_profile,0).is_empty()
 		var map=Map.new()
-		map.configure_profile(preview.state.track_profile,int(preview.state.lap_length_mm),{})
+		ok=ok and map.configure_metric_route(projection.points,projection.lengths,projection.total,{})
+		for i in range(projection.points.size()):
+			ok=ok and map.points[i]==projection.points[i]/1000.0
 		for t in [0.0,0.05,0.1,0.15,0.2]:
 			var field:Array=projection.physical_rows(preview.state.cars,trace,t)
 			ok=ok and map.update_physical_rows(field,int(preview.state.cars[0].id)) and map.physical_positions.size()==24
@@ -399,6 +418,11 @@ func run()->void:
 				if not is_instance_valid(ui.preview_view) or ui.preview_kernel==null:
 					ok=false;continue
 				var view=ui.preview_view
+				var actual_metric:Dictionary=route_metric(view)
+				ok=ok and not actual_metric.is_empty() and absf(float(actual_metric.get("mean",0.0))-0.6)<0.000002
+				ok=ok and ui.preview_map.points.size()==view.points.size()
+				for i in range(view.points.size()):
+					ok=ok and ui.preview_map.points[i]==view.points[i]/1000.0
 				var h:Dictionary=ui.preview_kernel.state[Planar.KEY].last
 				var physical_hash:String=ui.preview_kernel.sporting_hash()
 				var focus_id:int=int(ui.preview_kernel.state.cars[0].id)
@@ -488,5 +512,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

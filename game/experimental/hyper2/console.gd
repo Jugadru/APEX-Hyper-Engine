@@ -663,11 +663,15 @@ func _open_physical_preview()->void:
 	preview_view=View3D.new();preview_view.size_flags_horizontal=SIZE_EXPAND_FILL;preview_view.size_flags_vertical=SIZE_EXPAND_FILL;display.add_child(preview_view)
 	preview_view.set_process(false)
 	preview_map=TrackMap.new();preview_map.custom_minimum_size=Vector2(270,200);preview_map.size_flags_vertical=SIZE_EXPAND_FILL;display.add_child(preview_map)
-	preview_map.configure_profile(preview_kernel.state.track_profile,int(preview_kernel.state.lap_length_mm),team_colors)
+	var metric_ready:bool=false
 	for track in data.tracks:
 		if str(track.code)=="ITA":
-			preview_view.configure_profile(preview_kernel.state.track_profile,int(preview_kernel.state.lap_length_mm),str(track.name),data.teams,team_colors)
+			metric_ready=preview_view.configure_metric_profile(preview_kernel.state.track_profile,int(preview_kernel.state.lap_length_mm),str(track.name),data.teams,team_colors)
 			break
+	if not metric_ready or not preview_map.configure_metric_route(preview_view.points,preview_view.lengths,preview_view.total,team_colors):
+		_close_physical_preview()
+		status.text="Prévia física bloqueada: projeção métrica inválida."
+		return
 	preview_window.close_requested.connect(_close_physical_preview)
 	preview_window.popup_centered()
 	_update_physical_preview(0.0)

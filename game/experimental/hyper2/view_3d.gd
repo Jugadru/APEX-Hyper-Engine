@@ -63,6 +63,44 @@ func configure_profile(profile:Array,lap:int,title_text:String,teams:Array,color
 	for sample in profile:
 		points.append(Vector2(float(sample.x)/1000.0,float(sample.y)/1000.0));lengths.append(float(sample.start_mm))
 	var route:PackedVector2Array=points.duplicate();route.append(points[0]);track_3d.set_track_data(route,title_text,teams)
+## E-V2C2A: metric normalization for the independent physical preview.
+## The schematic profile's arc is shorter than the sporting lap.
+## Expand the complete closed polyline uniformly around its centroid;
+## never change the kernel profile, start_mm, lap length or sporting
+## distance. The resulting route is in metres before WORLD_SCALE.
+## This preserves the schematic shape, not surveyed track geometry.
+static func metric_profile(profile:Array,lap:int)->Dictionary:
+	if lap<=0 or profile.size()<3:return {}
+	var route:PackedVector2Array=[];var starts:PackedFloat64Array=[]
+	var center:=Vector2.ZERO
+	var previous_start:float=-1.0
+	for sample in profile:
+		var v:=Vector2(float(sample.x)/1000.0,float(sample.y)/1000.0)
+		var start:float=float(sample.start_mm)
+		if not v.is_finite() or not is_finite(start) or start<=previous_start or start>=float(lap):return {}
+		route.append(v);starts.append(start);center+=v;previous_start=start
+	if starts[0]!=0.0:return {}
+	center/=float(route.size())
+	var arc:float=0.0
+	for i in range(route.size()):
+		var length:float=route[i].distance_to(route[(i+1)%route.size()])
+		if length<=0.0:return {}
+		arc+=length
+	var factor:float=float(lap)/1000.0/arc
+	if not is_finite(factor) or factor<=0.0:return {}
+	for i in range(route.size()):route[i]=center+(route[i]-center)*factor
+	return {"points":route,"lengths":starts,"total":float(lap),"factor":factor}
+
+func configure_metric_profile(profile:Array,lap:int,title_text:String,teams:Array,colors:Dictionary)->bool:
+	var metric:Dictionary=metric_profile(profile,lap)
+	if metric.is_empty() or not is_instance_valid(track_3d):return false
+	pit_net={}
+	points=metric.points;lengths=metric.lengths;total=metric.total
+	previous.clear();targets.clear();team_colors=colors.duplicate()
+	var route:PackedVector2Array=points.duplicate();route.append(points[0])
+	track_3d.set_track_data(route,title_text,teams)
+	return true
+
 func point(progress: float)->Vector2:
 	if total<=0: return Vector2.ZERO
 	var target: float=fposmod(progress,1.0)*total

@@ -170,6 +170,8 @@ jobs:
           assert r["linkage_samples"] == 1920 and r["max_linkage_error"] < 0.000002 and r["max_linkage_analytic_error"] < 0.000002
           assert r["geometry_ok"] is True and r["geometry_cases"] == r["geometry_pass"] == 54
           assert r["envelope_samples"] == 240 and r["route_segments"] >= 8
+          assert r["metric_ok"] is True and abs(r["metric_mean"] - 0.6) < 0.000002
+          assert abs(r["metric_min"] - 0.6) < 0.0003 and abs(r["metric_max"] - 0.6) < 0.0003
           assert 0 <= r["envelope_overflow"] <= 240 and r["max_envelope_ratio"] > 0
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)

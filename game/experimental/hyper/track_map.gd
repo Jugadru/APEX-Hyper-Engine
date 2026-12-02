@@ -33,6 +33,20 @@ func configure_profile(profile:Array,lap:int,team_colors:Dictionary)->void:
 	for sample in profile:
 		points.append(Vector2(float(sample.x)/1000000.0,float(sample.y)/1000000.0));lengths.append(float(sample.start_mm))
 	queue_redraw()
+## Only the isolated metric preview uses this route. Both the map
+## polyline and physical row positions come from the same 3D metres.
+func configure_metric_route(route:PackedVector2Array,starts:PackedFloat64Array,lap:float,team_colors:Dictionary)->bool:
+	if route.size()<3 or route.size()!=starts.size() or lap<=0.0:return false
+	var converted:PackedVector2Array=[]
+	var offsets:PackedFloat32Array=[]
+	for i in range(route.size()):
+		if not route[i].is_finite() or not is_finite(starts[i]):return false
+		converted.append(route[i]/1000.0);offsets.append(starts[i])
+	points=converted;lengths=offsets;total=lap;colors=team_colors.duplicate()
+	pit_net={};pit_cars.clear();physical_positions.clear();rows=[]
+	queue_redraw()
+	return true
+
 func update_rows(data: Array, id: int) -> void:
 	physical_positions.clear()
 	rows = data; selected_id = id; queue_redraw()
