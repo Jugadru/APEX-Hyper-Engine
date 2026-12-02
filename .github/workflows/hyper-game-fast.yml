@@ -178,6 +178,9 @@ jobs:
           assert r["ground_phase_cases"] == r["ground_phase_pass"] == 97 and r["ground_phase_seek"] is True
           assert r["max_ground_phase_error"] < 0.0000001
           assert r["ground_wheels"] == 960 and r["ground_outside"] == 0 and r["max_ground_error"] < 0.000002
+          assert r["sat_pass"] == 9 and r["route_pair_cases"] == r["route_segments"] * 18
+          assert r["live_event_valid"] is True and r["live_event_ticks"] == 60 and r["live_event_impulses"] > 0
+          assert r["rendered_pair_cases"] == 2760
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY
