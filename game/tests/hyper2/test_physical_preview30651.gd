@@ -601,6 +601,153 @@ func candidate_continuity(view)->Dictionary:
 		result[kind]={"cases":cases,"max_jump_world":max_jump,"max_turn_rad":max_turn}
 	return result
 
+# E-V2C3B2: piecewise-affine image of the complete physical envelope.
+# This is a chart-space geometry reference, not a rigid mesh pose.
+# Use a closed strip covering all lane centers +/-2200 mm and the
+# physical half-width 900 mm. Shared cross sections include the seam.
+const CHART_HALF_MM:float=3100.0
+const CHART_EPS:float=0.0006
+
+func strip_cells(view)->Array:
+	var sections:Array=[]
+	for i in range(view.points.size()):
+		var frame:Dictionary=vertex_frame(view,i)
+		if frame.is_empty():return []
+		var center:Vector2=(view.points[i]-Vector2(550,450))*0.6
+		var normal:Vector2=Vector2(frame.miter)*(CHART_HALF_MM*0.0006)
+		sections.append([center-normal,center+normal])
+	var cells:Array=[]
+	for i in range(sections.size()):
+		var j:int=(i+1)%sections.size()
+		var polygon:=PackedVector2Array([sections[i][0],sections[j][0],sections[j][1],sections[i][1]])
+		cells.append(polygon)
+	return cells
+
+# All SAT operands use actual world-space polygon edges. Positive
+# gap means separation; negative means interiors overlap.
+func polygon_gap(a:PackedVector2Array,b:PackedVector2Array)->float:
+	var gap:float=-INF
+	for polygon in [a,b]:
+		for i in range(polygon.size()):
+			var edge:Vector2=polygon[(i+1)%polygon.size()]-polygon[i]
+			if edge.length_squared()<0.000000000001:continue
+			var axis:=Vector2(-edge.y,edge.x).normalized()
+			var al:float=INF;var ah:float=-INF;var bl:float=INF;var bh:float=-INF
+			# Relative origin reduces cancellation on distant cells.
+			var origin:Vector2=a[0]
+			for vertex in a:
+				var d:float=(vertex-origin).dot(axis)
+				al=minf(al,d);ah=maxf(ah,d)
+			for vertex in b:
+				var d:float=(vertex-origin).dot(axis)
+				bl=minf(bl,d);bh=maxf(bh,d)
+			gap=maxf(gap,maxf(bl-ah,al-bh))
+	return gap
+
+func strip_certificate(cells:Array)->Dictionary:
+	var convex:int=0;var pairs:int=0;var overlaps:int=0;var max_overlap:float=0.0
+	var boxes:Array=[]
+	for polygon in cells:
+		var positive:bool=true
+		var box:=Rect2(polygon[0],Vector2.ZERO)
+		for i in range(4):
+			var a:Vector2=polygon[(i+1)%4]-polygon[i]
+			var b:Vector2=polygon[(i+2)%4]-polygon[(i+1)%4]
+			positive=positive and a.cross(b)>0.000001
+			box=box.expand(polygon[i])
+		if positive:convex+=1
+		boxes.append(box)
+	for i in range(cells.size()):
+		for j in range(i+1,cells.size()):
+			pairs+=1
+			if not boxes[i].intersects(boxes[j],true):continue
+			var gap:float=polygon_gap(cells[i],cells[j])
+			if gap < -CHART_EPS:
+				overlaps+=1;max_overlap=maxf(max_overlap,-gap)
+	return {"cells":cells.size(),"convex":convex,"pairs":pairs,"overlaps":overlaps,"max_overlap_world":max_overlap}
+
+# Clip a normalized chart rectangle against the diagonal v=u.
+# Each resulting piece lies entirely in one affine triangle.
+func clip_diagonal(poly:PackedVector2Array,lower:bool)->PackedVector2Array:
+	var result:=PackedVector2Array()
+	for i in range(poly.size()):
+		var a:Vector2=poly[i];var b:Vector2=poly[(i+1)%poly.size()]
+		var da:float=float(a.x-a.y)*(1.0 if lower else -1.0)
+		var db:float=float(b.x-b.y)*(1.0 if lower else -1.0)
+		if da>=0.0:result.append(a)
+		if (da<0.0 and db>0.0) or (da>0.0 and db<0.0):
+			result.append(a.lerp(b,da/(da-db)))
+	return result
+
+func chart_piece(poly:PackedVector2Array,cell:PackedVector2Array,lower:bool)->PackedVector2Array:
+	var result:=PackedVector2Array()
+	if poly.size()<3:return result
+	var area:float=0.0
+	for i in range(poly.size()):area+=poly[i].cross(poly[(i+1)%poly.size()])
+	if absf(area)<0.000000000001:return result
+	for q in poly:
+		var u:float=q.x;var v:float=q.y
+		# Same diagonal and shared vertices on either triangle.
+		var point:Vector2=cell[0]+(cell[1]-cell[0])*(u-v)+(cell[2]-cell[0])*v if lower else cell[0]+(cell[2]-cell[0])*u+(cell[3]-cell[0])*(v-u)
+		result.append(point)
+	return result
+
+func curved_footprint(view,cells:Array,distance_mm:float,lane_mm:float)->Array:
+	var pieces:Array=[]
+	if cells.size()!=view.lengths.size() or absf(lane_mm)+900.0>CHART_HALF_MM+0.000001:return []
+	var low:float=fposmod(distance_mm-2500.0,view.total)
+	var left:float=5000.0
+	var v0:float=(lane_mm-900.0+CHART_HALF_MM)/(2.0*CHART_HALF_MM)
+	var v1:float=(lane_mm+900.0+CHART_HALF_MM)/(2.0*CHART_HALF_MM)
+	var i:int=clampi(view.lengths.bsearch(low,true)-1,0,view.lengths.size()-1)
+	var count:int=0
+	while left>0.0000001 and count<=cells.size():
+		count+=1
+		var j:int=(i+1)%cells.size()
+		var start:float=view.lengths[i]
+		var finish:float=view.total if j==0 else float(view.lengths[j])
+		var step:float=minf(left,finish-low)
+		if step>0.0000001:
+			var u0:float=(low-start)/(finish-start)
+			var u1:float=(low+step-start)/(finish-start)
+			var rect:=PackedVector2Array([Vector2(u0,v0),Vector2(u1,v0),Vector2(u1,v1),Vector2(u0,v1)])
+			for lower in [true,false]:
+				var piece:PackedVector2Array=chart_piece(clip_diagonal(rect,lower),cells[i],lower)
+				if not piece.is_empty():pieces.append(piece)
+			left-=step
+		i=j;low=float(view.lengths[i])
+	if left>0.0000001:return []
+	return pieces
+
+func footprint_gap(a:Array,b:Array)->float:
+	var gap:float=INF
+	for pa in a:
+		for pb in b:gap=minf(gap,polygon_gap(pa,pb))
+	return gap
+
+func curved_compare(report:Dictionary,view,cells:Array,a:Dictionary,b:Dictionary)->bool:
+	var fa:Array=curved_footprint(view,cells,float(a.distance_mm),float(a.y_mm))
+	var fb:Array=curved_footprint(view,cells,float(b.distance_mm),float(b.y_mm))
+	if fa.is_empty() or fb.is_empty():return false
+	var physical:float=physical_gap(a,b,view.total)
+	var visual:float=footprint_gap(fa,fb)
+	if not is_finite(visual):return false
+	record_pair(report,physical,visual)
+	report.pieces+=fa.size()+fb.size()
+	# For physical overlap, union pieces must overlap in their interiors;
+	# for separation, no touching/interior overlap is accepted.
+	if physical < -CHART_EPS and visual >= -CHART_EPS:report.missed_overlap+=1
+	if physical > CHART_EPS and visual <= CHART_EPS:report.missed_separation+=1
+	return true
+
+func curved_report()->Dictionary:
+	var report:Dictionary=pair_report()
+	report.pieces=0;report.missed_overlap=0;report.missed_separation=0
+	return report
+
+func curved_equivalent(report:Dictionary)->bool:
+	return int(report.separated_projected_overlap)==0 and int(report.touching_projected_gap)==0 and int(report.touching_projected_overlap)==0 and int(report.missed_overlap)==0 and int(report.missed_separation)==0
+
 func pair_report()->Dictionary:
 	return {"pairs":0,"physical_separated":0,"physical_touching":0,"physical_overlap":0,"separated_projected_overlap":0,"touching_projected_gap":0,"touching_projected_overlap":0,"max_false_overlap_world":0.0,"max_contact_gap_world":0.0,"min_projected_gap_world":0.0}
 
@@ -630,6 +777,7 @@ func record_pair(report:Dictionary,physical:float,visual:float)->void:
 func route_pair_audit(view)->Dictionary:
 	var report:Dictionary=pair_report()
 	var alternatives:Dictionary=candidate_reports();var valid:bool=true
+	var cells:Array=strip_cells(view);var curved:Dictionary=curved_report()
 	for start in view.lengths:
 		for lane in [-1000.0,0.0,1000.0]:
 			for delta in [-100.0,0.0,100.0]:
@@ -637,13 +785,16 @@ func route_pair_audit(view)->Dictionary:
 				var b:Dictionary={"distance_mm":float(start)+2500.0+delta,"y_mm":lane}
 				record_pair(report,physical_gap(a,b,view.total),sat_gap(nominal_projection(view,a.distance_mm,a.y_mm),nominal_projection(view,b.distance_mm,b.y_mm)))
 				if not compare_candidates(alternatives,view,a,b):valid=false
+				if not curved_compare(curved,view,cells,a,b):valid=false
 			for delta in [-100.0,0.0,100.0]:
 				var a:Dictionary={"distance_mm":float(start),"y_mm":lane-900.0}
 				var b:Dictionary={"distance_mm":float(start)+1000.0,"y_mm":lane+900.0+delta}
 				record_pair(report,physical_gap(a,b,view.total),sat_gap(nominal_projection(view,a.distance_mm,a.y_mm),nominal_projection(view,b.distance_mm,b.y_mm)))
 				if not compare_candidates(alternatives,view,a,b):valid=false
+				if not curved_compare(curved,view,cells,a,b):valid=false
 	report["alternatives"]=alternatives;report["candidate_valid"]=valid
 	report["continuity"]=candidate_continuity(view)
+	report["curved"]=curved;report["strip"]=strip_certificate(cells)
 	return report
 
 # Actual solver event times over the existing controlled 30-tick
@@ -652,6 +803,7 @@ func live_event_audit(ui,view)->Dictionary:
 	var report:Dictionary=pair_report()
 	report.ticks=0;report.impulses=0;report.rear=0;report.side=0;report.valid=true
 	var alternatives:Dictionary=candidate_reports()
+	var cells:Array=strip_cells(view);var curved:Dictionary=curved_report()
 	for weather in ["Seco","Chuva intensa"]:
 		var k=ui.make_physical_preview(weather)
 		if k==null:report.valid=false;continue
@@ -675,8 +827,9 @@ func live_event_audit(ui,view)->Dictionary:
 					if absf(physical)>0.0006 or not is_finite(projected):report.valid=false
 					record_pair(report,physical,projected)
 					if not compare_candidates(alternatives,view,a,b):report.valid=false
+					if not curved_compare(curved,view,cells,a,b):report.valid=false
 			if before!=k.sporting_hash() or bytes!=var_to_bytes(k.state[Planar.KEY].last):report.valid=false
-	report["alternatives"]=alternatives
+	report["alternatives"]=alternatives;report["curved"]=curved
 	return report
 
 func rendered_pair_audit(rows:Array,models:Dictionary,lap:float)->Dictionary:
@@ -710,6 +863,7 @@ func run()->void:
 	var ground_wheels:int=0;var ground_outside:int=0;var max_ground_error:float=0.0
 	var sat_pass:int=sat_checks();var route_pairs:Dictionary={};var live_pairs:Dictionary={};var rendered_pairs:Dictionary=pair_report()
 	var candidate_pass:int=0
+	var curved_ok:bool=false;var curved_cases:int=0;var curved_live_cases:int=0;var strip_pairs:int=0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized and sat_pass==9
@@ -785,6 +939,11 @@ func run()->void:
 				if complete:candidate_pass+=1
 				ok=ok and complete
 			ok=ok and candidate_pass==3
+			var strip:Dictionary=route_pairs.strip
+			curved_cases=int(route_pairs.curved.pairs);curved_live_cases=int(live_pairs.curved.pairs);strip_pairs=int(strip.pairs)
+			curved_ok=int(strip.cells)==int(metric.segments) and int(strip.convex)==int(strip.cells) and int(strip.overlaps)==0 and strip_pairs==int(metric.segments)*(int(metric.segments)-1)/2 and curved_cases==int(route_pairs.pairs) and curved_live_cases==int(live_pairs.impulses) and curved_equivalent(route_pairs.curved) and curved_equivalent(live_pairs.curved)
+			ok=ok and curved_ok
+			print("HYPER30651_CURVED_FOOTPRINT "+JSON.stringify({"status":"PASS" if curved_ok else "FAIL","strip":strip,"route":route_pairs.curved,"live":live_pairs.curved}))
 			print("HYPER30651_PROJECTION_CANDIDATES "+JSON.stringify({"route":route_pairs.alternatives,"live":live_pairs.alternatives,"continuity":route_pairs.continuity}))
 			print("HYPER30651_ROUTE_PAIR_AUDIT "+JSON.stringify(route_pairs))
 			print("HYPER30651_LIVE_EVENT_PROJECTION "+JSON.stringify(live_pairs))
@@ -925,5 +1084,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

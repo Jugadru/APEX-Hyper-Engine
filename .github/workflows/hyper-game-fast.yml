@@ -180,6 +180,9 @@ jobs:
           assert r["ground_wheels"] == 960 and r["ground_outside"] == 0 and r["max_ground_error"] < 0.000002
           assert r["sat_pass"] == 9 and r["route_pair_cases"] == r["route_segments"] * 18
           assert r["projection_candidate_pass"] == 3
+          assert r["curved_footprint_ok"] is True and r["curved_cases"] == r["route_pair_cases"]
+          assert r["curved_live_cases"] == r["live_event_impulses"]
+          assert r["strip_pairs"] == r["route_segments"] * (r["route_segments"] - 1) // 2
           assert r["live_event_valid"] is True and r["live_event_ticks"] == 60 and r["live_event_impulses"] > 0
           assert r["rendered_pair_cases"] == 2760
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
