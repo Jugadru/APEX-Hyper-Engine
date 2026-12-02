@@ -5,6 +5,7 @@ const Planar=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
 const Map=preload("res://experimental/hyper/track_map.gd")
 const Track=preload("res://scripts/track_3d.gd")
 const CarModel=preload("res://scripts/car_model_3d.gd")
+const Contact=preload("res://experimental/hyper2/contact_3065.gd")
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -238,6 +239,102 @@ func linkage_checks()->Dictionary:
 	model.free()
 	return {"cases":cases,"passed":passed,"links":links,"max_error":max_error,"restored":restored,"rejected":rejected,"neutral_ok":neutral_ok,"neutral_links":int(neutral.links),"upper_count":upper_count,"lower_count":lower_count}
 
+# E-V2C1: measure the two independent coordinate systems before
+# changing model dimensions. All route intervals including the seam.
+func route_metric(view)->Dictionary:
+	if view.points.size()<3 or view.lengths.size()!=view.points.size() or view.total<=0.0:return {}
+	var minimum:float=INF;var maximum:float=0.0;var arc:float=0.0
+	for i in range(view.points.size()):
+		var end_mm:float=view.total if i==view.points.size()-1 else float(view.lengths[i+1])
+		var physical_m:float=(end_mm-float(view.lengths[i]))/1000.0
+		var world_m:float=view.points[i].distance_to(view.points[(i+1)%view.points.size()])*Track.WORLD_SCALE
+		if physical_m<=0.0 or world_m<=0.0 or not is_finite(world_m):return {}
+		var ratio:float=world_m/physical_m
+		minimum=minf(minimum,ratio);maximum=maxf(maximum,ratio);arc+=world_m
+	return {"segments":view.points.size(),"physical_lap_m":view.total/1000.0,"world_arc":arc,"long_min":minimum,"long_max":maximum,"lat_scale":Track.WORLD_SCALE,"mean":arc/(view.total/1000.0)}
+
+# Actual geometry only, excluding focus rings, number tags and pit/UI
+# markers. Traverse the original chassis and four wheel carrier trees.
+func collect_meshes(node:Node3D,parent_transform:Transform3D,parts:Array)->void:
+	var xf:Transform3D=parent_transform*node.transform
+	if node is MeshInstance3D and node.mesh!=null:parts.append({"mesh":node.mesh,"xf":xf})
+	for child in node.get_children():
+		if child is Node3D:collect_meshes(child,xf,parts)
+
+func measure_meshes(model:Node3D,exact:bool)->Dictionary:
+	var parts:Array=[]
+	collect_meshes(model.chassis,Transform3D.IDENTITY,parts)
+	for wheel in model.wheel_spins:collect_meshes(wheel.get_parent(),Transform3D.IDENTITY,parts)
+	if parts.is_empty() or model.wheel_spins.size()!=4:return {}
+	var lo:=Vector3(INF,INF,INF);var hi:=Vector3(-INF,-INF,-INF)
+	var vertices:int=0
+	for part in parts:
+		var mesh:Mesh=part.mesh;var xf:Transform3D=part.xf
+		if exact:
+			for i in range(mesh.get_surface_count()):
+				var arrays:Array=mesh.surface_get_arrays(i)
+				if arrays.size()!=Mesh.ARRAY_MAX or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array or arrays[Mesh.ARRAY_VERTEX].is_empty():return {}
+				var points:PackedVector3Array=arrays[Mesh.ARRAY_VERTEX]
+				for vertex in points:
+					var v:Vector3=xf*vertex
+					if not v.is_finite():return {}
+					lo=lo.min(v);hi=hi.max(v);vertices+=1
+		else:
+			# Conservative bound: all corners of each authored mesh AABB,
+			# transformed into the model root without camera or root yaw.
+			var box:AABB=mesh.get_aabb()
+			if not box.position.is_finite() or not box.size.is_finite() or box.size.length_squared()<=0.0:return {}
+			for i in range(8):
+				var v:Vector3=xf*box.get_endpoint(i)
+				lo=lo.min(v);hi=hi.max(v);vertices+=1
+	if vertices<=0 or not lo.is_finite() or not hi.is_finite() or not (hi-lo).is_finite():return {}
+	return {"lo":lo,"hi":hi,"parts":parts.size(),"vertices":vertices}
+
+func inside_bound(actual:Dictionary,bound:Dictionary)->bool:
+	if actual.is_empty() or bound.is_empty() or int(actual.parts)!=int(bound.parts):return false
+	for axis in range(3):
+		if float(actual.lo[axis])<float(bound.lo[axis])-0.000002 or float(actual.hi[axis])>float(bound.hi[axis])+0.000002:return false
+	return true
+
+# Exact neutral vertex extents and sampled combined compliance envelope.
+# This is a measured baseline, not a claim of collision-free geometry.
+func geometry_audit(metric:Dictionary)->Dictionary:
+	var model=CarModel.new("#ffffff","Ferrari",1)
+	model.scale=Vector3.ONE*0.78
+	var neutral:Dictionary=measure_meshes(model,true)
+	var neutral_box:Dictionary=measure_meshes(model,false)
+	var ok:bool=inside_bound(neutral,neutral_box)
+	var lo:=Vector3(INF,INF,INF);var hi:=Vector3(-INF,-INF,-INF)
+	var cases:int=0;var passes:int=0;var vertices:int=0
+	for pitch in [-0.035,0.0,0.035]:
+		for roll in [-0.035,0.0,0.035]:
+			for heave in [-0.035,0.0,0.035]:
+				for drs in [0.0,-0.48]:
+					cases+=1
+					# Sample both DRS endpoints and four wheel phases across
+					# the matrix. Not a continuous rotational envelope.
+					Track.apply_physical_wheels(model,float(cases%4)*370.0*PI/2.0)
+					Track.apply_physical_attitude(model,{"pitch_rad":pitch,"roll_rad":roll,"heave_m":heave})
+					var link_ok:bool=Track.apply_physical_linkage(model)
+					model.drs_flap.rotation.x=drs
+					var measured:Dictionary=measure_meshes(model,true)
+					var conservative:Dictionary=measure_meshes(model,false)
+					if link_ok and inside_bound(measured,conservative) and not neutral.is_empty() and int(measured.parts)==int(neutral.parts) and int(measured.vertices)==int(neutral.vertices):
+						passes+=1;vertices+=int(measured.vertices)
+						lo=lo.min(measured.lo);hi=hi.max(measured.hi)
+					else:ok=false
+	# Compare anchored half extents, not just the overall width/length.
+	# A candidate uniform scale is diagnostic only: the centreline is
+	# schematic, so corner/tangent geometry still needs a separate fix.
+	var local_x:float=maxf(absf(lo.x),absf(hi.x));var local_z:float=maxf(absf(lo.z),absf(hi.z))
+	var half_width:float=Contact.WIDTH_MM/2000.0*float(metric.lat_scale)
+	var half_length:float=Contact.LENGTH_MM/2000.0*float(metric.long_min)
+	var candidate_scale:float=minf(half_width/local_x,half_length/local_z)
+	var neutral_size:Vector3=neutral.hi-neutral.lo if not neutral.is_empty() else Vector3.ZERO
+	var result:Dictionary={"ok":ok and cases==54 and passes==54 and local_x>0.0 and local_z>0.0 and is_finite(candidate_scale) and candidate_scale>0.0,"cases":cases,"passed":passes,"parts":int(neutral.get("parts",0)),"vertices_per_model":int(neutral.get("vertices",0)),"vertices_measured":vertices,"neutral_width_local":neutral_size.x,"neutral_length_local":neutral_size.z,"neutral_height_local":neutral_size.y,"sampled_half_width_local":local_x,"sampled_half_length_local":local_z,"legacy_half_width_world":local_x*0.78,"legacy_half_length_world":local_z*0.78,"physical_half_width_world":half_width,"physical_half_length_world_min":half_length,"candidate_uniform_scale_sampled":candidate_scale,"width_overflow_ratio":local_x*0.78/half_width,"length_overflow_ratio":local_z*0.78/half_length}
+	model.free()
+	return result
+
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
 	if require_graphical and DisplayServer.get_name()=="headless":
@@ -246,6 +343,7 @@ func run()->void:
 	var wheel_samples:int=0;var max_wheel_error:float=0.0
 	var attitude_samples:int=0;var max_attitude_error:float=0.0
 	var linkage_samples:int=0;var max_linkage_error:float=0.0
+	var metric:Dictionary={};var geometry:Dictionary={};var envelope_samples:int=0;var envelope_overflow:int=0;var max_envelope_ratio:float=0.0
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized
@@ -264,6 +362,13 @@ func run()->void:
 		for sample in preview.state.track_profile:
 			projection.points.append(Vector2(float(sample.x)/1000.0,float(sample.y)/1000.0))
 			projection.lengths.append(float(sample.start_mm))
+		metric=route_metric(projection)
+		ok=ok and not metric.is_empty()
+		if not metric.is_empty():
+			ok=ok and int(metric.segments)==projection.points.size() and float(metric.long_min)<=float(metric.mean)+0.000001 and float(metric.mean)<=float(metric.long_max)+0.000001
+			# Validate that the schematic mapping is not silently assumed
+			# to be isometric with the lateral physical projection.
+			print("HYPER30651_ROUTE_METRIC "+JSON.stringify(metric))
 		var map=Map.new()
 		map.configure_profile(preview.state.track_profile,int(preview.state.lap_length_mm),{})
 		for t in [0.0,0.05,0.1,0.15,0.2]:
@@ -284,6 +389,9 @@ func run()->void:
 			# Exercise actual UI/render path at a fixed clock, with two
 			# weather conditions and real image readback from SubViewport.
 			var capture_dir:String=OS.get_environment("APEX_PREVIEW_CAPTURE_DIR")
+			if not metric.is_empty():geometry=geometry_audit(metric)
+			ok=ok and bool(geometry.get("ok",false))
+			print("HYPER30651_MESH_ENVELOPE "+JSON.stringify(geometry))
 			for wet in [false,true]:
 				ui.weather.select(1 if wet else 0)
 				ui._open_physical_preview();ui.preview_running=false
@@ -338,6 +446,15 @@ func run()->void:
 						linkage_samples+=int(linkage.links)
 						max_linkage_error=maxf(max_linkage_error,float(linkage.max_error))
 						sync=sync and link_ok
+						var bound:Dictionary=measure_meshes(node,false)
+						if not bound.is_empty() and not metric.is_empty() and int(bound.parts)==int(geometry.get("parts",-1)):
+							envelope_samples+=1
+							var rx:float=maxf(absf(float(bound.lo.x)),absf(float(bound.hi.x)))*float(node.scale.x)/float(geometry.physical_half_width_world)
+							var rz:float=maxf(absf(float(bound.lo.z)),absf(float(bound.hi.z)))*float(node.scale.z)/float(geometry.physical_half_length_world_min)
+							var ratio:float=maxf(rx,rz)
+							max_envelope_ratio=maxf(max_envelope_ratio,ratio)
+							if ratio>1.0:envelope_overflow+=1
+						else:sync=false
 						sync=sync and Vector2(ui.preview_map.physical_positions.get(id,Vector2.ZERO)).distance_to(Vector2(row.route_point)/1000.0)<0.0000002
 					if sync:synchronized_samples+=1
 					ok=ok and sync
@@ -358,7 +475,7 @@ func run()->void:
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
-			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920
+			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
 	var linkage_report:Dictionary=linkage_checks()
@@ -371,5 +488,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
