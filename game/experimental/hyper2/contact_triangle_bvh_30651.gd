@@ -18,13 +18,13 @@ static func overlaps(a:Array,b:Array)->bool:
 		if float(a[i])-float(b[i+3])>GUARD or float(b[i])-float(a[i+3])>GUARD:return false
 	return true
 
-static func prepare_mesh(mesh:Array)->Dictionary:
+static func prepare_mesh(mesh:Array,allow_degenerate:bool=false)->Dictionary:
 	if mesh.is_empty() or mesh.size()>MAX_TRIANGLES:return {}
 	var points:Array=[]
 	var radius:float=0.0
 	for tri in mesh:
 		if not tri is PackedVector3Array:return {}
-		var p:Array=R.prepare(tri)
+		var p:Array=R.finite_vertices(tri) if allow_degenerate else R.prepare(tri)
 		if p.is_empty():return {}
 		points.append(p)
 		radius=maxf(radius,R.radius(p))
@@ -73,9 +73,9 @@ static func build(boxes:Array,ids:Array,leaf_size:int)->Dictionary:
 	node["right"]=build(boxes,ids.slice(middle),leaf_size)
 	return node
 
-static func candidates(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000)->Dictionary:
+static func candidates(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or leaf_size<1 or leaf_size>32 or pair_limit<1 or pair_limit>1000000:return {"status":"INVALID"}
-	var pa:Dictionary=prepare_mesh(a);var pb:Dictionary=prepare_mesh(b)
+	var pa:Dictionary=prepare_mesh(a,allow_degenerate);var pb:Dictionary=prepare_mesh(b,allow_degenerate)
 	if pa.is_empty() or pb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
 	var zero:Array=[0.0,0.0,0.0]
 	var o:Array=R.vec(offset);var vel:Array=R.vec(v);var ac:Array=R.vec(acc);var av:Array=R.vec(wa);var bv:Array=R.vec(wb)

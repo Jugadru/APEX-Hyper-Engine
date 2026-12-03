@@ -1175,7 +1175,7 @@ func full_mesh_triangles(model:Node3D,origin:Vector2,pivot:Vector2,angle:float)-
 	var parts:Array=[]
 	collect_meshes(model.chassis,Transform3D.IDENTITY,parts)
 	for spin in model.wheel_spins:collect_meshes(spin.get_parent(),Transform3D.IDENTITY,parts)
-	var triangles:Array=[];var vertex_count:int=0;var degenerates:int=0;var counts:Array=[]
+	var triangles:Array=[];var vertex_count:int=0;var degenerates:int=0;var counts:Array=[];var bad_ids:Dictionary={};var bad_components:Array=[]
 	if parts.size()!=98:return {}
 	for part in parts:
 		var mesh:Mesh=part.mesh
@@ -1187,6 +1187,8 @@ func full_mesh_triangles(model:Node3D,origin:Vector2,pivot:Vector2,angle:float)-
 		var faces:PackedVector3Array=mesh.get_faces()
 		if faces.is_empty() or faces.size()%3!=0:return {}
 		counts.append(faces.size()/3)
+		var component_bad:int=0
+		var source_bad:int=0
 		for i in range(0,faces.size(),3):
 			var t:=PackedVector3Array()
 			for j in range(3):
@@ -1195,15 +1197,18 @@ func full_mesh_triangles(model:Node3D,origin:Vector2,pivot:Vector2,angle:float)-
 				var point:=Vector3(flat.x,world.y,flat.y)
 				if not point.is_finite():return {}
 				t.append(point)
-			if AngularTriangle.prepare(t).is_empty():degenerates+=1
+			if AngularTriangle.prepare(t).is_empty():
+				degenerates+=1;component_bad+=1;bad_ids[triangles.size()]=true
+				if AngularTriangle.prepare(PackedVector3Array([faces[i],faces[i+1],faces[i+2]])).is_empty():source_bad+=1
 			triangles.append(t)
-	return {"triangles":triangles,"parts":parts.size(),"vertices":vertex_count,"counts":counts,"degenerate":degenerates}
+		if component_bad>0:bad_components.append({"id":counts.size()-1,"mesh_class":mesh.get_class(),"pose_bad":component_bad,"source_bad":source_bad})
+	return {"triangles":triangles,"parts":parts.size(),"vertices":vertex_count,"counts":counts,"degenerate":degenerates,"bad_ids":bad_ids,"bad_components":bad_components}
 
 # Isolated full-mesh narrow-phase audit in a short interval STARTING
 # at the first prism witness. This is not the earliest full-mesh TOI
 # over the entire hypothetical approach, nor the real race trajectory.
 func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vector2,prism:Dictionary)->Dictionary:
-	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"window_s":0.0,"max_pair_bracket_s":0.0}
+	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"window_s":0.0,"max_pair_bracket_s":0.0}
 	if not bool(prism.get("valid",false)) or prism.get("first_hits",[]).is_empty():return report
 	var time:float=INF
 	for pair in prism.first_hits:time=minf(time,float(pair.upper_s))
@@ -1219,7 +1224,9 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	report.triangles=aa.triangles.size()+bb.triangles.size()
 	report.degenerate=int(aa.degenerate)+int(bb.degenerate)
 	report.pairs=aa.triangles.size()*bb.triangles.size()
-	if report.parts!=196 or report.vertices!=37976 or aa.counts!=bb.counts or report.degenerate!=0:
+	report.degenerate_pairs=int(aa.degenerate)*bb.triangles.size()+int(bb.degenerate)*aa.triangles.size()-int(aa.degenerate)*int(bb.degenerate)
+	report.bad_components_a=aa.bad_components;report.bad_components_b=bb.bad_components
+	if report.parts!=196 or report.vertices!=37976 or aa.counts!=bb.counts or aa.triangles.size()!=28928 or bb.triangles.size()!=28928:
 		report.status="INVENTORY_OR_DEGENERACY_FAILURE";return report
 	var o:=Vector3(start_offset.x,0,start_offset.y)
 	var v:=Vector3(velocity.x,0,velocity.y)
@@ -1227,7 +1234,7 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	var horizon:float=minf(0.0001,0.2-time)
 	report.window_s=horizon
 	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
-	var h:Dictionary=TriangleBVH.candidates(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,horizon)
+	var h:Dictionary=TriangleBVH.candidates(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,horizon,4,100000,true)
 	report.status=h.status
 	if h.status!="COMPLETE":return report
 	report.culled=h.culled;report.candidates=h.pairs.size()
@@ -1237,7 +1244,13 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	for pair in h.pairs:
 		var ta:PackedVector3Array=aa.triangles[pair.x]
 		var tb:PackedVector3Array=bb.triangles[pair.y]
-		var hit:Dictionary=AngularTriangle.sweep(ta,tb,o,v,Vector3.ZERO,wa,wb,horizon)
+		var bad:bool=aa.bad_ids.has(pair.x) or bb.bad_ids.has(pair.y)
+		var hit:Dictionary=AngularTriangle.sweep_degenerate(ta,tb,o,v,Vector3.ZERO,wa,wb,horizon) if bad else AngularTriangle.sweep(ta,tb,o,v,Vector3.ZERO,wa,wb,horizon)
+		if bad:
+			report.degenerate_candidates+=1
+			if hit.status=="NO_CONTACT":report.degenerate_separated+=1
+			elif hit.status=="UNRESOLVED":report.degenerate_unresolved+=1
+			else:valid=false
 		match hit.status:
 			"NO_CONTACT":report.separated+=1
 			"CONTACT_BRACKET":
@@ -1253,6 +1266,8 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 			report.native_initial+=1
 			if hit.status=="NO_CONTACT":report.native_contradictions+=1;valid=false
 	report.narrow_us=Time.get_ticks_usec()-start
+	report.degenerate_culled=int(report.degenerate_pairs)-int(report.degenerate_candidates)
+	valid=valid and int(report.degenerate_culled)>=0 and int(report.degenerate_culled)<=int(report.culled) and int(report.degenerate_candidates)==int(report.degenerate_separated)+int(report.degenerate_unresolved) and int(report.degenerate_unresolved)==0
 	report.valid=valid and int(report.candidates)==int(report.separated)+int(report.witnesses)+int(report.unresolved) and before==var_to_bytes([aa.triangles,bb.triangles])
 	return report
 
@@ -1893,12 +1908,12 @@ func run()->void:
 			ok=ok and rotating_component_pass==37 and rotating_component_width<0.000002 and rotating_component_error<0.000002 and rotating_component_checked+rotating_component_culled==37*9604 and rotating_component_nodes>0 and rotating_component_possible_pairs>=37
 			ok=ok and prism_pass==37 and prism_lifted==37 and prism_width<0.000002 and prism_error<0.000002 and prism_vertical_culled>0 and prism_checked+prism_culled==37*9604
 			ok=ok and int(triangle_totals.pass)==37 and int(triangle_totals.component_pairs)>=37 and int(triangle_totals.pairs)>0 and int(triangle_totals.pairs)==int(triangle_totals.culled)+int(triangle_totals.tested) and int(triangle_totals.tested)==int(triangle_totals.separated)+int(triangle_totals.candidate)+int(triangle_totals.uncertain)+int(triangle_totals.degenerate) and int(triangle_totals.component_pairs)==int(triangle_totals.surface_separated_pairs)+int(triangle_totals.surface_candidate_pairs)+int(triangle_totals.surface_uncertain_pairs)
-			var full_totals:Dictionary={"pass":0,"cases":full_mesh_reports.size(),"parts":0,"vertices":0,"triangles":0,"degenerate":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0}
+			var full_totals:Dictionary={"pass":0,"cases":full_mesh_reports.size(),"parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0}
 			for r in full_mesh_reports:
 				if bool(r.get("valid",false)):full_totals.pass+=1
 				for key in full_totals:
 					if not key in ["pass","cases"]:full_totals[key]+=int(r.get(key,0))
-			ok=ok and int(full_totals.cases)==37 and int(full_totals.pass)==37 and int(full_totals.parts)==37*196 and int(full_totals.vertices)==37*37976 and int(full_totals.degenerate)==0 and int(full_totals.pairs)>0 and int(full_totals.pairs)==int(full_totals.culled)+int(full_totals.candidates) and int(full_totals.candidates)==int(full_totals.separated)+int(full_totals.witnesses)+int(full_totals.unresolved) and int(full_totals.native_contradictions)==0
+			ok=ok and int(full_totals.cases)==37 and int(full_totals.pass)==37 and int(full_totals.parts)==37*196 and int(full_totals.vertices)==37*37976 and int(full_totals.triangles)==37*57856 and int(full_totals.degenerate_pairs)==int(full_totals.degenerate_culled)+int(full_totals.degenerate_separated) and int(full_totals.degenerate_unresolved)==0 and int(full_totals.pairs)==37*836829184 and int(full_totals.pairs)==int(full_totals.culled)+int(full_totals.candidates) and int(full_totals.candidates)==int(full_totals.separated)+int(full_totals.witnesses)+int(full_totals.unresolved) and int(full_totals.native_contradictions)==0
 			print("HYPER30651_FULL_MESH_WINDOW "+JSON.stringify(full_totals))
 			print("HYPER30651_TRIANGLE_PRISM_AUDIT "+JSON.stringify(triangle_totals))
 			print("HYPER30651_RENDERED_PAIR_AUDIT "+JSON.stringify(rendered_pairs))

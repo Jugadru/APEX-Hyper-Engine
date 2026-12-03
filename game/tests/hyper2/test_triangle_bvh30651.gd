@@ -57,6 +57,19 @@ func run()->void:
 	if B.candidates(a,b,z,z,z,z,z,-1).status=="INVALID":invalid+=1
 	if B.candidates(a,b,z,z,z,z,z,1,0).status=="INVALID":invalid+=1
 	var budget_ok:bool=B.candidates(a,b,z,z,z,z,z,0,4,1).status=="BUDGET_EXCEEDED"
-	var ok:bool=passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var point:=PackedVector3Array([z,z,z])
+	var segment:=PackedVector3Array([z,Vector3.RIGHT,Vector3.RIGHT*2])
+	var flat:=tri(0,0)
+	var fallback_pass:int=0
+	if R.sweep_degenerate(point,point,Vector3.UP,z,z,z,z,0.1).status=="NO_CONTACT":fallback_pass+=1
+	if R.sweep_degenerate(segment,flat,Vector3.UP,z,z,z,z,0.1).status=="NO_CONTACT":fallback_pass+=1
+	if R.sweep_degenerate(point,flat,z,z,z,z,z,0.0).status=="UNRESOLVED":fallback_pass+=1
+	if R.sweep_degenerate(segment,flat,Vector3.UP,Vector3.DOWN*2,z,z,z,1.0).status=="UNRESOLVED":fallback_pass+=1
+	if R.sweep_degenerate(segment,flat,Vector3.UP,z,z,Vector3(0,0,0.1),z,0.1).status=="NO_CONTACT":fallback_pass+=1
+	var deg_bvh:Dictionary=B.candidates([point,segment],[flat],z,z,z,z,z,0.0,4,100,true)
+	if deg_bvh.status=="COMPLETE" and deg_bvh.total==2 and deg_bvh.pairs.size()==2:fallback_pass+=1
+	if B.candidates([PackedVector3Array([z,z,Vector3(INF,0,0)])],[flat],z,z,z,z,z,0.0,4,100,true).status=="DEGENERATE_OR_INVALID":fallback_pass+=1
+	print("HYPER30651_DEGENERATE_FIXTURES "+JSON.stringify({"passed":fallback_pass,"cases":7}))
+	var ok:bool=fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)

@@ -116,3 +116,79 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 		stack.append([mid,hi]);stack.append([lo,mid])
 	if is_finite(earliest):return {"status":"UNRESOLVED","lower_s":earliest,"upper_s":duration,"nodes":nodes}
 	return {"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"nodes":nodes}
+
+## Preserve all three finite vertices, including zero-area or ill-conditioned
+## faces. Never convert a failed ordinary SAT test into a contact witness.
+static func finite_vertices(t:PackedVector3Array)->Array:
+	if t.size()!=3:return []
+	var out:Array=[]
+	for p in t:
+		if not p.is_finite():return []
+		out.append(vec(p))
+	return out
+
+## Projection gaps on arbitrary unit axes are valid lower bounds on
+## separation even for points, segments or nearly degenerate triangles.
+## This axis set is intentionally NOT claimed complete for intersection.
+static func degenerate_gap(a:Array,b:Array)->float:
+	var origin:Array=a[0];var aa:Array=[];var bb:Array=[]
+	for p in a:aa.append(sub(p,origin))
+	for p in b:bb.append(sub(p,origin))
+	var axes:Array=[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]
+	var ea:Array=[];var eb:Array=[]
+	for i in range(3):
+		var x:Array=sub(aa[(i+1)%3],aa[i]);var y:Array=sub(bb[(i+1)%3],bb[i])
+		ea.append(x);eb.append(y)
+	var na:Array=cross(ea[0],ea[1]);var nb:Array=cross(eb[0],eb[1])
+	axes.append(na);axes.append(nb)
+	for x in ea:
+		axes.append(cross(na,x))
+		for y in eb:axes.append(cross(x,y))
+	for y in eb:axes.append(cross(nb,y))
+	for p in aa:
+		for q in bb:
+			var d:Array=sub(q,p)
+			axes.append(d)
+			for x in ea:
+				var u:Array=unit(x)
+				if not u.is_empty():axes.append(sub(d,mul(u,dot(d,u))))
+			for y in eb:
+				var u:Array=unit(y)
+				if not u.is_empty():axes.append(sub(d,mul(u,dot(d,u))))
+	var g:float=-INF
+	for raw in axes:
+		var n:Array=unit(raw)
+		if n.is_empty():continue
+		var ia:Array=project(aa,n);var ib:Array=project(bb,n)
+		g=maxf(g,maxf(ib[0]-ia[1],ia[0]-ib[1]))
+	return g
+
+static func degenerate_sample(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float)->float:
+	var aa:Array=[];var bb:Array=[]
+	var offset:Array=add(o,mul(add(v,mul(acc,0.5*t)),t))
+	for p in a:aa.append(rotate(p,wa,t))
+	for p in b:bb.append(add(rotate(p,wb,t),offset))
+	return degenerate_gap(aa,bb)
+
+## Certify separation only. If any interval cannot be excluded, return
+## UNRESOLVED, never NO_CONTACT based on a missing witness.
+static func sweep_degenerate(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float)->Dictionary:
+	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0:return {"status":"INVALID"}
+	var aa:Array=finite_vertices(a);var bb:Array=finite_vertices(b)
+	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
+	var o:Array=vec(offset);var vel:Array=vec(v);var ac:Array=vec(acc);var av:Array=vec(wa);var bv:Array=vec(wb)
+	var ra:float=radius(aa);var rb:float=radius(bb)
+	var speed:float=maxf(norm(vel),norm(add(vel,mul(ac,duration))))+norm(av)*ra+norm(bv)*rb
+	var scale:float=ra+rb+norm(o)+speed*duration
+	if not is_finite(scale) or scale>10000.0 or maxf(norm(av),norm(bv))*duration>10000.0:return {"status":"INVALID"}
+	var stack:Array=[[0.0,duration]];var nodes:int=0
+	while not stack.is_empty():
+		var interval:Array=stack.pop_back();var lo:float=interval[0];var hi:float=interval[1]
+		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":lo,"upper_s":duration,"nodes":nodes}
+		nodes+=1
+		var mid:float=(lo+hi)*0.5
+		var g:float=degenerate_sample(aa,bb,o,vel,ac,av,bv,mid)
+		if is_finite(g) and g>speed*(hi-lo)*0.5+SPACE_EPS:continue
+		if not is_finite(g) or hi-lo<=TIME_EPS or speed==0.0:return {"status":"UNRESOLVED","lower_s":lo,"upper_s":duration,"nodes":nodes}
+		stack.append([mid,hi]);stack.append([lo,mid])
+	return {"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"nodes":nodes}
