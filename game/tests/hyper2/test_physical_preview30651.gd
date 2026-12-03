@@ -1261,6 +1261,7 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 			"NO_CONTACT":report.separated+=1
 			"CONTACT_BRACKET":
 				report.witnesses+=1
+				if not report.has("seed_pair"):report["seed_pair"]=[pair.x,pair.y]
 				var lo:float=hit.lower_s;var hi:float=hit.upper_s
 				report.max_pair_bracket_s=maxf(float(report.max_pair_bracket_s),hi-lo)
 				valid=valid and lo>=0.0 and hi>=lo and hi<=horizon and hi-lo<0.000002
@@ -1279,7 +1280,7 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 
 # First full 200ms search: one dry and one wet original-mesh event.
 # Same counterfactual translation and yaw; not the live race motion.
-func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary)->Dictionary:
+func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Dictionary:
 	var ha:Dictionary=vertex_hull(a);var hb:Dictionary=vertex_hull(b)
 	if ha.is_empty() or hb.is_empty() or not bool(prism.get("valid",false)):return {"valid":false,"status":"INVALID_INVENTORY"}
 	var origin:Vector2=ha.hull[0];var ac:=Vector2.ZERO;var bc:=Vector2.ZERO
@@ -1293,7 +1294,7 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary)->Dictionary:
 	var o:=Vector3(offset.x,0,offset.y);var v:=Vector3(velocity.x,0,velocity.y)
 	var wa:=Vector3(0,-0.4,0);var wb:=Vector3(0,0.6,0)
 	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
-	var h:Dictionary=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies)
+	var h:Dictionary=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair)
 	h["valid"]=false;h["horizon_s"]=0.2
 	if h.status!="CONTACT_BRACKET":return h
 	var lo:float=h.lower_s;var hi:float=h.upper_s
@@ -1657,7 +1658,7 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				var full_mesh:Dictionary=compound.get("full_mesh",{})
 				report.full_mesh_reports.append(full_mesh)
 				if int(report.impulses)==1:
-					var temporal:Dictionary=full_interval_probe(model_a,model_b,prism)
+					var temporal:Dictionary=full_interval_probe(model_a,model_b,prism,full_mesh.get("seed_pair",[]))
 					report.temporal_probe=temporal
 					print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal}))
 					if not bool(temporal.get("valid",false)):report.valid=false

@@ -204,16 +204,30 @@ static func box_radius(box:Array)->float:
 		squared+=extent*extent
 	return sqrt(squared)
 
-static func lower_bound(a:Array,b:Array,o:Array,axis_speed:Array,angular_a:float,angular_b:float)->float:
-	var extra:float=angular_a*box_radius(a)+angular_b*box_radius(b)
-	var t:float=0.0
+## Bound both directed support gaps on each axis throughout the horizon.
+## |(w cross r)_i| <= |e_i cross w| * radius, so pure yaw has
+## exactly zero vertical angular speed. Signed translation endpoints
+## bound the derivative for constant acceleration. A negative closing
+## speed also bounds the latest possible overlap, not just the earliest.
+static func axis_angular(w:Array)->Array:
+	return [sqrt(w[1]*w[1]+w[2]*w[2]),sqrt(w[0]*w[0]+w[2]*w[2]),sqrt(w[0]*w[0]+w[1]*w[1])]
+
+static func lower_bound(a:Array,b:Array,o:Array,vel_lo:Array,vel_hi:Array,angular_a:Array,angular_b:Array,duration:float)->float:
+	var ra:float=box_radius(a);var rb:float=box_radius(b)
+	var lo:float=0.0;var hi:float=duration
 	for i in range(3):
-		var gap:float=maxf(float(b[i])+float(o[i])-float(a[i+3]),float(a[i])-float(b[i+3])-float(o[i]))-GUARD
-		if gap<=0.0:continue
-		var speed:float=float(axis_speed[i])+extra
-		if speed==0.0:return INF
-		t=maxf(t,gap/speed-R.TIME_EPS)
-	return maxf(0.0,t)
+		var extra:float=float(angular_a[i])*ra+float(angular_b[i])*rb
+		var gaps:Array=[float(b[i])+float(o[i])-float(a[i+3])-GUARD,float(a[i])-float(b[i+3])-float(o[i])-GUARD]
+		var closing:Array=[extra-float(vel_lo[i]),extra+float(vel_hi[i])]
+		for j in range(2):
+			var g:float=gaps[j];var c:float=closing[j]
+			if g>0.0:
+				if c<=0.0:return INF
+				lo=maxf(lo,g/c-R.TIME_EPS)
+			elif c<0.0:
+				hi=minf(hi,g/c+R.TIME_EPS)
+			if lo>hi:return INF
+	return maxf(0.0,lo)
 
 static func heap_push(heap:Array,item:Array)->void:
 	heap.append(item)
@@ -237,7 +251,7 @@ static func heap_pop(heap:Array)->Array:
 	heap[i]=last
 	return out
 
-static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[])->Dictionary:
+static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[])->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or leaf_size<1 or leaf_size>32 or pair_limit<1 or pair_limit>1000000:return {"status":"INVALID"}
 	var start:int=Time.get_ticks_usec()
 	var pa:Dictionary=prepare_mesh(a,allow_degenerate);var pb:Dictionary=prepare_mesh(b,allow_degenerate)
@@ -248,8 +262,10 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 	var speed:float=maxf(R.norm(vel),R.norm(end_v))+angular_a*float(pa.radius)+angular_b*float(pb.radius)
 	var scale:float=float(pa.radius)+float(pb.radius)+R.norm(o)+speed*duration
 	if not is_finite(scale) or scale>10000.0 or maxf(angular_a,angular_b)*duration>10000.0:return {"status":"INVALID"}
-	var axis_speed:Array=[]
-	for i in range(3):axis_speed.append(maxf(absf(vel[i]),absf(end_v[i])))
+	var vel_lo:Array=[];var vel_hi:Array=[]
+	for i in range(3):
+		vel_lo.append(minf(vel[i],end_v[i]));vel_hi.append(maxf(vel[i],end_v[i]))
+	var axis_a:Array=axis_angular(av);var axis_b:Array=axis_angular(bv)
 	var zero:Array=[0.0,0.0,0.0]
 	var aa:Array=swept_boxes(pa.points,zero,zero,zero,zero,0.0)
 	var bb:Array=swept_boxes(pb.points,zero,zero,zero,zero,0.0)
@@ -264,11 +280,24 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 	var total:int=a.size()*b.size();var excluded:int=0;var tested:int=0;var visits:int=0
 	var separated:int=0;var uncertain:int=0;var witnesses:int=0;var degenerate_tested:int=0
 	var best:float=duration;var earliest:float=INF;var witness_id:Vector2i=Vector2i(-1,-1)
+	# A seed is only a hint. Recompute a real witness over the original
+	# motion; never trust a time from a separately transformed mesh.
+	var seed_checks:int=0;var seed_valid:bool=false
+	if not seed_pair.is_empty():
+		if seed_pair.size()!=2 or not seed_pair[0] is int or not seed_pair[1] is int:return {"status":"INVALID_SEED"}
+		var si:int=seed_pair[0];var sj:int=seed_pair[1]
+		if si<0 or si>=a.size() or sj<0 or sj>=b.size():return {"status":"INVALID_SEED"}
+		if not R.prepare(a[si]).is_empty() and not R.prepare(b[sj]).is_empty():
+			seed_checks=1
+			var seed:Dictionary=R.sweep(a[si],b[sj],offset,v,acc,wa,wb,duration)
+			if seed.status=="CONTACT_BRACKET":
+				best=float(seed.upper_s);earliest=float(seed.lower_s)
+				witness_id=Vector2i(si,sj);seed_valid=true
 	var heap:Array=[]
-	heap_push(heap,[lower_bound(root_a.box,root_b.box,o,axis_speed,angular_a,angular_b),root_a,root_b,total])
+	heap_push(heap,[lower_bound(root_a.box,root_b.box,o,vel_lo,vel_hi,axis_a,axis_b,best),root_a,root_b,total])
 	while not heap.is_empty():
 		if visits>=MAX_VISITS or heap.size()>MAX_TEMPORAL_QUEUE:
-			return {"status":"BUDGET_EXCEEDED","tested":tested,"node_visits":visits,"excluded":excluded,"total":total,"queue":heap.size()}
+			return {"status":"BUDGET_EXCEEDED","tested":tested,"node_visits":visits,"excluded":excluded,"total":total,"queue":heap.size(),"seed_checks":seed_checks,"seed_valid":seed_valid,"best_s":best,"separated":separated,"unresolved":uncertain,"witnesses":witnesses}
 		var item:Array=heap_pop(heap);var lower:float=item[0];visits+=1
 		if lower>best:
 			excluded+=int(item[3])
@@ -276,7 +305,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			for pending in heap:excluded+=int(pending[3])
 			heap.clear();break
 		if item[1] is int:
-			if tested>=pair_limit:return {"status":"BUDGET_EXCEEDED","tested":tested,"node_visits":visits,"excluded":excluded,"total":total,"queue":heap.size()}
+			if tested+seed_checks>=pair_limit:return {"status":"BUDGET_EXCEEDED","tested":tested,"node_visits":visits,"excluded":excluded,"total":total,"queue":heap.size(),"seed_checks":seed_checks,"seed_valid":seed_valid,"best_s":best,"separated":separated,"unresolved":uncertain,"witnesses":witnesses}
 			var i:int=item[1];var j:int=item[2]
 			var ta:PackedVector3Array=a[i];var tb:PackedVector3Array=b[j]
 			var bad:bool=R.prepare(ta).is_empty() or R.prepare(tb).is_empty()
@@ -298,7 +327,9 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 		if la and lb:
 			for i in left.ids:
 				for j in right.ids:
-					heap_push(heap,[maxf(lower,lower_bound(aa[i],bb[j],o,axis_speed,angular_a,angular_b)),i,j,1])
+					var bound:float=maxf(lower,lower_bound(aa[i],bb[j],o,vel_lo,vel_hi,axis_a,axis_b,best))
+					if bound>best:excluded+=1
+					else:heap_push(heap,[bound,i,j,1])
 		else:
 			var children:Array=[]
 			if not la and (lb or int(left.count)>=int(right.count)):
@@ -306,9 +337,12 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			else:children=[[left,right.left],[left,right.right]]
 			for child in children:
 				var x:Dictionary=child[0];var y:Dictionary=child[1]
-				heap_push(heap,[maxf(lower,lower_bound(x.box,y.box,o,axis_speed,angular_a,angular_b)),x,y,int(x.count)*int(y.count)])
+				var count:int=int(x.count)*int(y.count)
+				var bound:float=maxf(lower,lower_bound(x.box,y.box,o,vel_lo,vel_hi,axis_a,axis_b,best))
+				if bound>best:excluded+=count
+				else:heap_push(heap,[bound,x,y,count])
 	if excluded+tested!=total or separated+uncertain+witnesses!=tested:return {"status":"ACCOUNTING_ERROR"}
-	var result:Dictionary={"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"tested":tested,"excluded":excluded,"total":total,"separated":separated,"unresolved":uncertain,"witnesses":witnesses,"degenerate_tested":degenerate_tested,"node_visits":visits,"build_us":build_us,"query_us":Time.get_ticks_usec()-start-build_us}
+	var result:Dictionary={"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"tested":tested,"excluded":excluded,"total":total,"separated":separated,"unresolved":uncertain,"witnesses":witnesses,"degenerate_tested":degenerate_tested,"seed_checks":seed_checks,"seed_valid":seed_valid,"node_visits":visits,"build_us":build_us,"query_us":Time.get_ticks_usec()-start-build_us}
 	if witness_id.x>=0:
 		result["lower_s"]=minf(earliest,best);result["upper_s"]=best
 		result["witness_pair"]=[witness_id.x,witness_id.y]

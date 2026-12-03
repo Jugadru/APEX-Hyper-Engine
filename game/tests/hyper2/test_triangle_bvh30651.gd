@@ -114,6 +114,23 @@ func run()->void:
 	if R.sweep(flat,flat,z,z,z,z,z,0.1,0.2).status=="INVALID":temporal_pass+=1
 	temporal_total+=1
 	print("HYPER30651_TEMPORAL_BVH_FIXTURES "+JSON.stringify({"cases":temporal_total,"passed":temporal_pass,"failures":failures}))
-	var ok:bool=temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var directional_pass:int=0
+	# Vertical invariance under yaw, moving apart, opposite-axis time
+	# windows that do not overlap, and a verified seed hint.
+	var yaw:Dictionary=B.first_contact([flat],[flat],Vector3.UP,z,z,Vector3.UP,Vector3.DOWN,1.0)
+	if yaw.status=="NO_CONTACT" and yaw.tested==0:directional_pass+=1
+	var away:Dictionary=B.first_contact([flat],[flat],Vector3(3,0,0),Vector3.RIGHT,z,z,z,1.0)
+	if away.status=="NO_CONTACT" and away.tested==0:directional_pass+=1
+	var disjoint:Dictionary=B.first_contact([flat],[flat],Vector3(3,0,-10),Vector3(-10,0,10),z,z,z,1.0)
+	if disjoint.status=="NO_CONTACT" and disjoint.tested==0:directional_pass+=1
+	var seeded:Dictionary=B.first_contact([flat],[flat],Vector3(3,0,0),Vector3(-10,0,0),z,z,z,0.5,4,100,false,[],[0,0])
+	if seeded.status=="CONTACT_BRACKET" and seeded.seed_valid and absf(float(seeded.upper_s)-0.1)<0.000002:directional_pass+=1
+	var rejected:Dictionary=B.first_contact([flat],[flat],z,z,z,z,z,0.1,4,100,false,[],[0,1])
+	if rejected.status=="INVALID_SEED":directional_pass+=1
+	# A bad hint must not prevent discovery of another contact.
+	var missed_seed:Dictionary=B.first_contact([flat],[tri(0,8),flat],Vector3(3,0,0),Vector3(-10,0,0),z,z,z,0.5,4,100,false,[],[0,0])
+	if missed_seed.status=="CONTACT_BRACKET" and not missed_seed.seed_valid and missed_seed.witness_pair==[0,1]:directional_pass+=1
+	print("HYPER30651_TEMPORAL_DIRECTIONAL_FIXTURES "+JSON.stringify({"cases":6,"passed":directional_pass}))
+	var ok:bool=directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)
