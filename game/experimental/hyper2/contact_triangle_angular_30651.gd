@@ -1,0 +1,118 @@
+extends RefCounted
+## Isolated triangle surface CCD; constant world-axis angular velocities,
+## relative translation with constant acceleration. Units: world, seconds, rad/s.
+## Numerical witnesses only; no solid containment, manifold or response.
+const SPACE_EPS:float=0.0000001
+const TIME_EPS:float=0.0000001
+const MAX_NODES:int=65536
+
+static func vec(v:Vector3)->Array:
+	return [float(v.x),float(v.y),float(v.z)]
+static func add(a:Array,b:Array)->Array:
+	return [a[0]+b[0],a[1]+b[1],a[2]+b[2]]
+static func sub(a:Array,b:Array)->Array:
+	return [a[0]-b[0],a[1]-b[1],a[2]-b[2]]
+static func mul(a:Array,s:float)->Array:
+	return [a[0]*s,a[1]*s,a[2]*s]
+static func dot(a:Array,b:Array)->float:
+	return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+static func cross(a:Array,b:Array)->Array:
+	return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+static func norm(a:Array)->float:
+	return sqrt(dot(a,a))
+static func unit(a:Array)->Array:
+	var n:float=norm(a)
+	return mul(a,1.0/n) if n>1e-14 and is_finite(n) else []
+static func edges(t:Array)->Array:
+	var e:Array=[]
+	for i in range(3):
+		var u:Array=unit(sub(t[(i+1)%3],t[i]))
+		if u.is_empty():return []
+		e.append(u)
+	return [] if unit(cross(e[0],e[1])).is_empty() else e
+static func prepare(t:PackedVector3Array)->Array:
+	if t.size()!=3:return []
+	var out:Array=[]
+	for p in t:
+		if not p.is_finite():return []
+		out.append(vec(p))
+	return [] if edges(out).is_empty() else out
+static func radius(t:Array)->float:
+	var r:float=0.0
+	for p in t:r=maxf(r,norm(p))
+	return r
+static func rotate(p:Array,w:Array,t:float)->Array:
+	var speed:float=norm(w)
+	if speed==0.0 or t==0.0:return p
+	var u:Array=mul(w,1.0/speed)
+	var c:float=cos(speed*t);var s:float=sin(speed*t)
+	return add(add(mul(p,c),mul(cross(u,p),s)),mul(u,dot(u,p)*(1.0-c)))
+static func project(t:Array,n:Array)->Array:
+	var lo:float=INF;var hi:float=-INF
+	for p in t:
+		var d:float=dot(p,n)
+		lo=minf(lo,d);hi=maxf(hi,d)
+	return [lo,hi]
+static func gap(a:Array,b:Array)->float:
+	# Recenter projection to reduce cancellation. Extra in-plane axes
+	# are necessary for coplanar triangles and safe for all other cases.
+	var origin:Array=a[0];var aa:Array=[];var bb:Array=[]
+	for p in a:aa.append(sub(p,origin))
+	for p in b:bb.append(sub(p,origin))
+	var ea:Array=edges(aa);var eb:Array=edges(bb)
+	if ea.is_empty() or eb.is_empty():return NAN
+	var na:Array=unit(cross(ea[0],ea[1]));var nb:Array=unit(cross(eb[0],eb[1]))
+	var axes:Array=[na,nb]
+	for x in ea:
+		axes.append(cross(na,x))
+		for y in eb:axes.append(cross(x,y))
+	for y in eb:axes.append(cross(nb,y))
+	var g:float=-INF
+	for raw in axes:
+		var n:Array=unit(raw)
+		if n.is_empty():continue
+		var ia:Array=project(aa,n);var ib:Array=project(bb,n)
+		g=maxf(g,maxf(ib[0]-ia[1],ia[0]-ib[1]))
+	return g
+static func sample(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float)->float:
+	var aa:Array=[];var bb:Array=[]
+	var offset:Array=add(o,mul(add(v,mul(acc,0.5*t)),t))
+	for p in a:aa.append(rotate(p,wa,t))
+	for p in b:bb.append(add(rotate(p,wb,t),offset))
+	return gap(aa,bb)
+static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float)->Dictionary:
+	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0:return {"status":"INVALID"}
+	var aa:Array=prepare(a);var bb:Array=prepare(b)
+	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
+	var o:Array=vec(offset);var vel:Array=vec(v);var ac:Array=vec(acc);var av:Array=vec(wa);var bv:Array=vec(wb)
+	var ra:float=radius(aa);var rb:float=radius(bb)
+	var speed:float=maxf(norm(vel),norm(add(vel,mul(ac,duration))))+norm(av)*ra+norm(bv)*rb
+	# Restrict scale/angle to a documented numerical domain; never claim
+	# separation when cancellation/argument reduction could dominate.
+	var scale:float=ra+rb+norm(o)+speed*duration
+	if not is_finite(scale) or scale>10000.0 or maxf(norm(av),norm(bv))*duration>10000.0:return {"status":"INVALID"}
+	var first:float=sample(aa,bb,o,vel,ac,av,bv,0.0)
+	if not is_finite(first):return {"status":"UNRESOLVED","lower_s":0.0,"upper_s":duration,"nodes":1}
+	if first<=0.0:return {"status":"CONTACT_BRACKET","lower_s":0.0,"upper_s":0.0,"witness_gap":first,"nodes":1}
+	if speed==0.0 or duration==0.0:
+		return {"status":"NO_CONTACT" if first>SPACE_EPS else "UNRESOLVED","lower_s":duration if first>SPACE_EPS else 0.0,"upper_s":duration,"nodes":1}
+	var stack:Array=[[0.0,duration]];var earliest:float=INF;var nodes:int=0
+	while not stack.is_empty():
+		var interval:Array=stack.pop_back();var lo:float=interval[0];var hi:float=interval[1];var mid:float=(lo+hi)*0.5
+		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
+		nodes+=1
+		var g:float=sample(aa,bb,o,vel,ac,av,bv,mid)
+		if not is_finite(g):return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
+		# Fix the midpoint separating axis: the maximum motion of both
+		# supports along that axis is bounded by speed * half interval.
+		if g>speed*(hi-lo)*0.5+SPACE_EPS:continue
+		if hi-lo<=TIME_EPS:
+			earliest=minf(earliest,lo)
+			for t in [lo,mid,hi]:
+				var witness:float=sample(aa,bb,o,vel,ac,av,bv,t)
+				if is_finite(witness) and witness<=0.0:
+					return {"status":"CONTACT_BRACKET","lower_s":earliest,"upper_s":t,"witness_gap":witness,"nodes":nodes}
+			continue
+		stack.append([mid,hi]);stack.append([lo,mid])
+	if is_finite(earliest):return {"status":"UNRESOLVED","lower_s":earliest,"upper_s":duration,"nodes":nodes}
+	return {"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"nodes":nodes}
