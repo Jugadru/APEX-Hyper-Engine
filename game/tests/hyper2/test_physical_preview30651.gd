@@ -10,6 +10,7 @@ const RigidSweep=preload("res://experimental/hyper2/contact_rigid_sweep_30651.gd
 const Compound=preload("res://experimental/hyper2/contact_compound_sweep_30651.gd")
 const Rotating=preload("res://experimental/hyper2/contact_rotating_sweep_30651.gd")
 const RotatingCompound=preload("res://experimental/hyper2/contact_rotating_compound_30651.gd")
+const TriangleSweep=preload("res://experimental/hyper2/contact_triangle_sweep_30651.gd")
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -1104,6 +1105,119 @@ func rotating_compound_cases()->Dictionary:
 	if RotatingCompound.sweep(a,b,Vector2.ZERO,Vector2.ZERO,Vector2.ZERO,0.0,INF,0.2).status=="INVALID":invalid+=1
 	return {"cases":7,"passed":passed,"invalid":invalid}
 
+func triangle_shift(t:PackedVector3Array,delta:Vector3)->PackedVector3Array:
+	var out:=PackedVector3Array()
+	for point in t:out.append(point+delta)
+	return out
+
+func triangle_cases()->Dictionary:
+	var a:=PackedVector3Array([Vector3.ZERO,Vector3(2,0,0),Vector3(0,0,2)])
+	var crossing:=PackedVector3Array([Vector3(0.5,-1,0.5),Vector3(0.5,1,0.5),Vector3(0.5,0,1)])
+	var cases:Array=[
+		[triangle_shift(a,Vector3(3,0,0)),Vector3.ZERO,0.0,"SEPARATED",0.0],
+		[triangle_shift(a,Vector3(0.5,0,0.5)),Vector3.ZERO,0.0,"CONTACT_CANDIDATE",0.0],
+		[triangle_shift(a,Vector3(2,0,0)),Vector3.ZERO,0.0,"CONTACT_CANDIDATE",0.0],
+		[triangle_shift(a,Vector3(0,1,0)),Vector3.ZERO,0.0,"SEPARATED",0.0],
+		[triangle_shift(a,Vector3(0,2,0)),Vector3(0,-10,0),0.8,"CONTACT_CANDIDATE",0.2],
+		[triangle_shift(a,Vector3(3,0,0)),Vector3(-10,0,0),0.8,"CONTACT_CANDIDATE",0.1],
+		[crossing,Vector3.ZERO,0.0,"CONTACT_CANDIDATE",0.0],
+		[triangle_shift(a,Vector3(0,2,0)),Vector3(0,10,0),0.8,"SEPARATED",0.0],
+		[triangle_shift(a,Vector3(0,0.00000005,0)),Vector3.ZERO,0.0,"UNRESOLVED",0.0]
+	]
+	var passed:int=0;var error:float=0.0
+	for c in cases:
+		var before:PackedByteArray=var_to_bytes([a,c[0]])
+		var h:Dictionary=TriangleSweep.sweep(a,c[0],c[1],c[2])
+		var reverse:Dictionary=TriangleSweep.sweep(c[0],a,-Vector3(c[1]),c[2])
+		if h.status!=c[3] or reverse.status!=c[3] or before!=var_to_bytes([a,c[0]]):continue
+		if h.status=="CONTACT_CANDIDATE":
+			var e:float=maxf(absf(float(h.time_s)-float(c[4])),absf(float(reverse.time_s)-float(c[4])))
+			error=maxf(error,e)
+			if e>=0.0000001 or float(h.lower_s)>float(h.time_s):continue
+		passed+=1
+	var invalid:int=0
+	if TriangleSweep.sweep(a,PackedVector3Array([Vector3.ZERO,Vector3.RIGHT,Vector3.RIGHT*2.0]),Vector3.ZERO,0.2).status=="DEGENERATE_OR_INVALID":invalid+=1
+	if TriangleSweep.sweep(a,PackedVector3Array(),Vector3.ZERO,0.2).status=="DEGENERATE_OR_INVALID":invalid+=1
+	if TriangleSweep.sweep(a,a,Vector3.ZERO,-0.2).status=="INVALID":invalid+=1
+	return {"cases":cases.size(),"passed":passed,"invalid":invalid,"max_time_error":error}
+
+# Real triangles of the prism's possible first components, in the
+# exact counterfactual yaw/translation pose. No scene node is moved.
+func component_triangles(model:Node3D,id:int,origin:Vector2,pivot:Vector2,angle:float,translation:Vector2)->Array:
+	var parts:Array=[]
+	collect_meshes(model.chassis,Transform3D.IDENTITY,parts)
+	for spin in model.wheel_spins:collect_meshes(spin.get_parent(),Transform3D.IDENTITY,parts)
+	if parts.size()!=98 or id<0 or id>=parts.size():return []
+	var part:Dictionary=parts[id]
+	var mesh:Mesh=part.mesh
+	var xf:Transform3D=model.transform*part.xf
+	var faces:PackedVector3Array=mesh.get_faces()
+	if faces.is_empty() or faces.size()%3!=0:return []
+	var result:Array=[]
+	for i in range(0,faces.size(),3):
+		var t:=PackedVector3Array()
+		var lo:=Vector3(INF,INF,INF);var hi:=Vector3(-INF,-INF,-INF)
+		for j in range(3):
+			var world:Vector3=xf*faces[i+j]
+			var flat:Vector2=(Vector2(world.x,world.z)-origin-pivot).rotated(angle)+translation
+			var point:=Vector3(flat.x,world.y,flat.y)
+			if not point.is_finite():return []
+			t.append(point);lo=lo.min(point);hi=hi.max(point)
+		result.append({"tri":t,"lo":lo,"hi":hi})
+	return result
+
+func triangle_aabb_separated(a:Dictionary,b:Dictionary)->bool:
+	var lo:Vector3=a.lo;var hi:Vector3=a.hi
+	var bl:Vector3=b.lo;var bh:Vector3=b.hi
+	for i in range(3):
+		if float(bl[i])-float(hi[i])>TriangleSweep.EPS or float(lo[i])-float(bh[i])>TriangleSweep.EPS:return true
+	return false
+
+# Independent Godot segment-triangle witness. Coplanar and tangent
+# cases can be missed by this oracle, so absence is not a certificate.
+func native_triangle_witness(a:PackedVector3Array,b:PackedVector3Array)->bool:
+	for i in range(3):
+		if Geometry3D.segment_intersects_triangle(a[i],a[(i+1)%3],b[0],b[1],b[2])!=null:return true
+		if Geometry3D.segment_intersects_triangle(b[i],b[(i+1)%3],a[0],a[1],a[2])!=null:return true
+	return false
+
+func triangle_prism_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vector2,prism:Dictionary)->Dictionary:
+	var report:Dictionary={"valid":true,"component_pairs":0,"triangle_pairs":0,"culled":0,"tested":0,"separated":0,"candidate":0,"uncertain":0,"degenerate":0,"native_hits":0,"surface_separated_pairs":0,"surface_candidate_pairs":0,"surface_uncertain_pairs":0}
+	var offset:Vector2=bc-ac
+	var velocity:Vector2=-offset/0.2
+	if not bool(prism.get("valid",false)) or prism.get("first_hits",[]).is_empty():report.valid=false;return report
+	for pair in prism.first_hits:
+		var t:float=pair.upper_s
+		var aa:Array=component_triangles(a,int(pair.a_id),origin,ac,0.4*t,Vector2.ZERO)
+		var bb:Array=component_triangles(b,int(pair.b_id),origin,bc,-0.6*t,offset+velocity*t)
+		if aa.is_empty() or bb.is_empty():report.valid=false;continue
+		report.component_pairs+=1
+		var contact:bool=false;var uncertain:bool=false
+		for ta in aa:
+			for tb in bb:
+				report.triangle_pairs+=1
+				if triangle_aabb_separated(ta,tb):
+					report.culled+=1;continue
+				report.tested+=1
+				var h:Dictionary=TriangleSweep.sweep(ta.tri,tb.tri,Vector3.ZERO,0.0)
+				var reverse:Dictionary=TriangleSweep.sweep(tb.tri,ta.tri,Vector3.ZERO,0.0)
+				if h.status!=reverse.status:report.valid=false
+				var native:bool=native_triangle_witness(ta.tri,tb.tri)
+				if native:
+					report.native_hits+=1
+					if h.status=="SEPARATED":report.valid=false
+				match h.status:
+					"SEPARATED":report.separated+=1
+					"CONTACT_CANDIDATE":report.candidate+=1;contact=true
+					"UNRESOLVED":report.uncertain+=1;uncertain=true
+					"DEGENERATE_OR_INVALID":report.degenerate+=1;uncertain=true
+					_:report.valid=false
+		if contact:report.surface_candidate_pairs+=1
+		elif uncertain:report.surface_uncertain_pairs+=1
+		else:report.surface_separated_pairs+=1
+	report.valid=bool(report.valid) and int(report.component_pairs)==prism.first_hits.size() and int(report.triangle_pairs)>0 and int(report.triangle_pairs)==int(report.culled)+int(report.tested) and int(report.tested)==int(report.separated)+int(report.candidate)+int(report.uncertain)+int(report.degenerate)
+	return report
+
 func prism_cases()->Dictionary:
 	var square:PackedVector2Array=square_at(Vector2.ZERO)
 	var a:Array=[{"id":1,"poly":square,"min_y":0.0,"max_y":1.0}]
@@ -1153,7 +1267,7 @@ func prism_counterfactual(pa:Array,pb:Array,offset:Vector2,v:Vector2,wa:float,wb
 		var ya:Dictionary=pa[int(pair.a_id)];var yb:Dictionary=pb[int(pair.b_id)]
 		if float(ya.max_y)<float(yb.min_y) or float(yb.max_y)<float(ya.min_y):excluded+=1
 	var valid:bool=lifted_ok and width>=0.0 and width<0.000002 and error<0.000002 and float(h.upper_s)>=float(planar.lower_s)-0.000002 and int(h.checked)+int(h.culled)==9604 and int(h.vertical_culled)>0 and before==var_to_bytes([pa,pb])
-	return {"valid":valid,"lifted":lifted_ok,"width_s":width,"error_s":error,"vertical_culled":h.vertical_culled,"excluded_planar_first":excluded,"delay_s":float(h.upper_s)-float(planar.upper_s),"checked":h.checked,"culled":h.culled}
+	return {"valid":valid,"lifted":lifted_ok,"width_s":width,"error_s":error,"vertical_culled":h.vertical_culled,"excluded_planar_first":excluded,"delay_s":float(h.upper_s)-float(planar.upper_s),"checked":h.checked,"culled":h.culled,"first_hits":h.hits}
 
 func rotating_component_counterfactual(a:Array,b:Array,ac:Vector2,bc:Vector2)->Dictionary:
 	var pa:Array=local_components(a,ac);var pb:Array=local_components(b,bc)
@@ -1200,7 +1314,8 @@ func compound_counterfactual(a:Node3D,b:Node3D,ha:PackedVector2Array,hb:PackedVe
 	var valid:bool=stationary.status=="NO_CONTACT" and h.status in ["CONTACT","NO_CONTACT"] and hit==is_finite(oracle) and error<0.000002 and total==9604 and before==var_to_bytes([ca.parts,cb.parts])
 	if hit:valid=valid and not h.hits.is_empty()
 	var rotating:Dictionary=rotating_component_counterfactual(ca.parts,cb.parts,ac,bc)
-	return {"valid":valid,"hit":hit,"error_s":error,"checked":int(h.get("checked",0)),"culled":int(h.get("culled",0)),"vertices":int(ca.vertices)+int(cb.vertices),"rotating":rotating}
+	var triangle:Dictionary=triangle_prism_audit(a,b,origin,ac,bc,rotating.get("prism",{}))
+	return {"triangle":triangle,"valid":valid,"hit":hit,"error_s":error,"checked":int(h.get("checked",0)),"culled":int(h.get("culled",0)),"vertices":int(ca.vertices)+int(cb.vertices),"rotating":rotating}
 
 # Independent float-vector SAT oracle for rotated samples. The
 # interval certificate, not this discrete search, excludes earlier
@@ -1304,7 +1419,7 @@ func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
 # a coarse 50ms sample. Reuse the existing isolated preview renderer
 # with a separate kernel; no event-induced displacement or mesh edit.
 func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
-	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0,"prism_pass":0,"prism_lifted":0,"prism_vertical_culled":0,"prism_excluded_first":0,"prism_width_s":0.0,"prism_error_s":0.0,"prism_max_delay_s":0.0,"prism_checked":0,"prism_culled":0}
+	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0,"prism_pass":0,"prism_lifted":0,"prism_vertical_culled":0,"prism_excluded_first":0,"prism_width_s":0.0,"prism_error_s":0.0,"prism_max_delay_s":0.0,"prism_checked":0,"prism_culled":0,"triangle_pass":0,"triangle_component_pairs":0,"triangle_pairs":0,"triangle_culled":0,"triangle_tested":0,"triangle_separated":0,"triangle_candidate":0,"triangle_uncertain":0,"triangle_degenerate":0,"triangle_native_hits":0,"triangle_surface_separated_pairs":0,"triangle_surface_candidate_pairs":0,"triangle_surface_uncertain_pairs":0}
 	var k=ui.make_physical_preview("Chuva intensa" if wet else "Seco")
 	if k==null:report.valid=false;return report
 	for tick in range(30):
@@ -1383,6 +1498,15 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				else:
 					report.valid=false
 					print("HYPER30651_PRISM_FAILURE "+JSON.stringify(prism))
+				var triangle:Dictionary=compound.get("triangle",{})
+				if bool(triangle.get("valid",false)):
+					report.triangle_pass+=1
+					for key in ["component_pairs","triangle_pairs","culled","tested","separated","candidate","uncertain","degenerate","native_hits","surface_separated_pairs","surface_candidate_pairs","surface_uncertain_pairs"]:
+						var target_key:String="triangle_"+key if key!="triangle_pairs" else "triangle_pairs"
+						report[target_key]+=int(triangle[key])
+				else:
+					report.valid=false
+					print("HYPER30651_TRIANGLE_FAILURE "+JSON.stringify(triangle))
 				var rotation:Dictionary=measured.rotation
 				report.rotation_pass+=int(rotation.passed)
 				report.rotation_width_s=maxf(float(report.rotation_width_s),float(rotation.max_bracket_s))
@@ -1427,6 +1551,7 @@ func run()->void:
 	var candidate_pass:int=0
 	var curved_ok:bool=false;var curved_cases:int=0;var curved_live_cases:int=0;var strip_pairs:int=0
 	var rigid_cases:Dictionary=rigid_sweep_cases();var rigid_event_pass:int=0;var rigid_event_error:float=0.0
+	var triangle_test:Dictionary=triangle_cases();var triangle_totals:Dictionary={"pass":0,"component_pairs":0,"pairs":0,"culled":0,"tested":0,"separated":0,"candidate":0,"uncertain":0,"degenerate":0,"native_hits":0,"surface_separated_pairs":0,"surface_candidate_pairs":0,"surface_uncertain_pairs":0}
 	var prism_test:Dictionary=prism_cases();var prism_pass:int=0;var prism_lifted:int=0;var prism_vertical_culled:int=0;var prism_excluded_first:int=0;var prism_width:float=0.0;var prism_error:float=0.0;var prism_delay:float=0.0;var prism_checked:int=0;var prism_culled:int=0
 	var rotating_component_test:Dictionary=rotating_compound_cases();var rotating_component_pass:int=0;var rotating_component_width:float=0.0;var rotating_component_error:float=0.0;var rotating_component_checked:int=0;var rotating_component_culled:int=0;var rotating_component_nodes:int=0;var rotating_component_possible_pairs:int=0
 	var rotation_test:Dictionary=rotation_cases();var rotation_pass:int=0;var rotation_width:float=0.0;var rotation_error:float=0.0;var rotation_nodes:int=0
@@ -1444,6 +1569,8 @@ func run()->void:
 	print("HYPER30651_ROTATING_COMPOUND "+JSON.stringify(rotating_component_test))
 	ok=ok and int(prism_test.passed)==7 and int(prism_test.invalid)==3
 	print("HYPER30651_PRISM_SWEEP "+JSON.stringify(prism_test))
+	ok=ok and int(triangle_test.cases)==9 and int(triangle_test.passed)==9 and int(triangle_test.invalid)==3 and float(triangle_test.max_time_error)<0.0000001
+	print("HYPER30651_TRIANGLE_SWEEP "+JSON.stringify(triangle_test))
 	var hash_value:String=ui.k.sporting_hash()
 	var original_queue:PackedByteArray=var_to_bytes(ui.k.queue.export_state())
 	var original_path:String=ui.checkpoint_path
@@ -1656,6 +1783,7 @@ func run()->void:
 				rotating_component_checked+=int(exact_events.rotating_component_checked);rotating_component_culled+=int(exact_events.rotating_component_culled);rotating_component_nodes+=int(exact_events.rotating_component_nodes);rotating_component_possible_pairs+=int(exact_events.rotating_component_possible_pairs)
 				prism_pass+=int(exact_events.prism_pass);prism_lifted+=int(exact_events.prism_lifted);prism_vertical_culled+=int(exact_events.prism_vertical_culled);prism_excluded_first+=int(exact_events.prism_excluded_first)
 				prism_width=maxf(prism_width,float(exact_events.prism_width_s));prism_error=maxf(prism_error,float(exact_events.prism_error_s));prism_delay=maxf(prism_delay,float(exact_events.prism_max_delay_s));prism_checked+=int(exact_events.prism_checked);prism_culled+=int(exact_events.prism_culled)
+				for key in triangle_totals:triangle_totals[key]+=int(exact_events["triangle_"+key])
 				print("HYPER30651_EXACT_MESH_EVENTS "+JSON.stringify({"weather":"wet" if wet else "dry","report":exact_events}))
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
@@ -1666,6 +1794,8 @@ func run()->void:
 			ok=ok and rotation_pass==74 and rotation_width<0.000002 and rotation_error<0.000002 and rotation_nodes>0
 			ok=ok and rotating_component_pass==37 and rotating_component_width<0.000002 and rotating_component_error<0.000002 and rotating_component_checked+rotating_component_culled==37*9604 and rotating_component_nodes>0 and rotating_component_possible_pairs>=37
 			ok=ok and prism_pass==37 and prism_lifted==37 and prism_width<0.000002 and prism_error<0.000002 and prism_vertical_culled>0 and prism_checked+prism_culled==37*9604
+			ok=ok and int(triangle_totals.pass)==37 and int(triangle_totals.component_pairs)>=37 and int(triangle_totals.pairs)>0 and int(triangle_totals.pairs)==int(triangle_totals.culled)+int(triangle_totals.tested) and int(triangle_totals.tested)==int(triangle_totals.separated)+int(triangle_totals.candidate)+int(triangle_totals.uncertain)+int(triangle_totals.degenerate) and int(triangle_totals.component_pairs)==int(triangle_totals.surface_separated_pairs)+int(triangle_totals.surface_candidate_pairs)+int(triangle_totals.surface_uncertain_pairs)
+			print("HYPER30651_TRIANGLE_PRISM_AUDIT "+JSON.stringify(triangle_totals))
 			print("HYPER30651_RENDERED_PAIR_AUDIT "+JSON.stringify(rendered_pairs))
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
@@ -1683,5 +1813,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"rigid_sweep_cases":rigid_cases.cases,"rigid_sweep_pass":rigid_cases.passed,"rigid_sweep_invalid":rigid_cases.invalid,"rigid_sweep_max_time_error":rigid_cases.max_time_error,"rigid_event_pass":rigid_event_pass,"rigid_event_error_s":rigid_event_error,"compound_cases":compound_test.cases,"compound_case_pass":compound_test.passed,"compound_invalid":compound_test.invalid,"compound_pass":compound_pass,"compound_hits":compound_hits,"compound_checked":compound_checked,"compound_culled":compound_culled,"compound_vertices":compound_vertices,"compound_error_s":compound_error,"rotation_cases":rotation_test.cases,"rotation_case_pass":rotation_test.passed,"rotation_invalid":rotation_test.invalid,"rotation_pass":rotation_pass,"rotation_width_s":rotation_width,"rotation_error_s":rotation_error,"rotation_nodes":rotation_nodes,"rotating_component_cases":rotating_component_test.cases,"rotating_component_case_pass":rotating_component_test.passed,"rotating_component_invalid":rotating_component_test.invalid,"rotating_component_pass":rotating_component_pass,"rotating_component_width_s":rotating_component_width,"rotating_component_error_s":rotating_component_error,"rotating_component_checked":rotating_component_checked,"rotating_component_culled":rotating_component_culled,"rotating_component_nodes":rotating_component_nodes,"rotating_component_possible_pairs":rotating_component_possible_pairs,"prism_cases":prism_test.cases,"prism_case_pass":prism_test.passed,"prism_invalid":prism_test.invalid,"prism_pass":prism_pass,"prism_lifted":prism_lifted,"prism_vertical_culled":prism_vertical_culled,"prism_excluded_first":prism_excluded_first,"prism_width_s":prism_width,"prism_error_s":prism_error,"prism_max_delay_s":prism_delay,"prism_checked":prism_checked,"prism_culled":prism_culled,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"rigid_sweep_cases":rigid_cases.cases,"rigid_sweep_pass":rigid_cases.passed,"rigid_sweep_invalid":rigid_cases.invalid,"rigid_sweep_max_time_error":rigid_cases.max_time_error,"rigid_event_pass":rigid_event_pass,"rigid_event_error_s":rigid_event_error,"compound_cases":compound_test.cases,"compound_case_pass":compound_test.passed,"compound_invalid":compound_test.invalid,"compound_pass":compound_pass,"compound_hits":compound_hits,"compound_checked":compound_checked,"compound_culled":compound_culled,"compound_vertices":compound_vertices,"compound_error_s":compound_error,"rotation_cases":rotation_test.cases,"rotation_case_pass":rotation_test.passed,"rotation_invalid":rotation_test.invalid,"rotation_pass":rotation_pass,"rotation_width_s":rotation_width,"rotation_error_s":rotation_error,"rotation_nodes":rotation_nodes,"rotating_component_cases":rotating_component_test.cases,"rotating_component_case_pass":rotating_component_test.passed,"rotating_component_invalid":rotating_component_test.invalid,"rotating_component_pass":rotating_component_pass,"rotating_component_width_s":rotating_component_width,"rotating_component_error_s":rotating_component_error,"rotating_component_checked":rotating_component_checked,"rotating_component_culled":rotating_component_culled,"rotating_component_nodes":rotating_component_nodes,"rotating_component_possible_pairs":rotating_component_possible_pairs,"prism_cases":prism_test.cases,"prism_case_pass":prism_test.passed,"prism_invalid":prism_test.invalid,"prism_pass":prism_pass,"prism_lifted":prism_lifted,"prism_vertical_culled":prism_vertical_culled,"prism_excluded_first":prism_excluded_first,"prism_width_s":prism_width,"prism_error_s":prism_error,"prism_max_delay_s":prism_delay,"prism_checked":prism_checked,"prism_culled":prism_culled,"triangle_cases":triangle_test.cases,"triangle_case_pass":triangle_test.passed,"triangle_invalid":triangle_test.invalid,"triangle_max_time_error":triangle_test.max_time_error,"triangle_totals":triangle_totals,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)
