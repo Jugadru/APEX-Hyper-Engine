@@ -9,6 +9,7 @@ const Contact=preload("res://experimental/hyper2/contact_3065.gd")
 const RigidSweep=preload("res://experimental/hyper2/contact_rigid_sweep_30651.gd")
 const Compound=preload("res://experimental/hyper2/contact_compound_sweep_30651.gd")
 const Rotating=preload("res://experimental/hyper2/contact_rotating_sweep_30651.gd")
+const RotatingCompound=preload("res://experimental/hyper2/contact_rotating_compound_30651.gd")
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -1045,6 +1046,85 @@ func compound_cases()->Dictionary:
 	if Compound.sweep(a,b,Vector2.ZERO,Vector2.ZERO,-0.2).status=="INVALID":invalid+=1
 	return {"cases":7,"passed":passed,"invalid":invalid}
 
+# Independent static union oracle: transform every component at the
+# sampled instant, then independently check all overlapping AABBs.
+# A sampled witness alone is never used to certify continuous absence.
+func static_component_union(a:Array,b:Array,offset:Vector2,v:Vector2,wa:float,wb:float,t:float)->bool:
+	var left:Array=[];var right:Array=[]
+	for part in a:
+		var poly:PackedVector2Array=rotated_polygon(part.poly,wa*t,Vector2.ZERO)
+		var box:=Rect2(poly[0],Vector2.ZERO)
+		for point in poly:box=box.expand(point)
+		left.append({"poly":poly,"box":box})
+	for part in b:
+		var poly:PackedVector2Array=rotated_polygon(part.poly,wb*t,offset+v*t)
+		var box:=Rect2(poly[0],Vector2.ZERO)
+		for point in poly:box=box.expand(point)
+		right.append({"poly":poly,"box":box})
+	for pa in left:
+		for pb in right:
+			if not pa.box.grow(0.000001).intersects(pb.box,true):continue
+			if polygon_gap(pa.poly,pb.poly)<=0.0:return true
+	return false
+
+func local_components(parts:Array,pivot:Vector2)->Array:
+	var out:Array=[]
+	for part in parts:out.append({"id":part.id,"poly":shifted_polygon(part.poly,-pivot)})
+	return out
+
+func rotating_compound_cases()->Dictionary:
+	var a:Array=[{"id":10,"poly":square_at(Vector2(0,-3))},{"id":20,"poly":square_at(Vector2(0,3))}]
+	var b:Array=[{"id":30,"poly":square_at(Vector2(0,-3))},{"id":40,"poly":square_at(Vector2(0,3))}]
+	var passed:int=0
+	var h:Dictionary=RotatingCompound.sweep(a,b,Vector2(4,0),Vector2(-10,0),Vector2.ZERO,0.0,0.0,0.8)
+	if h.status=="CONTACT_BRACKET" and float(h.lower_s)<=0.200000001 and float(h.upper_s)>=0.199999999 and float(h.upper_s)-float(h.lower_s)<0.000002 and h.hits.size()==2 and int(h.hits[0].a_id)==10 and int(h.hits[1].a_id)==20:passed+=1
+	var ra:Array=a.duplicate();ra.reverse()
+	var rb:Array=b.duplicate();rb.reverse()
+	if var_to_bytes(h)==var_to_bytes(RotatingCompound.sweep(ra,rb,Vector2(4,0),Vector2(-10,0),Vector2.ZERO,0.0,0.0,0.8)):passed+=1
+	if RotatingCompound.sweep(a,[{"id":50,"poly":square_at(Vector2.ZERO)}],Vector2(4,0),Vector2(-10,0),Vector2.ZERO,0.0,0.0,0.8).status=="NO_CONTACT":passed+=1
+	var bar:=PackedVector2Array([Vector2(-2,-0.25),Vector2(2,-0.25),Vector2(2,0.25),Vector2(-2,0.25)])
+	var wide:=PackedVector2Array([Vector2(-3,-1),Vector2(3,-1),Vector2(3,1),Vector2(-3,1)])
+	var expected:float=(asin(1.5/sqrt(4.0625))-atan2(0.25,2.0))/2.0
+	h=RotatingCompound.sweep([{"id":1,"poly":wide}],[{"id":2,"poly":bar}],Vector2(0,2.5),Vector2.ZERO,Vector2.ZERO,0.0,2.0,1.0)
+	if h.status=="CONTACT_BRACKET" and float(h.lower_s)<=expected and float(h.upper_s)>=expected and float(h.upper_s)-float(h.lower_s)<0.000002:passed+=1
+	h=RotatingCompound.sweep(a,b,Vector2(0.5,0),Vector2.ZERO,Vector2.ZERO,0.0,0.2,0.2)
+	if h.status=="INITIAL_OVERLAP" and float(h.upper_s)==0.0:passed+=1
+	var tiny:=PackedVector2Array([Vector2(0,0),Vector2(0.001,0),Vector2(0.001,0.001),Vector2(0,0.001)])
+	var small:Array=[{"id":1,"poly":tiny}]
+	if RotatingCompound.sweep(small,small,Vector2(0.001000005,0),Vector2.ZERO,Vector2.ZERO,0.0,0.0,0.0).status=="UNRESOLVED":passed+=1
+	h=RotatingCompound.sweep(a,b,Vector2(4,0),Vector2.ZERO,Vector2(-16,0),0.0,0.0,0.8)
+	if h.status=="CONTACT_BRACKET" and float(h.lower_s)<=0.500000001 and float(h.upper_s)>=0.499999999 and float(h.upper_s)-float(h.lower_s)<0.000002:passed+=1
+	var invalid:int=0
+	if RotatingCompound.sweep([],b,Vector2.ZERO,Vector2.ZERO,Vector2.ZERO,0.0,0.0,0.2).status=="INVALID":invalid+=1
+	if RotatingCompound.sweep([a[0],a[0]],b,Vector2.ZERO,Vector2.ZERO,Vector2.ZERO,0.0,0.0,0.2).status=="INVALID":invalid+=1
+	if RotatingCompound.sweep(a,b,Vector2.ZERO,Vector2.ZERO,Vector2.ZERO,0.0,INF,0.2).status=="INVALID":invalid+=1
+	return {"cases":7,"passed":passed,"invalid":invalid}
+
+func rotating_component_counterfactual(a:Array,b:Array,ac:Vector2,bc:Vector2)->Dictionary:
+	var pa:Array=local_components(a,ac);var pb:Array=local_components(b,bc)
+	var offset:Vector2=bc-ac
+	var v:Vector2=-offset/0.2
+	var wa:float=0.4;var wb:float=-0.6
+	var before:PackedByteArray=var_to_bytes([pa,pb])
+	var h:Dictionary=RotatingCompound.sweep(pa,pb,offset,v,Vector2.ZERO,wa,wb,0.2)
+	if h.status!="CONTACT_BRACKET":return {"valid":false,"status":h.status}
+	var width:float=float(h.upper_s)-float(h.lower_s)
+	# Independent union witness on both sides of the computed bracket,
+	# and bisection of that witnessed transition. This cross-check is
+	# not a replacement for the conservative continuous certificate.
+	var lo:float=maxf(0.0,float(h.lower_s)-0.000002)
+	var hi:float=minf(0.2,float(h.upper_s)+0.000002)
+	var separated:bool=not static_component_union(pa,pb,offset,v,wa,wb,lo)
+	var contact:bool=static_component_union(pa,pb,offset,v,wa,wb,hi)
+	if not separated or not contact:return {"valid":false,"status":"ORACLE_WITNESS_FAILED"}
+	for i in range(14):
+		var mid:float=(lo+hi)*0.5
+		if static_component_union(pa,pb,offset,v,wa,wb,mid):hi=mid
+		else:lo=mid
+	var error:float=maxf(0.0,maxf(float(h.lower_s)-hi,hi-float(h.upper_s)))
+	var valid:bool=width>=0.0 and width<0.000002 and error<0.000002 and not h.hits.is_empty() and int(h.checked)+int(h.culled)==9604 and before==var_to_bytes([pa,pb])
+	return {"valid":valid,"width_s":width,"error_s":error,"checked":h.checked,"culled":h.culled,"nodes":h.nodes,"possible_first_pairs":h.hits.size()}
+
 func compound_counterfactual(a:Node3D,b:Node3D,ha:PackedVector2Array,hb:PackedVector2Array)->Dictionary:
 	var origin:Vector2=ha[0]
 	var ca:Dictionary=component_hulls(a,origin);var cb:Dictionary=component_hulls(b,origin)
@@ -1063,7 +1143,8 @@ func compound_counterfactual(a:Node3D,b:Node3D,ha:PackedVector2Array,hb:PackedVe
 	var total:int=int(h.get("checked",0))+int(h.get("culled",0))
 	var valid:bool=stationary.status=="NO_CONTACT" and h.status in ["CONTACT","NO_CONTACT"] and hit==is_finite(oracle) and error<0.000002 and total==9604 and before==var_to_bytes([ca.parts,cb.parts])
 	if hit:valid=valid and not h.hits.is_empty()
-	return {"valid":valid,"hit":hit,"error_s":error,"checked":int(h.get("checked",0)),"culled":int(h.get("culled",0)),"vertices":int(ca.vertices)+int(cb.vertices)}
+	var rotating:Dictionary=rotating_component_counterfactual(ca.parts,cb.parts,ac,bc)
+	return {"valid":valid,"hit":hit,"error_s":error,"checked":int(h.get("checked",0)),"culled":int(h.get("culled",0)),"vertices":int(ca.vertices)+int(cb.vertices),"rotating":rotating}
 
 # Independent float-vector SAT oracle for rotated samples. The
 # interval certificate, not this discrete search, excludes earlier
@@ -1167,7 +1248,7 @@ func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
 # a coarse 50ms sample. Reuse the existing isolated preview renderer
 # with a separate kernel; no event-induced displacement or mesh edit.
 func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
-	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0}
+	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0}
 	var k=ui.make_physical_preview("Chuva intensa" if wet else "Seco")
 	if k==null:report.valid=false;return report
 	for tick in range(30):
@@ -1224,6 +1305,18 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 					report.compound_vertices+=int(compound.vertices)
 					report.compound_error_s=maxf(float(report.compound_error_s),float(compound.error_s))
 				else:report.valid=false
+				var rotating_component:Dictionary=compound.get("rotating",{})
+				if bool(rotating_component.get("valid",false)):
+					report.rotating_component_pass+=1
+					report.rotating_component_width_s=maxf(float(report.rotating_component_width_s),float(rotating_component.width_s))
+					report.rotating_component_error_s=maxf(float(report.rotating_component_error_s),float(rotating_component.error_s))
+					report.rotating_component_checked+=int(rotating_component.checked)
+					report.rotating_component_culled+=int(rotating_component.culled)
+					report.rotating_component_nodes+=int(rotating_component.nodes)
+					report.rotating_component_possible_pairs+=int(rotating_component.possible_first_pairs)
+				else:
+					report.valid=false
+					print("HYPER30651_ROTATING_COMPONENT_FAILURE "+JSON.stringify(rotating_component))
 				var rotation:Dictionary=measured.rotation
 				report.rotation_pass+=int(rotation.passed)
 				report.rotation_width_s=maxf(float(report.rotation_width_s),float(rotation.max_bracket_s))
@@ -1268,6 +1361,7 @@ func run()->void:
 	var candidate_pass:int=0
 	var curved_ok:bool=false;var curved_cases:int=0;var curved_live_cases:int=0;var strip_pairs:int=0
 	var rigid_cases:Dictionary=rigid_sweep_cases();var rigid_event_pass:int=0;var rigid_event_error:float=0.0
+	var rotating_component_test:Dictionary=rotating_compound_cases();var rotating_component_pass:int=0;var rotating_component_width:float=0.0;var rotating_component_error:float=0.0;var rotating_component_checked:int=0;var rotating_component_culled:int=0;var rotating_component_nodes:int=0;var rotating_component_possible_pairs:int=0
 	var rotation_test:Dictionary=rotation_cases();var rotation_pass:int=0;var rotation_width:float=0.0;var rotation_error:float=0.0;var rotation_nodes:int=0
 	var compound_test:Dictionary=compound_cases();var compound_pass:int=0;var compound_hits:int=0;var compound_checked:int=0;var compound_culled:int=0;var compound_vertices:int=0;var compound_error:float=0.0
 	var mesh_event_ticks:int=0;var mesh_event_impulses:int=0;var mesh_event_rear:int=0;var mesh_event_side:int=0;var mesh_event_vertices:int=0;var mesh_event_seek:int=0;var mesh_event_valid:bool=true
@@ -1279,6 +1373,8 @@ func run()->void:
 	print("HYPER30651_COMPOUND_SWEEP "+JSON.stringify(compound_test))
 	ok=ok and int(rotation_test.passed)==8 and int(rotation_test.invalid)==3
 	print("HYPER30651_ROTATING_SWEEP "+JSON.stringify(rotation_test))
+	ok=ok and int(rotating_component_test.passed)==7 and int(rotating_component_test.invalid)==3
+	print("HYPER30651_ROTATING_COMPOUND "+JSON.stringify(rotating_component_test))
 	var hash_value:String=ui.k.sporting_hash()
 	var original_queue:PackedByteArray=var_to_bytes(ui.k.queue.export_state())
 	var original_path:String=ui.checkpoint_path
@@ -1487,6 +1583,8 @@ func run()->void:
 				compound_checked+=int(exact_events.compound_checked);compound_culled+=int(exact_events.compound_culled)
 				compound_vertices+=int(exact_events.compound_vertices);compound_error=maxf(compound_error,float(exact_events.compound_error_s))
 				rotation_pass+=int(exact_events.rotation_pass);rotation_width=maxf(rotation_width,float(exact_events.rotation_width_s));rotation_error=maxf(rotation_error,float(exact_events.rotation_error_s));rotation_nodes+=int(exact_events.rotation_nodes)
+				rotating_component_pass+=int(exact_events.rotating_component_pass);rotating_component_width=maxf(rotating_component_width,float(exact_events.rotating_component_width_s));rotating_component_error=maxf(rotating_component_error,float(exact_events.rotating_component_error_s))
+				rotating_component_checked+=int(exact_events.rotating_component_checked);rotating_component_culled+=int(exact_events.rotating_component_culled);rotating_component_nodes+=int(exact_events.rotating_component_nodes);rotating_component_possible_pairs+=int(exact_events.rotating_component_possible_pairs)
 				print("HYPER30651_EXACT_MESH_EVENTS "+JSON.stringify({"weather":"wet" if wet else "dry","report":exact_events}))
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
@@ -1495,6 +1593,7 @@ func run()->void:
 			ok=ok and mesh_event_valid and mesh_event_ticks==60 and mesh_event_impulses==int(live_pairs.impulses) and mesh_event_rear==int(live_pairs.rear) and mesh_event_side==int(live_pairs.side) and mesh_event_vertices==mesh_event_impulses*37976 and mesh_event_seek>0 and rigid_event_pass==mesh_event_impulses and rigid_event_error<0.000002
 			ok=ok and compound_pass==37 and compound_hits>0 and compound_checked+compound_culled==37*9604 and compound_vertices==37*37976 and compound_error<0.000002
 			ok=ok and rotation_pass==74 and rotation_width<0.000002 and rotation_error<0.000002 and rotation_nodes>0
+			ok=ok and rotating_component_pass==37 and rotating_component_width<0.000002 and rotating_component_error<0.000002 and rotating_component_checked+rotating_component_culled==37*9604 and rotating_component_nodes>0 and rotating_component_possible_pairs>=37
 			print("HYPER30651_RENDERED_PAIR_AUDIT "+JSON.stringify(rendered_pairs))
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
@@ -1512,5 +1611,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"rigid_sweep_cases":rigid_cases.cases,"rigid_sweep_pass":rigid_cases.passed,"rigid_sweep_invalid":rigid_cases.invalid,"rigid_sweep_max_time_error":rigid_cases.max_time_error,"rigid_event_pass":rigid_event_pass,"rigid_event_error_s":rigid_event_error,"compound_cases":compound_test.cases,"compound_case_pass":compound_test.passed,"compound_invalid":compound_test.invalid,"compound_pass":compound_pass,"compound_hits":compound_hits,"compound_checked":compound_checked,"compound_culled":compound_culled,"compound_vertices":compound_vertices,"compound_error_s":compound_error,"rotation_cases":rotation_test.cases,"rotation_case_pass":rotation_test.passed,"rotation_invalid":rotation_test.invalid,"rotation_pass":rotation_pass,"rotation_width_s":rotation_width,"rotation_error_s":rotation_error,"rotation_nodes":rotation_nodes,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"rigid_sweep_cases":rigid_cases.cases,"rigid_sweep_pass":rigid_cases.passed,"rigid_sweep_invalid":rigid_cases.invalid,"rigid_sweep_max_time_error":rigid_cases.max_time_error,"rigid_event_pass":rigid_event_pass,"rigid_event_error_s":rigid_event_error,"compound_cases":compound_test.cases,"compound_case_pass":compound_test.passed,"compound_invalid":compound_test.invalid,"compound_pass":compound_pass,"compound_hits":compound_hits,"compound_checked":compound_checked,"compound_culled":compound_culled,"compound_vertices":compound_vertices,"compound_error_s":compound_error,"rotation_cases":rotation_test.cases,"rotation_case_pass":rotation_test.passed,"rotation_invalid":rotation_test.invalid,"rotation_pass":rotation_pass,"rotation_width_s":rotation_width,"rotation_error_s":rotation_error,"rotation_nodes":rotation_nodes,"rotating_component_cases":rotating_component_test.cases,"rotating_component_case_pass":rotating_component_test.passed,"rotating_component_invalid":rotating_component_test.invalid,"rotating_component_pass":rotating_component_pass,"rotating_component_width_s":rotating_component_width,"rotating_component_error_s":rotating_component_error,"rotating_component_checked":rotating_component_checked,"rotating_component_culled":rotating_component_culled,"rotating_component_nodes":rotating_component_nodes,"rotating_component_possible_pairs":rotating_component_possible_pairs,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

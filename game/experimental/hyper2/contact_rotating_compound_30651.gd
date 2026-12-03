@@ -1,0 +1,77 @@
+extends RefCounted
+## E-V2C3C2B2B: fixed component geometry rotating about body pivots.
+## Each pair has a conservative earliest possible time from initial
+## AABB gap and maximum relative support speed. Only pairs unable
+## to precede the best witnessed contact may be skipped.
+## No response, shape deformation, sporting mutation or 3D claim.
+const C=preload("res://experimental/hyper2/contact_compound_sweep_30651.gd")
+const R=preload("res://experimental/hyper2/contact_rotating_sweep_30651.gd")
+const GUARD:float=0.00000001
+const TIME_GUARD:float=0.000002
+
+static func bounds(poly:PackedVector2Array)->Array:
+	var x0:float=INF;var x1:float=-INF;var y0:float=INF;var y1:float=-INF
+	for p in poly:
+		x0=minf(x0,float(p.x));x1=maxf(x1,float(p.x))
+		y0=minf(y0,float(p.y));y1=maxf(y1,float(p.y))
+	return [x0,x1,y0,y1]
+
+static func sweep(a:Array,b:Array,offset:Vector2,v:Vector2,acc:Vector2,wa:float,wb:float,duration:float)->Dictionary:
+	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not is_finite(wa) or not is_finite(wb) or not is_finite(duration) or duration<0.0 or duration>2.0:return {"status":"INVALID"}
+	var pa:Array=C.prepare(a);var pb:Array=C.prepare(b)
+	if pa.is_empty() or pb.is_empty():return {"status":"INVALID"}
+	var vx:float=float(v.x)+float(acc.x)*duration
+	var vy:float=float(v.y)+float(acc.y)*duration
+	var linear:float=maxf(sqrt(float(v.x)*float(v.x)+float(v.y)*float(v.y)),sqrt(vx*vx+vy*vy))
+	for part in pa:
+		part["bounds"]=bounds(part.poly);part["radius"]=R.radius(part.poly)
+	for part in pb:
+		part["bounds"]=bounds(part.poly);part["radius"]=R.radius(part.poly)
+	var candidates:Array=[];var culled:int=0
+	for left in pa:
+		var aa:Array=left.bounds
+		for right in pb:
+			var bb:Array=right.bounds
+			var gap:float=maxf(0.0,maxf(maxf(float(bb[0])+float(offset.x)-float(aa[1]),float(aa[0])-float(bb[1])-float(offset.x)),maxf(float(bb[2])+float(offset.y)-float(aa[3]),float(aa[2])-float(bb[3])-float(offset.y))))
+			var speed:float=linear+absf(wa)*float(left.radius)+absf(wb)*float(right.radius)
+			if not is_finite(speed):return {"status":"INVALID"}
+			var lower:float=maxf(0.0,gap-GUARD)/speed if speed>0.0 else (INF if gap>GUARD else 0.0)
+			if lower>duration:
+				culled+=1;continue
+			candidates.append({"a":left,"b":right,"lower":lower})
+	candidates.sort_custom(func(x:Dictionary,y:Dictionary)->bool:
+		if float(x.lower)!=float(y.lower):return float(x.lower)<float(y.lower)
+		if int(x.a.id)!=int(y.a.id):return int(x.a.id)<int(y.a.id)
+		return int(x.b.id)<int(y.b.id))
+	var best:float=INF;var uncertain:float=INF;var found:Array=[]
+	var checked:int=0;var nodes:int=0
+	for pair in candidates:
+		if float(pair.lower)>best+TIME_GUARD:
+			culled+=1;continue
+		var horizon:float=minf(duration,best+TIME_GUARD)
+		var h:Dictionary=R.sweep(pair.a.poly,pair.b.poly,offset,v,acc,wa,wb,horizon)
+		checked+=1;nodes+=int(h.get("nodes",0))
+		if h.status=="INVALID":return {"status":"INVALID"}
+		if h.status=="NO_CONTACT":continue
+		if h.status=="UNRESOLVED":
+			uncertain=minf(uncertain,maxf(float(pair.lower),float(h.lower_s)))
+			continue
+		if not h.status in ["CONTACT_BRACKET","INITIAL_OVERLAP"]:return {"status":"INVALID"}
+		h["a_id"]=pair.a.id;h["b_id"]=pair.b.id
+		h["lower_s"]=maxf(float(pair.lower),float(h.lower_s))
+		if float(h.lower_s)>float(h.upper_s):return {"status":"INVALID"}
+		found.append(h);best=minf(best,float(h.upper_s))
+	if uncertain<=minf(best,duration):
+		return {"status":"UNRESOLVED","lower_s":uncertain,"upper_s":minf(best,duration),"checked":checked,"culled":culled,"nodes":nodes,"hits":[]}
+	if found.is_empty():
+		return {"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"checked":checked,"culled":culled,"nodes":nodes,"hits":[]}
+	var hits:Array=[];var lower:float=best;var penetrating:bool=false
+	# These are possible earliest component pairs, not a claim that
+	# their exact impact instants are identical within the brackets.
+	for h in found:
+		if float(h.lower_s)<=best:
+			hits.append(h);lower=minf(lower,float(h.lower_s))
+			penetrating=penetrating or h.status=="INITIAL_OVERLAP"
+	hits.sort_custom(func(x:Dictionary,y:Dictionary)->bool:
+		return int(x.a_id)<int(y.a_id) if int(x.a_id)!=int(y.a_id) else int(x.b_id)<int(y.b_id))
+	return {"status":"INITIAL_OVERLAP" if penetrating else "CONTACT_BRACKET","lower_s":lower,"upper_s":best,"hits":hits,"checked":checked,"culled":culled,"nodes":nodes}

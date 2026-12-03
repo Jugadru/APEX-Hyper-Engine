@@ -198,6 +198,10 @@ jobs:
           assert r["compound_vertices"] == 37 * 37976 and r["compound_error_s"] < 0.000002
           assert r["rotation_cases"] == r["rotation_case_pass"] == 8 and r["rotation_invalid"] == 3
           assert r["rotation_pass"] == 74 and r["rotation_width_s"] < 0.000002 and r["rotation_error_s"] < 0.000002 and r["rotation_nodes"] > 0
+          assert r["rotating_component_cases"] == r["rotating_component_case_pass"] == 7 and r["rotating_component_invalid"] == 3
+          assert r["rotating_component_pass"] == 37 and r["rotating_component_width_s"] < 0.000002 and r["rotating_component_error_s"] < 0.000002
+          assert r["rotating_component_checked"] + r["rotating_component_culled"] == 37 * 9604
+          assert r["rotating_component_nodes"] > 0 and r["rotating_component_possible_pairs"] >= 37
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY
