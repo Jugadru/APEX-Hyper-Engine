@@ -56,6 +56,18 @@ func run()->void:
 	if B.candidates(a,[PackedVector3Array([z,Vector3.RIGHT,Vector3.RIGHT*2])],z,z,z,z,z,1).status=="DEGENERATE_OR_INVALID":invalid+=1
 	if B.candidates(a,b,z,z,z,z,z,-1).status=="INVALID":invalid+=1
 	if B.candidates(a,b,z,z,z,z,z,1,0).status=="INVALID":invalid+=1
+	var refit_pass:int=0
+	var initial:Dictionary=B.candidates(a,b,z,z,z,z,z,0.0,4)
+	if initial.status=="COMPLETE":
+		for c in [cases[0],cases[1],cases[2],cases[7]]:
+			var refreshed:Dictionary=B.candidates(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,initial.topologies,true)
+			if refreshed.status=="COMPLETE" and refreshed.reused and refreshed.matched:refit_pass+=1
+		var malformed:Array=initial.topologies.duplicate(true)
+		var leaf:Dictionary=malformed[0].left
+		leaf.ids[1]=leaf.ids[0]
+		if B.candidates(a,b,z,z,z,z,z,0.0,4,100000,false,malformed,true).status=="INVALID_TOPOLOGY":refit_pass+=1
+		if B.candidates(a,b,z,z,z,z,z,0.0,4,100000,false,[initial.topologies[0]],true).status=="INVALID_TOPOLOGY":refit_pass+=1
+	print("HYPER30651_BVH_REFIT_FIXTURES "+JSON.stringify({"passed":refit_pass,"cases":6}))
 	var budget_ok:bool=B.candidates(a,b,z,z,z,z,z,0,4,1).status=="BUDGET_EXCEEDED"
 	var point:=PackedVector3Array([z,z,z])
 	var segment:=PackedVector3Array([z,Vector3.RIGHT,Vector3.RIGHT*2])
@@ -70,6 +82,6 @@ func run()->void:
 	if deg_bvh.status=="COMPLETE" and deg_bvh.total==2 and deg_bvh.pairs.size()==2:fallback_pass+=1
 	if B.candidates([PackedVector3Array([z,z,Vector3(INF,0,0)])],[flat],z,z,z,z,z,0.0,4,100,true).status=="DEGENERATE_OR_INVALID":fallback_pass+=1
 	print("HYPER30651_DEGENERATE_FIXTURES "+JSON.stringify({"passed":fallback_pass,"cases":7}))
-	var ok:bool=fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var ok:bool=refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)

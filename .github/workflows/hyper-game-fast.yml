@@ -216,6 +216,8 @@ jobs:
           assert f["degenerate_candidates"] == f["degenerate_separated"]
           assert f["pairs"] > 0 and f["pairs"] == f["culled"] + f["candidates"]
           assert f["candidates"] == f["separated"] + f["witnesses"] + f["unresolved"]
+          assert f["reused"] == f["matched"] == 36
+          assert f["candidates"] == 50954 and f["witnesses"] == 305 and f["unresolved"] == 2
           t = r["triangle_totals"]
           assert t["pass"] == 37 and t["component_pairs"] >= 37 and t["pairs"] > 0
           assert t["pairs"] == t["culled"] + t["tested"]
