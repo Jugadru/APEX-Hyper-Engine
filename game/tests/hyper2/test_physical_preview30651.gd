@@ -1277,6 +1277,41 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	report.valid=valid and int(report.candidates)==int(report.separated)+int(report.witnesses)+int(report.unresolved) and before==var_to_bytes([aa.triangles,bb.triangles])
 	return report
 
+# First full 200ms search: one dry and one wet original-mesh event.
+# Same counterfactual translation and yaw; not the live race motion.
+func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary)->Dictionary:
+	var ha:Dictionary=vertex_hull(a);var hb:Dictionary=vertex_hull(b)
+	if ha.is_empty() or hb.is_empty() or not bool(prism.get("valid",false)):return {"valid":false,"status":"INVALID_INVENTORY"}
+	var origin:Vector2=ha.hull[0];var ac:=Vector2.ZERO;var bc:=Vector2.ZERO
+	for p in ha.hull:ac+=p-origin
+	for p in hb.hull:bc+=p-origin
+	ac/=float(ha.hull.size());bc/=float(hb.hull.size())
+	var aa:Dictionary=full_mesh_triangles(a,origin,ac,0.0)
+	var bb:Dictionary=full_mesh_triangles(b,origin,bc,0.0)
+	if aa.is_empty() or bb.is_empty() or aa.triangles.size()!=28928 or bb.triangles.size()!=28928 or int(aa.vertices)+int(bb.vertices)!=37976:return {"valid":false,"status":"INVALID_INVENTORY"}
+	var offset:Vector2=bc-ac;var velocity:Vector2=-offset/0.2
+	var o:=Vector3(offset.x,0,offset.y);var v:=Vector3(velocity.x,0,velocity.y)
+	var wa:=Vector3(0,-0.4,0);var wb:=Vector3(0,0.6,0)
+	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
+	var h:Dictionary=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies)
+	h["valid"]=false;h["horizon_s"]=0.2
+	if h.status!="CONTACT_BRACKET":return h
+	var lo:float=h.lower_s;var hi:float=h.upper_s
+	var pair:Array=h.witness_pair
+	var ta:PackedVector3Array=aa.triangles[pair[0]];var tb:PackedVector3Array=bb.triangles[pair[1]]
+	var witness:float=AngularTriangle.sample(AngularTriangle.prepare(ta),AngularTriangle.prepare(tb),AngularTriangle.vec(o),AngularTriangle.vec(v),[0.0,0.0,0.0],AngularTriangle.vec(wa),AngularTriangle.vec(wb),hi)
+	h["witness_gap"]=witness
+	var native_a:=PackedVector3Array();var native_b:=PackedVector3Array()
+	var basis_a:=Basis(Vector3.DOWN,0.4*hi);var basis_b:=Basis(Vector3.UP,0.6*hi)
+	for p in ta:native_a.append(basis_a*p)
+	for p in tb:native_b.append(basis_b*p+o+v*hi)
+	h["native_witness"]=native_triangle_witness(native_a,native_b)
+	var prism_lower:float=INF
+	for p in prism.first_hits:prism_lower=minf(prism_lower,float(p.lower_s))
+	h["prism_lower_s"]=prism_lower
+	h.valid=int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
+	return h
+
 func triangle_aabb_separated(a:Dictionary,b:Dictionary)->bool:
 	var lo:Vector3=a.lo;var hi:Vector3=a.hi
 	var bl:Vector3=b.lo;var bh:Vector3=b.hi
@@ -1531,7 +1566,7 @@ func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
 # a coarse 50ms sample. Reuse the existing isolated preview renderer
 # with a separate kernel; no event-induced displacement or mesh edit.
 func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
-	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0,"prism_pass":0,"prism_lifted":0,"prism_vertical_culled":0,"prism_excluded_first":0,"prism_width_s":0.0,"prism_error_s":0.0,"prism_max_delay_s":0.0,"prism_checked":0,"prism_culled":0,"triangle_pass":0,"triangle_component_pairs":0,"triangle_pairs":0,"triangle_culled":0,"triangle_tested":0,"triangle_separated":0,"triangle_candidate":0,"triangle_uncertain":0,"triangle_degenerate":0,"triangle_native_hits":0,"triangle_surface_separated_pairs":0,"triangle_surface_candidate_pairs":0,"triangle_surface_uncertain_pairs":0,"full_mesh_reports":[]}
+	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0,"prism_pass":0,"prism_lifted":0,"prism_vertical_culled":0,"prism_excluded_first":0,"prism_width_s":0.0,"prism_error_s":0.0,"prism_max_delay_s":0.0,"prism_checked":0,"prism_culled":0,"triangle_pass":0,"triangle_component_pairs":0,"triangle_pairs":0,"triangle_culled":0,"triangle_tested":0,"triangle_separated":0,"triangle_candidate":0,"triangle_uncertain":0,"triangle_degenerate":0,"triangle_native_hits":0,"triangle_surface_separated_pairs":0,"triangle_surface_candidate_pairs":0,"triangle_surface_uncertain_pairs":0,"full_mesh_reports":[],"temporal_probe":{}}
 	var k=ui.make_physical_preview("Chuva intensa" if wet else "Seco")
 	if k==null:report.valid=false;return report
 	for tick in range(30):
@@ -1621,6 +1656,11 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 					print("HYPER30651_TRIANGLE_FAILURE "+JSON.stringify(triangle))
 				var full_mesh:Dictionary=compound.get("full_mesh",{})
 				report.full_mesh_reports.append(full_mesh)
+				if int(report.impulses)==1:
+					var temporal:Dictionary=full_interval_probe(model_a,model_b,prism)
+					report.temporal_probe=temporal
+					print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal}))
+					if not bool(temporal.get("valid",false)):report.valid=false
 				if not bool(full_mesh.get("valid",false)):
 					report.valid=false
 					print("HYPER30651_FULL_MESH_FAILURE "+JSON.stringify(full_mesh))
@@ -1903,6 +1943,7 @@ func run()->void:
 				prism_width=maxf(prism_width,float(exact_events.prism_width_s));prism_error=maxf(prism_error,float(exact_events.prism_error_s));prism_delay=maxf(prism_delay,float(exact_events.prism_max_delay_s));prism_checked+=int(exact_events.prism_checked);prism_culled+=int(exact_events.prism_culled)
 				for key in triangle_totals:triangle_totals[key]+=int(exact_events["triangle_"+key])
 				full_mesh_reports.append_array(exact_events.full_mesh_reports)
+				ok=ok and bool(exact_events.temporal_probe.get("valid",false))
 				print("HYPER30651_EXACT_MESH_EVENTS "+JSON.stringify({"weather":"wet" if wet else "dry","report":exact_events}))
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame

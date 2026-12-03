@@ -82,6 +82,38 @@ func run()->void:
 	if deg_bvh.status=="COMPLETE" and deg_bvh.total==2 and deg_bvh.pairs.size()==2:fallback_pass+=1
 	if B.candidates([PackedVector3Array([z,z,Vector3(INF,0,0)])],[flat],z,z,z,z,z,0.0,4,100,true).status=="DEGENERATE_OR_INVALID":fallback_pass+=1
 	print("HYPER30651_DEGENERATE_FIXTURES "+JSON.stringify({"passed":fallback_pass,"cases":7}))
-	var ok:bool=refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var temporal_pass:int=0
+	var temporal_total:int=0
+	for c in [cases[0],cases[1],cases[2],cases[7]]:
+		var h:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,initial.get("topologies",[]))
+		var reference:float=INF;var reference_lower:float=INF;var reference_uncertain:bool=false
+		for i in range(c[0].size()):
+			for j in range(c[1].size()):
+				var hit:Dictionary=R.sweep(c[0][i],c[1][j],c[2],c[3],c[4],c[5],c[6],c[7])
+				if hit.status=="CONTACT_BRACKET":
+					reference=minf(reference,float(hit.upper_s));reference_lower=minf(reference_lower,float(hit.lower_s))
+				elif hit.status=="UNRESOLVED":
+					reference_uncertain=true;reference_lower=minf(reference_lower,float(hit.lower_s))
+		var valid:bool=h.get("tested",-1)+h.get("excluded",-1)==c[0].size()*c[1].size()
+		if is_finite(reference):
+			valid=valid and h.status=="CONTACT_BRACKET" and float(h.lower_s)<=reference+0.000002 and float(h.upper_s)>=reference_lower-0.000002 and absf(float(h.upper_s)-reference)<0.000002
+		elif reference_uncertain:valid=valid and h.status=="UNRESOLVED"
+		else:valid=valid and h.status=="NO_CONTACT"
+		if valid:temporal_pass+=1
+		else:failures.append({"temporal":h,"reference":reference if is_finite(reference) else -1.0})
+		temporal_total+=1
+	var known:Dictionary=B.first_contact([tri(0,0)],[tri(0,0)],Vector3(3,0,0),Vector3(-10,0,0),z,z,z,0.5)
+	if known.status=="CONTACT_BRACKET" and float(known.lower_s)<=0.1000001 and absf(float(known.upper_s)-0.1)<0.000002:temporal_pass+=1
+	temporal_total+=1
+	var capped:Dictionary=B.first_contact(a,b,z,z,z,z,z,0.0,4,1)
+	if capped.status=="BUDGET_EXCEEDED":temporal_pass+=1
+	temporal_total+=1
+	var point_time:Dictionary=B.first_contact([point],[flat],z,z,z,z,z,0.0,4,100,true)
+	if point_time.status=="UNRESOLVED":temporal_pass+=1
+	temporal_total+=1
+	if R.sweep(flat,flat,z,z,z,z,z,0.1,0.2).status=="INVALID":temporal_pass+=1
+	temporal_total+=1
+	print("HYPER30651_TEMPORAL_BVH_FIXTURES "+JSON.stringify({"cases":temporal_total,"passed":temporal_pass,"failures":failures}))
+	var ok:bool=temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)

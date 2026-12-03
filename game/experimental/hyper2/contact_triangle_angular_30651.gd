@@ -80,8 +80,8 @@ static func sample(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t
 	for p in a:aa.append(rotate(p,wa,t))
 	for p in b:bb.append(add(rotate(p,wb,t),offset))
 	return gap(aa,bb)
-static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float)->Dictionary:
-	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0:return {"status":"INVALID"}
+static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0)->Dictionary:
+	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or not is_finite(begin_s) or begin_s<0.0 or begin_s>duration:return {"status":"INVALID"}
 	var aa:Array=prepare(a);var bb:Array=prepare(b)
 	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
 	var o:Array=vec(offset);var vel:Array=vec(v);var ac:Array=vec(acc);var av:Array=vec(wa);var bv:Array=vec(wb)
@@ -91,12 +91,12 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 	# separation when cancellation/argument reduction could dominate.
 	var scale:float=ra+rb+norm(o)+speed*duration
 	if not is_finite(scale) or scale>10000.0 or maxf(norm(av),norm(bv))*duration>10000.0:return {"status":"INVALID"}
-	var first:float=sample(aa,bb,o,vel,ac,av,bv,0.0)
-	if not is_finite(first):return {"status":"UNRESOLVED","lower_s":0.0,"upper_s":duration,"nodes":1}
-	if first<=0.0:return {"status":"CONTACT_BRACKET","lower_s":0.0,"upper_s":0.0,"witness_gap":first,"nodes":1}
-	if speed==0.0 or duration==0.0:
-		return {"status":"NO_CONTACT" if first>SPACE_EPS else "UNRESOLVED","lower_s":duration if first>SPACE_EPS else 0.0,"upper_s":duration,"nodes":1}
-	var stack:Array=[[0.0,duration]];var earliest:float=INF;var nodes:int=0
+	var first:float=sample(aa,bb,o,vel,ac,av,bv,begin_s)
+	if not is_finite(first):return {"status":"UNRESOLVED","lower_s":begin_s,"upper_s":duration,"nodes":1}
+	if first<=0.0:return {"status":"CONTACT_BRACKET","lower_s":begin_s,"upper_s":begin_s,"witness_gap":first,"nodes":1}
+	if speed==0.0 or duration==begin_s:
+		return {"status":"NO_CONTACT" if first>SPACE_EPS else "UNRESOLVED","lower_s":duration if first>SPACE_EPS else begin_s,"upper_s":duration,"nodes":1}
+	var stack:Array=[[begin_s,duration]];var earliest:float=INF;var nodes:int=0
 	while not stack.is_empty():
 		var interval:Array=stack.pop_back();var lo:float=interval[0];var hi:float=interval[1];var mid:float=(lo+hi)*0.5
 		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
@@ -172,8 +172,8 @@ static func degenerate_sample(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array
 
 ## Certify separation only. If any interval cannot be excluded, return
 ## UNRESOLVED, never NO_CONTACT based on a missing witness.
-static func sweep_degenerate(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float)->Dictionary:
-	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0:return {"status":"INVALID"}
+static func sweep_degenerate(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0)->Dictionary:
+	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or not is_finite(begin_s) or begin_s<0.0 or begin_s>duration:return {"status":"INVALID"}
 	var aa:Array=finite_vertices(a);var bb:Array=finite_vertices(b)
 	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
 	var o:Array=vec(offset);var vel:Array=vec(v);var ac:Array=vec(acc);var av:Array=vec(wa);var bv:Array=vec(wb)
@@ -181,7 +181,7 @@ static func sweep_degenerate(a:PackedVector3Array,b:PackedVector3Array,offset:Ve
 	var speed:float=maxf(norm(vel),norm(add(vel,mul(ac,duration))))+norm(av)*ra+norm(bv)*rb
 	var scale:float=ra+rb+norm(o)+speed*duration
 	if not is_finite(scale) or scale>10000.0 or maxf(norm(av),norm(bv))*duration>10000.0:return {"status":"INVALID"}
-	var stack:Array=[[0.0,duration]];var nodes:int=0
+	var stack:Array=[[begin_s,duration]];var nodes:int=0
 	while not stack.is_empty():
 		var interval:Array=stack.pop_back();var lo:float=interval[0];var hi:float=interval[1]
 		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":lo,"upper_s":duration,"nodes":nodes}
