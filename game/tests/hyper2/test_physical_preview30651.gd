@@ -850,6 +850,124 @@ func rendered_pair_audit(rows:Array,models:Dictionary,lap:float)->Dictionary:
 			record_pair(report,physical_gap(samples[i],samples[j],lap),sat_gap(rects[i],rects[j]))
 	return report
 
+# E-V2C3C1: exact-event native mesh geometry. Convex hulls of actual
+# projected vertices are conservative: separated hulls prove that
+# mesh projections are disjoint; overlapping hulls are inconclusive.
+# No hull result is labelled a triangle-level collision.
+func vertex_hull(model:Node3D)->Dictionary:
+	var parts:Array=[]
+	collect_meshes(model.chassis,Transform3D.IDENTITY,parts)
+	for wheel in model.wheel_spins:collect_meshes(wheel.get_parent(),Transform3D.IDENTITY,parts)
+	var points:=PackedVector2Array()
+	for part in parts:
+		var mesh:Mesh=part.mesh
+		var xf:Transform3D=model.transform*part.xf
+		for i in range(mesh.get_surface_count()):
+			var arrays:Array=mesh.surface_get_arrays(i)
+			if arrays.size()!=Mesh.ARRAY_MAX or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:return {}
+			for vertex in arrays[Mesh.ARRAY_VERTEX]:
+				var v:Vector3=xf*vertex
+				if not v.is_finite():return {}
+				points.append(Vector2(v.x,v.z))
+	if points.size()!=18988 or parts.size()!=98:return {}
+	var hull:PackedVector2Array=Geometry2D.convex_hull(points)
+	if hull.size()>1 and hull[0]==hull[-1]:hull.remove_at(hull.size()-1)
+	if hull.size()<3:return {}
+	return {"hull":hull,"vertices":points.size()}
+
+func rigid_bound(model:Node3D)->Dictionary:
+	var bounds:Dictionary=measure_meshes(model,false)
+	if bounds.is_empty():return {}
+	var lo:=Vector2(float(bounds.lo.x)*model.scale.x,float(bounds.lo.z)*model.scale.z)
+	var hi:=Vector2(float(bounds.hi.x)*model.scale.x,float(bounds.hi.z)*model.scale.z)
+	var direction:=Vector2(-model.transform.basis.z.x,-model.transform.basis.z.z).normalized()
+	return rectangle(Vector2(model.position.x,model.position.z),direction,lo,hi)
+
+func hull_inside_rectangle(hull:PackedVector2Array,rect:Dictionary)->bool:
+	for p in hull:
+		var d:Vector2=p-Vector2(rect.center)
+		if absf(d.dot(rect.lateral))>float(rect.half.x)+0.0002 or absf(d.dot(rect.forward))>float(rect.half.y)+0.0002:return false
+	return true
+
+func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
+	var ha:Dictionary=vertex_hull(a);var hb:Dictionary=vertex_hull(b)
+	var ra:Dictionary=rigid_bound(a);var rb:Dictionary=rigid_bound(b)
+	if ha.is_empty() or hb.is_empty() or ra.is_empty() or rb.is_empty():return {}
+	if not hull_inside_rectangle(ha.hull,ra) or not hull_inside_rectangle(hb.hull,rb):return {}
+	var hull_gap:float=polygon_gap(ha.hull,hb.hull)
+	var box_gap:float=sat_gap(ra,rb)
+	# Any strictly positive bound separation must also separate hulls.
+	if not is_finite(hull_gap) or not is_finite(box_gap) or (box_gap>0.0006 and hull_gap<=0.0):return {}
+	return {"hull_gap":hull_gap,"box_gap":box_gap,"vertices":int(ha.vertices)+int(hb.vertices)}
+
+# Test real rendered models at each committed impulse timestamp, not
+# a coarse 50ms sample. Reuse the existing isolated preview renderer
+# with a separate kernel; no event-induced displacement or mesh edit.
+func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
+	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0}
+	var k=ui.make_physical_preview("Chuva intensa" if wet else "Seco")
+	if k==null:report.valid=false;return report
+	for tick in range(30):
+		if not k.step_tick():report.valid=false;break
+		report.ticks+=1
+		var h:Dictionary=k.state[Planar.KEY].last
+		var before:String=k.sporting_hash()
+		var trace_bytes:PackedByteArray=var_to_bytes(h)
+		for event in h.events:
+			if event.impulses.is_empty():continue
+			var time:float=float(event.time_s)
+			var rows:Array=view.physical_rows(k.state.cars,h,time)
+			if rows.size()!=24 or not view.render_physical_rows(rows,int(rows[0].id),0.0):
+				report.valid=false;continue
+			var poses:Dictionary={}
+			for row in rows:
+				var node:Node3D=view.track_3d.live_cars.get(int(row.id))
+				var target:Vector3=view.track_3d.track_point_to_world(row.route_point)+Vector3(0,expected_ground_anchor(float(row.physical_distance_mm)),0)
+				var expected_drs:float=-0.48 if bool(row.drs_active) else 0.0
+				if not is_instance_valid(node) or not node.visible or node.position.distance_to(target)>=0.0002 or absf(float(node.drs_flap.rotation.x)-expected_drs)>0.000001:
+					report.valid=false;continue
+				report.drs_checks+=1
+				poses[int(row.id)]=[node.transform,node.chassis.transform,node.drs_flap.transform]
+			for impulse in event.impulses:
+				var a:Dictionary=Planar.sample_motion(h,int(impulse.a_id),time)
+				var b:Dictionary=Planar.sample_motion(h,int(impulse.b_id),time)
+				if a.is_empty() or b.is_empty() or absf(physical_gap(a,b,view.total))>0.0006:
+					report.valid=false;continue
+				var model_a:Node3D=view.track_3d.live_cars.get(int(impulse.a_id))
+				var model_b:Node3D=view.track_3d.live_cars.get(int(impulse.b_id))
+				if not is_instance_valid(model_a) or not is_instance_valid(model_b):
+					report.valid=false;continue
+				var measured:Dictionary=hull_gap_report(model_a,model_b)
+				if measured.is_empty():report.valid=false;continue
+				report.impulses+=1
+				if str(impulse.axis)=="vx_mm_s":report.rear+=1
+				elif str(impulse.axis)=="vy_mm_s":report.side+=1
+				else:report.valid=false
+				var gap:float=float(measured.hull_gap)
+				report.vertices+=int(measured.vertices)
+				report.max_hull_gap_world=maxf(float(report.max_hull_gap_world),gap)
+				report.min_hull_gap_world=minf(float(report.min_hull_gap_world),gap)
+				report.max_box_gap_world=maxf(float(report.max_box_gap_world),float(measured.box_gap))
+				if float(measured.box_gap)>0.0006:report.box_separated+=1
+				if gap>0.0006:report.hull_separated+=1
+				elif gap < -0.0006:report.hull_overlap_inconclusive+=1
+				else:report.hull_touching+=1
+			# Revisit the same timestamp after a different frame sample,
+			# changing frame delta. Geometry must not depend on history.
+			var other:float=0.2 if time<0.1 else 0.0
+			var other_rows:Array=view.physical_rows(k.state.cars,h,other)
+			if not view.render_physical_rows(other_rows,int(rows[0].id),0.137) or not view.render_physical_rows(rows,int(rows[0].id),0.019):
+				report.valid=false
+			for id in poses:
+				var node:Node3D=view.track_3d.live_cars.get(id)
+				var expected:Array=poses[id]
+				if node.transform==expected[0] and node.chassis.transform==expected[1] and node.drs_flap.transform==expected[2]:report.seek_checks+=1
+				else:report.valid=false
+		if before!=k.sporting_hash() or trace_bytes!=var_to_bytes(k.state[Planar.KEY].last):report.valid=false
+	if report.impulses==0:report.min_hull_gap_world=0.0
+	report.valid=bool(report.valid) and int(report.impulses)==int(report.hull_separated)+int(report.hull_touching)+int(report.hull_overlap_inconclusive) and int(report.vertices)==int(report.impulses)*37976 and int(report.seek_checks)==int(report.drs_checks)
+	return report
+
 func run()->void:
 	var require_graphical:bool="--require-graphical" in OS.get_cmdline_user_args()
 	if require_graphical and DisplayServer.get_name()=="headless":
@@ -864,6 +982,7 @@ func run()->void:
 	var sat_pass:int=sat_checks();var route_pairs:Dictionary={};var live_pairs:Dictionary={};var rendered_pairs:Dictionary=pair_report()
 	var candidate_pass:int=0
 	var curved_ok:bool=false;var curved_cases:int=0;var curved_live_cases:int=0;var strip_pairs:int=0
+	var mesh_event_ticks:int=0;var mesh_event_impulses:int=0;var mesh_event_rear:int=0;var mesh_event_side:int=0;var mesh_event_vertices:int=0;var mesh_event_seek:int=0;var mesh_event_valid:bool=true
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
 	var ok:bool=ui.k.initialized and sat_pass==9
@@ -1064,9 +1183,17 @@ func run()->void:
 						if valid_image:captures+=1
 						ok=ok and valid_image
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
+				var exact_events:Dictionary=exact_mesh_event_audit(ui,view,wet)
+				mesh_event_valid=mesh_event_valid and bool(exact_events.valid)
+				mesh_event_ticks+=int(exact_events.ticks);mesh_event_impulses+=int(exact_events.impulses)
+				mesh_event_rear+=int(exact_events.rear);mesh_event_side+=int(exact_events.side)
+				mesh_event_vertices+=int(exact_events.vertices);mesh_event_seek+=int(exact_events.seek_checks)
+				print("HYPER30651_EXACT_MESH_EVENTS "+JSON.stringify({"weather":"wet" if wet else "dry","report":exact_events}))
+				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
 			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240 and envelope_overflow==0 and dimension_wheel_samples==240 and ground_wheels==960 and ground_outside==0
 			ok=ok and int(rendered_pairs.pairs)==2760
+			ok=ok and mesh_event_valid and mesh_event_ticks==60 and mesh_event_impulses==int(live_pairs.impulses) and mesh_event_rear==int(live_pairs.rear) and mesh_event_side==int(live_pairs.side) and mesh_event_vertices==mesh_event_impulses*37976 and mesh_event_seek>0
 			print("HYPER30651_RENDERED_PAIR_AUDIT "+JSON.stringify(rendered_pairs))
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
@@ -1084,5 +1211,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

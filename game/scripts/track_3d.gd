@@ -273,7 +273,14 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 		else:
 			restore_physical_linkage(model)
 			model.call("update_motion", distance, steering, delta)
-		model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
+		if bool(car.get("physical_motion",false)):
+			# The trace carries a committed DRS flag, not flap dynamics.
+			# At an absolute sample use its endpoint, independent of
+			# render time, prior frames, paused playback or seeks.
+			model.drs_angle=-0.48 if bool(car.get("drs_active",false)) else 0.0
+			model.drs_flap.rotation.x=model.drs_angle
+		else:
+			model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
 		model.call("set_tire_compound", str(car.get("tire", "Médio")))
 		var wheel_visual_phase: float = float(car.get("pit_phase", 0.0)) if in_pit else -1.0
 		if stage == "repair":
