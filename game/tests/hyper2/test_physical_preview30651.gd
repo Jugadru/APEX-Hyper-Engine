@@ -6,6 +6,7 @@ const Map=preload("res://experimental/hyper/track_map.gd")
 const Track=preload("res://scripts/track_3d.gd")
 const CarModel=preload("res://scripts/car_model_3d.gd")
 const Contact=preload("res://experimental/hyper2/contact_3065.gd")
+const RigidSweep=preload("res://experimental/hyper2/contact_rigid_sweep_30651.gd")
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -889,6 +890,73 @@ func hull_inside_rectangle(hull:PackedVector2Array,rect:Dictionary)->bool:
 		if absf(d.dot(rect.lateral))>float(rect.half.x)+0.0002 or absf(d.dot(rect.forward))>float(rect.half.y)+0.0002:return false
 	return true
 
+# Isolated swept geometry oracle. Preserve the earlier exact-event
+# static certificates and compare a counterfactual fixed-orientation
+# translation against independent SAT bisection. Never replay it as a
+# real post-impact trajectory.
+func shifted_polygon(poly:PackedVector2Array,offset:Vector2)->PackedVector2Array:
+	var out:=PackedVector2Array()
+	for p in poly:out.append(p+offset)
+	return out
+
+func square_at(center:Vector2)->PackedVector2Array:
+	return shifted_polygon(PackedVector2Array([Vector2(-1,-1),Vector2(1,-1),Vector2(1,1),Vector2(-1,1)]),center)
+
+func rigid_sweep_cases()->Dictionary:
+	var a:PackedVector2Array=square_at(Vector2.ZERO)
+	var cases:Array=[
+		[Vector2(4,0),Vector2(-10,0),Vector2.ZERO,0.2,"CONTACT",0.2],
+		[Vector2(0,4),Vector2(0,-10),Vector2.ZERO,1.0,"CONTACT",0.2],
+		[Vector2(4,4),Vector2(-10,0),Vector2.ZERO,1.0,"NO_CONTACT",1.0],
+		[Vector2(4,0),Vector2.ZERO,Vector2(-16,0),1.0,"CONTACT",0.5],
+		[Vector2(4,0),Vector2(10,0),Vector2.ZERO,1.0,"NO_CONTACT",1.0],
+		[Vector2(1,0),Vector2.ZERO,Vector2.ZERO,1.0,"INITIAL_OVERLAP",0.0],
+		[Vector2(2,0),Vector2.ZERO,Vector2.ZERO,1.0,"CONTACT",0.0],
+		[Vector2(3,0),Vector2(-4,0),Vector2(8,0),1.0,"CONTACT",0.5],
+		[Vector2(4,0),Vector2(-12,0),Vector2(16,0),1.0,"CONTACT",(12.0-sqrt(80.0))/16.0],
+		[Vector2(4,0),Vector2(-20,0),Vector2.ZERO,1.0,"CONTACT",0.1],
+		[Vector2(4,4),Vector2(-4,-4),Vector2.ZERO,1.0,"CONTACT",0.5],
+		[Vector2(4,0),Vector2(-10,0),Vector2.ZERO,0.19,"NO_CONTACT",0.19]
+	]
+	var passed:int=0;var max_error:float=0.0
+	for c in cases:
+		var b:PackedVector2Array=square_at(c[0])
+		var before:PackedByteArray=var_to_bytes([a,b])
+		var h:Dictionary=RigidSweep.sweep(a,b,c[1],c[2],c[3])
+		var reverse:Dictionary=RigidSweep.sweep(b,a,-Vector2(c[1]),-Vector2(c[2]),c[3])
+		var error:float=absf(float(h.get("time_s",-10))-float(c[5]))
+		max_error=maxf(max_error,error)
+		if h.get("status")==c[4] and reverse.get("status")==c[4] and error<0.00000001 and absf(float(reverse.get("time_s",-10))-float(c[5]))<0.00000001 and before==var_to_bytes([a,b]):passed+=1
+	var invalid:int=0
+	for polygon in [PackedVector2Array(),PackedVector2Array([Vector2.ZERO,Vector2.RIGHT,Vector2(0.5,0.2),Vector2.ONE,Vector2.DOWN]),PackedVector2Array([Vector2.ZERO,Vector2.ONE,Vector2.RIGHT,Vector2.DOWN])]:
+		if RigidSweep.sweep(a,polygon,Vector2.ZERO,Vector2.ZERO,0.2).status=="INVALID":invalid+=1
+	if RigidSweep.sweep(a,a,Vector2.ZERO,Vector2.ZERO,-0.1).status=="INVALID":invalid+=1
+	return {"cases":cases.size(),"passed":passed,"invalid":invalid,"max_time_error":max_error}
+
+func rigid_counterfactual(ha:PackedVector2Array,hb:PackedVector2Array)->Dictionary:
+	# Work in a shared local origin to minimize float32 cancellation.
+	var a:PackedVector2Array=shifted_polygon(ha,-ha[0])
+	var b:PackedVector2Array=shifted_polygon(hb,-ha[0])
+	var ca:=Vector2.ZERO;var cb:=Vector2.ZERO
+	for v in a:ca+=v
+	for v in b:cb+=v
+	ca/=float(a.size());cb/=float(b.size())
+	var static_test:Dictionary=RigidSweep.sweep(a,b,Vector2.ZERO,Vector2.ZERO,0.2)
+	# A hypothetical translation between convex interior centroids
+	# guarantees terminal overlap. This is NOT a physics trajectory.
+	var velocity:Vector2=(ca-cb)/0.2
+	if polygon_gap(a,b)<=0.0006 or polygon_gap(a,shifted_polygon(b,velocity*0.2))>=-0.0006:return {}
+	var hit:Dictionary=RigidSweep.sweep(a,b,velocity,Vector2.ZERO,0.2)
+	if static_test.status!="NO_CONTACT" or hit.status!="CONTACT":return {}
+	var lo:float=0.0;var hi:float=0.2
+	for i in range(40):
+		var mid:float=(lo+hi)*0.5
+		if polygon_gap(a,shifted_polygon(b,velocity*mid))>0.0:lo=mid
+		else:hi=mid
+	var error:float=absf(float(hit.time_s)-hi)
+	var valid:bool=error<0.000002 and float(hit.time_s)>0.0 and float(hit.time_s)<0.2 and absf(float(hit.gap))<0.000001 and float(hit.normal_speed)<0.0
+	return {"valid":valid,"time_s":hit.time_s,"oracle_time_s":hi,"error_s":error}
+
 func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
 	var ha:Dictionary=vertex_hull(a);var hb:Dictionary=vertex_hull(b)
 	var ra:Dictionary=rigid_bound(a);var rb:Dictionary=rigid_bound(b)
@@ -898,13 +966,14 @@ func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
 	var box_gap:float=sat_gap(ra,rb)
 	# Any strictly positive bound separation must also separate hulls.
 	if not is_finite(hull_gap) or not is_finite(box_gap) or (box_gap>0.0006 and hull_gap<=0.0):return {}
-	return {"hull_gap":hull_gap,"box_gap":box_gap,"vertices":int(ha.vertices)+int(hb.vertices)}
+	var sweep:Dictionary=rigid_counterfactual(ha.hull,hb.hull)
+	return {"hull_gap":hull_gap,"box_gap":box_gap,"vertices":int(ha.vertices)+int(hb.vertices),"rigid_sweep":sweep}
 
 # Test real rendered models at each committed impulse timestamp, not
 # a coarse 50ms sample. Reuse the existing isolated preview renderer
 # with a separate kernel; no event-induced displacement or mesh edit.
 func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
-	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0}
+	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0}
 	var k=ui.make_physical_preview("Chuva intensa" if wet else "Seco")
 	if k==null:report.valid=false;return report
 	for tick in range(30):
@@ -945,6 +1014,13 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				else:report.valid=false
 				var gap:float=float(measured.hull_gap)
 				report.vertices+=int(measured.vertices)
+				var sweep:Dictionary=measured.rigid_sweep
+				if bool(sweep.get("valid",false)):
+					report.rigid_sweep_pass+=1
+					report.rigid_sweep_max_error_s=maxf(float(report.rigid_sweep_max_error_s),float(sweep.error_s))
+					report.rigid_sweep_min_time_s=minf(float(report.rigid_sweep_min_time_s),float(sweep.time_s))
+					report.rigid_sweep_max_time_s=maxf(float(report.rigid_sweep_max_time_s),float(sweep.time_s))
+				else:report.valid=false
 				report.max_hull_gap_world=maxf(float(report.max_hull_gap_world),gap)
 				report.min_hull_gap_world=minf(float(report.min_hull_gap_world),gap)
 				report.max_box_gap_world=maxf(float(report.max_box_gap_world),float(measured.box_gap))
@@ -965,7 +1041,7 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				else:report.valid=false
 		if before!=k.sporting_hash() or trace_bytes!=var_to_bytes(k.state[Planar.KEY].last):report.valid=false
 	if report.impulses==0:report.min_hull_gap_world=0.0
-	report.valid=bool(report.valid) and int(report.impulses)==int(report.hull_separated)+int(report.hull_touching)+int(report.hull_overlap_inconclusive) and int(report.vertices)==int(report.impulses)*37976 and int(report.seek_checks)==int(report.drs_checks)
+	report.valid=bool(report.valid) and int(report.impulses)==int(report.hull_separated)+int(report.hull_touching)+int(report.hull_overlap_inconclusive) and int(report.vertices)==int(report.impulses)*37976 and int(report.seek_checks)==int(report.drs_checks) and int(report.rigid_sweep_pass)==int(report.impulses)
 	return report
 
 func run()->void:
@@ -982,10 +1058,12 @@ func run()->void:
 	var sat_pass:int=sat_checks();var route_pairs:Dictionary={};var live_pairs:Dictionary={};var rendered_pairs:Dictionary=pair_report()
 	var candidate_pass:int=0
 	var curved_ok:bool=false;var curved_cases:int=0;var curved_live_cases:int=0;var strip_pairs:int=0
+	var rigid_cases:Dictionary=rigid_sweep_cases();var rigid_event_pass:int=0;var rigid_event_error:float=0.0
 	var mesh_event_ticks:int=0;var mesh_event_impulses:int=0;var mesh_event_rear:int=0;var mesh_event_side:int=0;var mesh_event_vertices:int=0;var mesh_event_seek:int=0;var mesh_event_valid:bool=true
 	var ui=Console.instantiate(); root.add_child(ui); await process_frame
 	ui._start(); ui.running=false
-	var ok:bool=ui.k.initialized and sat_pass==9
+	var ok:bool=ui.k.initialized and sat_pass==9 and int(rigid_cases.cases)==12 and int(rigid_cases.passed)==12 and int(rigid_cases.invalid)==4
+	print("HYPER30651_RIGID_SWEEP "+JSON.stringify(rigid_cases))
 	var hash_value:String=ui.k.sporting_hash()
 	var original_queue:PackedByteArray=var_to_bytes(ui.k.queue.export_state())
 	var original_path:String=ui.checkpoint_path
@@ -1188,12 +1266,14 @@ func run()->void:
 				mesh_event_ticks+=int(exact_events.ticks);mesh_event_impulses+=int(exact_events.impulses)
 				mesh_event_rear+=int(exact_events.rear);mesh_event_side+=int(exact_events.side)
 				mesh_event_vertices+=int(exact_events.vertices);mesh_event_seek+=int(exact_events.seek_checks)
+				rigid_event_pass+=int(exact_events.rigid_sweep_pass)
+				rigid_event_error=maxf(rigid_event_error,float(exact_events.rigid_sweep_max_error_s))
 				print("HYPER30651_EXACT_MESH_EVENTS "+JSON.stringify({"weather":"wet" if wet else "dry","report":exact_events}))
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
 			ok=ok and synchronized_samples==10 and captures==6 and wheel_samples==240 and attitude_samples==240 and linkage_samples==1920 and envelope_samples==240 and envelope_overflow==0 and dimension_wheel_samples==240 and ground_wheels==960 and ground_outside==0
 			ok=ok and int(rendered_pairs.pairs)==2760
-			ok=ok and mesh_event_valid and mesh_event_ticks==60 and mesh_event_impulses==int(live_pairs.impulses) and mesh_event_rear==int(live_pairs.rear) and mesh_event_side==int(live_pairs.side) and mesh_event_vertices==mesh_event_impulses*37976 and mesh_event_seek>0
+			ok=ok and mesh_event_valid and mesh_event_ticks==60 and mesh_event_impulses==int(live_pairs.impulses) and mesh_event_rear==int(live_pairs.rear) and mesh_event_side==int(live_pairs.side) and mesh_event_vertices==mesh_event_impulses*37976 and mesh_event_seek>0 and rigid_event_pass==mesh_event_impulses and rigid_event_error<0.000002
 			print("HYPER30651_RENDERED_PAIR_AUDIT "+JSON.stringify(rendered_pairs))
 			if require_graphical:ok=ok and not capture_dir.is_empty()
 
@@ -1211,5 +1291,5 @@ func run()->void:
 	for failure in clock.failures:printerr("FAIL ",failure)
 	ok=ok and int(clock.passed)==int(clock.cases) and int(clock.cases)==3 and bool(clock.disk)
 	ok=ok and ui.k.sporting_hash()==hash_value and var_to_bytes(ui.k.queue.export_state())==original_queue and ui.checkpoint_path==original_path
-	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
+	print("HYPER30651_PHYSICAL_PREVIEW "+JSON.stringify({"status":"PASS" if ok else "FAIL","graphical":DisplayServer.get_name()!="headless","synchronized_samples":synchronized_samples,"captures":captures,"max_world_error":max_world_error,"wheel_samples":wheel_samples,"max_wheel_error_rad":max_wheel_error,"wheel_cases":wheels.cases,"wheel_pass":wheels.passed,"wheel_stopped":wheels.stopped,"wheel_direction":wheels.direction,"attitude_cases":attitude.cases,"attitude_pass":attitude.passed,"attitude_invalid":attitude.invalid,"attitude_samples":attitude_samples,"max_attitude_error_rad":max_attitude_error,"linkage_cases":linkage_report.cases,"linkage_pass":linkage_report.passed,"linkage_analytic_links":linkage_report.links,"linkage_restored":linkage_report.restored,"linkage_rejected":linkage_report.rejected,"linkage_neutral_ok":linkage_report.neutral_ok,"linkage_neutral_links":linkage_report.neutral_links,"linkage_upper_count":linkage_report.upper_count,"linkage_lower_count":linkage_report.lower_count,"linkage_samples":linkage_samples,"max_linkage_error":max_linkage_error,"max_linkage_analytic_error":linkage_report.max_error,"route_segments":int(metric.get("segments",0)),"metric_ok":metric_ok,"metric_mean":float(metric.get("mean",0.0)),"metric_min":float(metric.get("long_min",0.0)),"metric_max":float(metric.get("long_max",0.0)),"legacy_metric_mean":float(legacy_metric.get("mean",0.0)),"geometry_cases":int(geometry.get("cases",0)),"geometry_pass":int(geometry.get("passed",0)),"geometry_ok":bool(geometry.get("ok",false)),"envelope_samples":envelope_samples,"envelope_overflow":envelope_overflow,"max_envelope_ratio":max_envelope_ratio,"calibrated_cases":int(calibrated_geometry.get("cases",0)),"calibrated_fit":int(calibrated_geometry.get("fit",0)),"calibrated_ratio":float(calibrated_geometry.get("max_conservative_ratio",0.0)),"dimensions_restored":dimensions_restored,"dimension_wheel_samples":dimension_wheel_samples,"ground_phase_cases":ground_phase.cases,"ground_phase_pass":ground_phase.pass,"ground_phase_seek":ground_phase.seek,"max_ground_phase_error":ground_phase.max_error,"ground_wheels":ground_wheels,"ground_outside":ground_outside,"max_ground_error":max_ground_error,"sat_pass":sat_pass,"projection_candidate_pass":candidate_pass,"curved_footprint_ok":curved_ok,"curved_cases":curved_cases,"curved_live_cases":curved_live_cases,"strip_pairs":strip_pairs,"mesh_event_valid":mesh_event_valid,"mesh_event_ticks":mesh_event_ticks,"mesh_event_impulses":mesh_event_impulses,"mesh_event_rear":mesh_event_rear,"mesh_event_side":mesh_event_side,"mesh_event_vertices":mesh_event_vertices,"mesh_event_seek":mesh_event_seek,"rigid_sweep_cases":rigid_cases.cases,"rigid_sweep_pass":rigid_cases.passed,"rigid_sweep_invalid":rigid_cases.invalid,"rigid_sweep_max_time_error":rigid_cases.max_time_error,"rigid_event_pass":rigid_event_pass,"rigid_event_error_s":rigid_event_error,"route_pair_cases":int(route_pairs.get("pairs",0)),"live_event_ticks":int(live_pairs.get("ticks",0)),"live_event_impulses":int(live_pairs.get("impulses",0)),"live_event_valid":bool(live_pairs.get("valid",false)),"rendered_pair_cases":int(rendered_pairs.pairs),"scope":"controlled_preview_projection_and_state_isolation","clock_cases":clock.cases,"clock_pass":clock.passed,"checkpoint_file":clock.disk,"failures":clock.failures}))
 	quit(0 if ok else 1)

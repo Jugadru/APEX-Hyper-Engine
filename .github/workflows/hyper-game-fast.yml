@@ -189,6 +189,9 @@ jobs:
           assert r["mesh_event_impulses"] == r["live_event_impulses"] == 37
           assert r["mesh_event_rear"] == 6 and r["mesh_event_side"] == 31
           assert r["mesh_event_vertices"] == 37 * 37976 and r["mesh_event_seek"] > 0
+          assert r["rigid_sweep_cases"] == r["rigid_sweep_pass"] == 12 and r["rigid_sweep_invalid"] == 4
+          assert r["rigid_sweep_max_time_error"] < 0.00000001
+          assert r["rigid_event_pass"] == 37 and r["rigid_event_error_s"] < 0.000002
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY
