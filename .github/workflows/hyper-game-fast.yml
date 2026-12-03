@@ -192,6 +192,10 @@ jobs:
           assert r["rigid_sweep_cases"] == r["rigid_sweep_pass"] == 12 and r["rigid_sweep_invalid"] == 4
           assert r["rigid_sweep_max_time_error"] < 0.00000001
           assert r["rigid_event_pass"] == 37 and r["rigid_event_error_s"] < 0.000002
+          assert r["compound_cases"] == r["compound_case_pass"] == 7 and r["compound_invalid"] == 3
+          assert r["compound_pass"] == 37 and r["compound_hits"] > 0
+          assert r["compound_checked"] + r["compound_culled"] == 37 * 9604
+          assert r["compound_vertices"] == 37 * 37976 and r["compound_error_s"] < 0.000002
           assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY
