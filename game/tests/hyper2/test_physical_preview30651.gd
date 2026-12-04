@@ -1274,7 +1274,8 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 				valid=valid and lo>=0.0 and hi>=lo and hi<=horizon and hi-lo<0.000002
 			"UNRESOLVED":
 				report.unresolved+=1
-				report.uncertain_pairs.append({"pair":[pair.x,pair.y],"lower_s":hit.lower_s,"upper_s":hit.upper_s,"nodes":hit.nodes,"motion":forensic_pair(ta,tb,o,v,wa,wb)})
+				var refinement:Dictionary=AngularTriangle.refine_unresolved(hit,ta,tb,o,v,Vector3.ZERO,wa,wb,horizon)
+				report.uncertain_pairs.append({"pair":[pair.x,pair.y],"lower_s":hit.lower_s,"upper_s":hit.upper_s,"nodes":hit.nodes,"motion":forensic_pair(ta,tb,o,v,wa,wb),"refinement":refinement})
 			_:valid=false
 		var shifted:=PackedVector3Array()
 		for p in tb:shifted.append(p+o)

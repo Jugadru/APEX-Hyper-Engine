@@ -5,6 +5,7 @@ extends RefCounted
 const SPACE_EPS:float=0.0000001
 const TIME_EPS:float=0.0000001
 const MAX_NODES:int=65536
+const Refine=preload("res://experimental/hyper2/contact_triangle_refine_30651.gd")
 
 static func vec(v:Vector3)->Array:
 	return [float(v.x),float(v.y),float(v.z)]
@@ -192,3 +193,17 @@ static func sweep_degenerate(a:PackedVector3Array,b:PackedVector3Array,offset:Ve
 		if not is_finite(g) or hi-lo<=TIME_EPS or speed==0.0:return {"status":"UNRESOLVED","lower_s":lo,"upper_s":duration,"nodes":nodes}
 		stack.append([mid,hi]);stack.append([lo,mid])
 	return {"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"nodes":nodes}
+
+## Secondary restricted numerical separation path. Keep legacy sweep
+## unchanged; callers may compare both results before using refinement.
+static func refine_unresolved(legacy:Dictionary,a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float)->Dictionary:
+	if legacy.get("status","")!="UNRESOLVED":return legacy.duplicate()
+	var refined:Dictionary=Refine.separate(a,b,offset,v,acc,wa,wb,duration)
+	if refined.status!="NO_CONTACT":
+		var out:Dictionary=legacy.duplicate()
+		out["refinement_nodes"]=refined.nodes
+		return out
+	refined["legacy_status"]="UNRESOLVED"
+	refined["legacy_lower_s"]=legacy.lower_s
+	refined["legacy_nodes"]=legacy.nodes
+	return refined

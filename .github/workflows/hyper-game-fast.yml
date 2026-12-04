@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for item in test_evolution test_calendar test_replay_quality test_manual_wet test_workshop test_menu test_ui test_hyper22 test_hyper23 test_hyper30 test_energy301 test_geometry302 test_wet303 test_tyres304 test_racecraft305 test_control306 test_strategy3061 test_sector3062 test_stewards3063 test_wet_racecraft3064 test_contact3065 test_pit_topology3065 test_pit_route_live3065 test_contact_response30651 test_contact_toi30651 test_contact_quantized30651 test_contact_multi30651 test_contact_forced30651 test_contact_restitution30651 test_contact_multibody_quantized30651 test_contact_convergence30651 test_contact_persistent30651 test_contact_motion_boundary30651 test_live_contact30651 test_contact_planar30651 test_contact_planar_multi30651 test_contact_planar_forced30651 test_live_planar30651 test_triangle_angular30651 test_triangle_bvh30651 test_physical_preview30651; do
+          for item in test_evolution test_calendar test_replay_quality test_manual_wet test_workshop test_menu test_ui test_hyper22 test_hyper23 test_hyper30 test_energy301 test_geometry302 test_wet303 test_tyres304 test_racecraft305 test_control306 test_strategy3061 test_sector3062 test_stewards3063 test_wet_racecraft3064 test_contact3065 test_pit_topology3065 test_pit_route_live3065 test_contact_response30651 test_contact_toi30651 test_contact_quantized30651 test_contact_multi30651 test_contact_forced30651 test_contact_restitution30651 test_contact_multibody_quantized30651 test_contact_convergence30651 test_contact_persistent30651 test_contact_motion_boundary30651 test_live_contact30651 test_contact_planar30651 test_contact_planar_multi30651 test_contact_planar_forced30651 test_live_planar30651 test_triangle_angular30651 test_triangle_bvh30651 test_triangle_refine30651 test_physical_preview30651; do
             echo "HYPER_FIXTURE $item"
             timeout 240s godot --headless --path game --rendering-method gl_compatibility --script "res://tests/hyper2/$item.gd" > "/tmp/$item.log" 2>&1 || { cat "/tmp/$item.log"; exit 1; }
             cat "/tmp/$item.log"
@@ -332,6 +332,31 @@ jobs:
           print("HYPER30651_GRAPHICAL_GATE_PASS",r)
           PY
           python3 tools/verify_rational_contact_30651.py ci-results/physical-preview/run.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("ci-results/physical-preview")
+          oracle = json.loads((p/"rational-forensics.json").read_text())
+          proofs = {(r["scope"],r["weather"],r["index"],*r["pair"]):r for r in oracle["rows"]}
+          rows = []
+          for line in (p/"run.log").read_text().splitlines():
+              if line.startswith("HYPER30651_FULL_INTERVAL_PROBE "):
+                  q=json.loads(line.split(" ",1)[1])
+                  rows.extend(("full",q["weather"],q["report"]["index"],u) for u in q["report"]["uncertain_pairs"])
+              elif line.startswith("HYPER30651_SHORT_UNCERTAINTY "):
+                  q=json.loads(line.split(" ",1)[1])
+                  rows.extend(("short",q["weather"],q["index"],u) for u in q["pairs"])
+          results=[]
+          for scope,weather,index,u in rows:
+              proof=proofs[(scope,weather,index,*u["pair"])]
+              r=u["refinement"]
+              valid=(proof["status"]=="CERTIFIED_SEPARATED" and r["status"]=="NO_CONTACT" and r["legacy_status"]=="UNRESOLVED" and r["upper_s"]==u["upper_s"] and r["lower_s"]==u["upper_s"] and 0<r["nodes"]<=4096 and r["margin"]>0)
+              results.append(dict(scope=scope,weather=weather,index=index,pair=u["pair"],valid=valid,refinement=r))
+          summary={"cases":len(results),"resolved":sum(r["valid"] for r in results),"rows":results}
+          (p/"refinement-forensics.json").write_text(json.dumps(summary,indent=2)+"\n")
+          print("HYPER30651_REFINEMENT_FORENSICS "+json.dumps(summary))
+          assert len(results)==len(proofs)==9 and summary["resolved"]==9
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

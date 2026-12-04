@@ -317,7 +317,8 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 				"NO_CONTACT":separated+=1
 				"UNRESOLVED":
 					uncertain+=1;earliest=minf(earliest,float(h.lower_s))
-					uncertain_pairs.append({"pair":[i,j],"begin_s":lower,"end_s":best,"lower_s":h.lower_s,"upper_s":h.upper_s,"nodes":h.nodes,"degenerate":bad})
+					var refinement:Dictionary=R.refine_unresolved(h,ta,tb,offset,v,acc,wa,wb,best)
+					uncertain_pairs.append({"pair":[i,j],"begin_s":lower,"end_s":best,"lower_s":h.lower_s,"upper_s":h.upper_s,"nodes":h.nodes,"degenerate":bad,"refinement":refinement})
 				"CONTACT_BRACKET":
 					witnesses+=1;earliest=minf(earliest,float(h.lower_s))
 					if witness_id.x<0 or float(h.upper_s)<best:
