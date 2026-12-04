@@ -217,7 +217,8 @@ jobs:
           assert f["pairs"] > 0 and f["pairs"] == f["culled"] + f["candidates"]
           assert f["candidates"] == f["separated"] + f["witnesses"] + f["unresolved"]
           assert f["reused"] == f["matched"] == 36
-          assert f["candidates"] == 50954 and f["witnesses"] == 305 and f["unresolved"] == 2
+          assert f["candidates"] == 50954 and f["witnesses"] == 305 and f["legacy_unresolved"] == f["refined_separated"] == 2
+          assert f["unresolved"] == 0 and f["separated"] == 50649
           probes = [json.loads(line.split("HYPER30651_FULL_INTERVAL_PROBE ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
           assert len(probes) == 37
           assert sorted(q["report"]["index"] for q in probes if q["weather"] == "dry") == list(range(1,20))
@@ -237,6 +238,8 @@ jobs:
           assert total["total"] == 37 * 836829184 == total["tested"] + total["excluded"]
           assert total["max_evaluations"] <= 100000 and total["max_width_s"] < 0.000002
           assert total["rear"] == 6 and total["side"] == 31
+          assert total["legacy_unresolved"] == total["refined_separated"] == 7 and total["unresolved"] == 0
+          assert total["tested"] == 175294 and total["witnesses"] == 249 and total["native_witnesses"] == 32
           for q in probes:
               q = q["report"]
               assert q["valid"] is True and q["status"] == "CONTACT_BRACKET" and q["horizon_s"] == 0.2
@@ -301,7 +304,8 @@ jobs:
               uncertainty=[]
               for q in precise:
                   h=q["report"]; lo=h["lower_s"]; hi=h["upper_s"]
-                  assert len(h["uncertain_pairs"]) == h["unresolved"]
+                  assert len(h["uncertain_pairs"]) == h["legacy_unresolved"] == h["refined_separated"] + h["unresolved"]
+                  assert h["refinement_active"] and h["lower_s"] >= h["legacy_lower_s"] and h["unresolved"] == 0
                   deadline=min(D("0.2"),lo+D("0.000001999"))
                   times=[hi]+[hi+(deadline-hi)*D(k)/D(32) for k in range(1,33)]
                   found=next((t for t in times if independent(h["witness_motion"],t)),None)
@@ -322,7 +326,7 @@ jobs:
               assert len(independent_rows)==37
               assert sum(u["scope"]=="full" for u in uncertainty)==7
               assert sum(u["scope"]=="short" for u in uncertainty)==2
-              assert report["confirmed"]==37, "independent witness not reproduced within 2us"
+              assert report["confirmed"]==report["exact_upper"]==37, "independent witness not reproduced at original upper"
           t = r["triangle_totals"]
           assert t["pass"] == 37 and t["component_pairs"] >= 37 and t["pairs"] > 0
           assert t["pairs"] == t["culled"] + t["tested"]
@@ -350,7 +354,7 @@ jobs:
           for scope,weather,index,u in rows:
               proof=proofs[(scope,weather,index,*u["pair"])]
               r=u["refinement"]
-              valid=(proof["status"]=="CERTIFIED_SEPARATED" and r["status"]=="NO_CONTACT" and r["legacy_status"]=="UNRESOLVED" and r["upper_s"]==u["upper_s"] and r["lower_s"]==u["upper_s"] and 0<r["nodes"]<=4096 and r["margin"]>0)
+              valid=(u["applied"] is True and proof["status"]=="CERTIFIED_SEPARATED" and r["status"]=="NO_CONTACT" and r["legacy_status"]=="UNRESOLVED" and r["upper_s"]==u["upper_s"] and r["lower_s"]==u["upper_s"] and 0<r["nodes"]<=4096 and r["margin"]>0)
               results.append(dict(scope=scope,weather=weather,index=index,pair=u["pair"],valid=valid,refinement=r))
           summary={"cases":len(results),"resolved":sum(r["valid"] for r in results),"rows":results}
           (p/"refinement-forensics.json").write_text(json.dumps(summary,indent=2)+"\n")

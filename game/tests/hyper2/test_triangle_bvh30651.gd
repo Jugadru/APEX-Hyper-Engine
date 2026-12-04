@@ -131,6 +131,18 @@ func run()->void:
 	var missed_seed:Dictionary=B.first_contact([flat],[tri(0,8),flat],Vector3(3,0,0),Vector3(-10,0,0),z,z,z,0.5,4,100,false,[],[0,0])
 	if missed_seed.status=="CONTACT_BRACKET" and not missed_seed.seed_valid and missed_seed.witness_pair==[0,1]:directional_pass+=1
 	print("HYPER30651_TEMPORAL_DIRECTIONAL_FIXTURES "+JSON.stringify({"cases":6,"passed":directional_pass}))
-	var ok:bool=directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var activation_pass:int=0
+	var near_offset:=Vector3(0,5e-8,0)
+	var legacy:Dictionary=B.first_contact([flat],[flat],near_offset,z,z,z,z,0.0)
+	var active:Dictionary=B.first_contact([flat],[flat],near_offset,z,z,z,z,0.0,4,100,false,[],[],true)
+	if legacy.status=="UNRESOLVED" and legacy.unresolved==1 and active.status=="NO_CONTACT" and active.unresolved==0 and active.refined_separated==1 and active.tested==legacy.tested and active.legacy_unresolved==1:activation_pass+=1
+	var overlap:Dictionary=B.first_contact([flat],[flat],z,z,z,z,z,0.0,4,100,false,[],[],true)
+	if overlap.status=="CONTACT_BRACKET" and overlap.refined_separated==0 and overlap.upper_s==0.0:activation_pass+=1
+	var deg:Dictionary=B.first_contact([point],[flat],z,z,z,z,z,0.0,4,100,true,[],[],true)
+	if deg.status=="UNRESOLVED" and deg.refined_separated==0:activation_pass+=1
+	var unsupported:Dictionary=B.first_contact([flat],[flat],near_offset,z,z,z,z,0.3,4,100,false,[],[],true)
+	if unsupported.status=="UNRESOLVED" and unsupported.refined_separated==0:activation_pass+=1
+	print("HYPER30651_REFINEMENT_ACTIVATION_FIXTURES "+JSON.stringify({"cases":4,"passed":activation_pass}))
+	var ok:bool=activation_pass==4 and directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)

@@ -1217,7 +1217,7 @@ func forensic_pair(ta:PackedVector3Array,tb:PackedVector3Array,o:Vector3,v:Vecto
 	return {"a":a,"b":b,"offset":AngularTriangle.vec(o),"velocity":AngularTriangle.vec(v),"wa":AngularTriangle.vec(wa),"wb":AngularTriangle.vec(wb)}
 
 func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vector2,prism:Dictionary)->Dictionary:
-	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0,"window_s":0.0,"max_pair_bracket_s":0.0,"uncertain_pairs":[]}
+	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0,"window_s":0.0,"max_pair_bracket_s":0.0,"legacy_unresolved":0,"refined_separated":0,"refinement_nodes":0,"uncertain_pairs":[]}
 	if not bool(prism.get("valid",false)) or prism.get("first_hits",[]).is_empty():return report
 	var time:float=INF
 	for pair in prism.first_hits:time=minf(time,float(pair.upper_s))
@@ -1273,9 +1273,15 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 				report.max_pair_bracket_s=maxf(float(report.max_pair_bracket_s),hi-lo)
 				valid=valid and lo>=0.0 and hi>=lo and hi<=horizon and hi-lo<0.000002
 			"UNRESOLVED":
-				report.unresolved+=1
+				report.legacy_unresolved+=1
 				var refinement:Dictionary=AngularTriangle.refine_unresolved(hit,ta,tb,o,v,Vector3.ZERO,wa,wb,horizon)
-				report.uncertain_pairs.append({"pair":[pair.x,pair.y],"lower_s":hit.lower_s,"upper_s":hit.upper_s,"nodes":hit.nodes,"motion":forensic_pair(ta,tb,o,v,wa,wb),"refinement":refinement})
+				var applied:bool=not bad and refinement.status=="NO_CONTACT"
+				report.refinement_nodes+=int(refinement.get("nodes",0)) if refinement.status=="NO_CONTACT" else int(refinement.get("refinement_nodes",0))
+				report.uncertain_pairs.append({"pair":[pair.x,pair.y],"lower_s":hit.lower_s,"upper_s":hit.upper_s,"nodes":hit.nodes,"motion":forensic_pair(ta,tb,o,v,wa,wb),"refinement":refinement,"applied":applied})
+				if applied:
+					report.separated+=1;report.refined_separated+=1
+					hit=refinement
+				else:report.unresolved+=1
 			_:valid=false
 		var shifted:=PackedVector3Array()
 		for p in tb:shifted.append(p+o)
@@ -1285,7 +1291,7 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	report.narrow_us=Time.get_ticks_usec()-start
 	report.degenerate_culled=int(report.degenerate_pairs)-int(report.degenerate_candidates)
 	valid=valid and int(report.degenerate_culled)>=0 and int(report.degenerate_culled)<=int(report.culled) and int(report.degenerate_candidates)==int(report.degenerate_separated)+int(report.degenerate_unresolved) and int(report.degenerate_unresolved)==0
-	report.valid=valid and int(report.candidates)==int(report.separated)+int(report.witnesses)+int(report.unresolved) and before==var_to_bytes([aa.triangles,bb.triangles])
+	report.valid=valid and int(report.legacy_unresolved)==int(report.unresolved)+int(report.refined_separated) and int(report.candidates)==int(report.separated)+int(report.witnesses)+int(report.unresolved) and before==var_to_bytes([aa.triangles,bb.triangles])
 	return report
 
 # Full 200ms search on every original-mesh event (dry and wet).
@@ -1304,7 +1310,7 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var o:=Vector3(offset.x,0,offset.y);var v:=Vector3(velocity.x,0,velocity.y)
 	var wa:=Vector3(0,-0.4,0);var wb:=Vector3(0,0.6,0)
 	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
-	var h:Dictionary=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair)
+	var h:Dictionary=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true)
 	h["valid"]=false;h["horizon_s"]=0.2
 	if h.status!="CONTACT_BRACKET":return h
 	var lo:float=h.lower_s;var hi:float=h.upper_s
@@ -1678,7 +1684,7 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				temporal["axis"]=str(impulse.axis)
 				report.temporal_reports.append(temporal)
 				print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal},"",true,true))
-				if int(full_mesh.get("unresolved",0))>0:
+				if int(full_mesh.get("legacy_unresolved",0))>0:
 					print("HYPER30651_SHORT_UNCERTAINTY "+JSON.stringify({"weather":"wet" if wet else "dry","index":int(report.impulses),"pairs":full_mesh.uncertain_pairs},"",true,true))
 				if not bool(temporal.get("valid",false)):report.valid=false
 				if not bool(full_mesh.get("valid",false)):
@@ -1977,16 +1983,16 @@ func run()->void:
 			ok=ok and rotating_component_pass==37 and rotating_component_width<0.000002 and rotating_component_error<0.000002 and rotating_component_checked+rotating_component_culled==37*9604 and rotating_component_nodes>0 and rotating_component_possible_pairs>=37
 			ok=ok and prism_pass==37 and prism_lifted==37 and prism_width<0.000002 and prism_error<0.000002 and prism_vertical_culled>0 and prism_checked+prism_culled==37*9604
 			ok=ok and int(triangle_totals.pass)==37 and int(triangle_totals.component_pairs)>=37 and int(triangle_totals.pairs)>0 and int(triangle_totals.pairs)==int(triangle_totals.culled)+int(triangle_totals.tested) and int(triangle_totals.tested)==int(triangle_totals.separated)+int(triangle_totals.candidate)+int(triangle_totals.uncertain)+int(triangle_totals.degenerate) and int(triangle_totals.component_pairs)==int(triangle_totals.surface_separated_pairs)+int(triangle_totals.surface_candidate_pairs)+int(triangle_totals.surface_uncertain_pairs)
-			var full_totals:Dictionary={"pass":0,"cases":full_mesh_reports.size(),"parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0}
+			var full_totals:Dictionary={"pass":0,"cases":full_mesh_reports.size(),"parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0,"legacy_unresolved":0,"refined_separated":0,"refinement_nodes":0}
 			for r in full_mesh_reports:
 				if bool(r.get("valid",false)):full_totals.pass+=1
 				for key in full_totals:
 					if not key in ["pass","cases"]:full_totals[key]+=int(r.get(key,0))
-			ok=ok and int(full_totals.cases)==37 and int(full_totals.pass)==37 and int(full_totals.parts)==37*196 and int(full_totals.vertices)==37*37976 and int(full_totals.triangles)==37*57856 and int(full_totals.degenerate_pairs)==int(full_totals.degenerate_culled)+int(full_totals.degenerate_separated) and int(full_totals.degenerate_unresolved)==0 and int(full_totals.pairs)==37*836829184 and int(full_totals.pairs)==int(full_totals.culled)+int(full_totals.candidates) and int(full_totals.candidates)==int(full_totals.separated)+int(full_totals.witnesses)+int(full_totals.unresolved) and int(full_totals.native_contradictions)==0 and int(full_totals.reused)==36 and int(full_totals.matched)==36 and int(full_totals.candidates)==50954 and int(full_totals.witnesses)==305 and int(full_totals.unresolved)==2
-			var temporal_totals:Dictionary={"cases":temporal_reports.size(),"pass":0,"total":0,"excluded":0,"tested":0,"seed_checks":0,"seed_valid":0,"witnesses":0,"native_witnesses":0,"unresolved":0,"degenerate_tested":0,"max_width_s":0.0,"min_upper_s":0.2,"max_upper_s":0.0,"max_evaluations":0,"build_us":0,"query_us":0,"rear":0,"side":0}
+			ok=ok and int(full_totals.cases)==37 and int(full_totals.pass)==37 and int(full_totals.parts)==37*196 and int(full_totals.vertices)==37*37976 and int(full_totals.triangles)==37*57856 and int(full_totals.degenerate_pairs)==int(full_totals.degenerate_culled)+int(full_totals.degenerate_separated) and int(full_totals.degenerate_unresolved)==0 and int(full_totals.pairs)==37*836829184 and int(full_totals.pairs)==int(full_totals.culled)+int(full_totals.candidates) and int(full_totals.candidates)==int(full_totals.separated)+int(full_totals.witnesses)+int(full_totals.unresolved) and int(full_totals.native_contradictions)==0 and int(full_totals.reused)==36 and int(full_totals.matched)==36 and int(full_totals.candidates)==50954 and int(full_totals.witnesses)==305 and int(full_totals.legacy_unresolved)==2 and int(full_totals.refined_separated)==2 and int(full_totals.unresolved)==0 and int(full_totals.separated)==50649
+			var temporal_totals:Dictionary={"cases":temporal_reports.size(),"pass":0,"total":0,"excluded":0,"tested":0,"seed_checks":0,"seed_valid":0,"witnesses":0,"native_witnesses":0,"unresolved":0,"degenerate_tested":0,"max_width_s":0.0,"min_upper_s":0.2,"max_upper_s":0.0,"max_evaluations":0,"build_us":0,"query_us":0,"rear":0,"side":0,"legacy_unresolved":0,"refined_separated":0,"refinement_nodes":0}
 			for r in temporal_reports:
 				if bool(r.get("valid",false)):temporal_totals.pass+=1
-				for key in ["total","excluded","tested","seed_checks","witnesses","unresolved","degenerate_tested","build_us","query_us"]:
+				for key in ["total","excluded","tested","seed_checks","witnesses","unresolved","degenerate_tested","build_us","query_us","legacy_unresolved","refined_separated","refinement_nodes"]:
 					temporal_totals[key]+=int(r.get(key,0))
 				temporal_totals.seed_valid+=int(bool(r.get("seed_valid",false)))
 				temporal_totals.native_witnesses+=int(bool(r.get("native_witness",false)))
@@ -1997,7 +2003,7 @@ func run()->void:
 					temporal_totals.max_width_s=maxf(float(temporal_totals.max_width_s),float(r.upper_s)-float(r.lower_s))
 					temporal_totals.min_upper_s=minf(float(temporal_totals.min_upper_s),float(r.upper_s))
 					temporal_totals.max_upper_s=maxf(float(temporal_totals.max_upper_s),float(r.upper_s))
-			ok=ok and int(temporal_totals.cases)==37 and int(temporal_totals.pass)==37 and int(temporal_totals.total)==37*836829184 and int(temporal_totals.tested)+int(temporal_totals.excluded)==int(temporal_totals.total) and int(temporal_totals.max_evaluations)<=100000 and float(temporal_totals.max_width_s)<0.000002 and int(temporal_totals.rear)==6 and int(temporal_totals.side)==31
+			ok=ok and int(temporal_totals.cases)==37 and int(temporal_totals.pass)==37 and int(temporal_totals.total)==37*836829184 and int(temporal_totals.tested)+int(temporal_totals.excluded)==int(temporal_totals.total) and int(temporal_totals.max_evaluations)<=100000 and float(temporal_totals.max_width_s)<0.000002 and int(temporal_totals.rear)==6 and int(temporal_totals.side)==31 and int(temporal_totals.legacy_unresolved)==7 and int(temporal_totals.refined_separated)==7 and int(temporal_totals.unresolved)==0 and int(temporal_totals.tested)==175294 and int(temporal_totals.witnesses)==249
 			print("HYPER30651_FULL_INTERVAL_TOTALS "+JSON.stringify(temporal_totals))
 			print("HYPER30651_FULL_MESH_WINDOW "+JSON.stringify(full_totals))
 			print("HYPER30651_TRIANGLE_PRISM_AUDIT "+JSON.stringify(triangle_totals))

@@ -251,7 +251,7 @@ static func heap_pop(heap:Array)->Array:
 	heap[i]=last
 	return out
 
-static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[])->Dictionary:
+static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or leaf_size<1 or leaf_size>32 or pair_limit<1 or pair_limit>1000000:return {"status":"INVALID"}
 	var start:int=Time.get_ticks_usec()
 	var pa:Dictionary=prepare_mesh(a,allow_degenerate);var pb:Dictionary=prepare_mesh(b,allow_degenerate)
@@ -280,6 +280,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 	var total:int=a.size()*b.size();var excluded:int=0;var tested:int=0;var visits:int=0
 	var separated:int=0;var uncertain:int=0;var witnesses:int=0;var degenerate_tested:int=0
 	var uncertain_pairs:Array=[]
+	var refined_separated:int=0;var refinement_nodes:int=0;var legacy_earliest:float=INF
 	var best:float=duration;var earliest:float=INF;var witness_id:Vector2i=Vector2i(-1,-1)
 	# A seed is only a hint. Recompute a real witness over the original
 	# motion; never trust a time from a separately transformed mesh.
@@ -292,7 +293,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			seed_checks=1
 			var seed:Dictionary=R.sweep(a[si],b[sj],offset,v,acc,wa,wb,duration)
 			if seed.status=="CONTACT_BRACKET":
-				best=float(seed.upper_s);earliest=float(seed.lower_s)
+				best=float(seed.upper_s);earliest=float(seed.lower_s);legacy_earliest=earliest
 				witness_id=Vector2i(si,sj);seed_valid=true
 	var heap:Array=[]
 	heap_push(heap,[lower_bound(root_a.box,root_b.box,o,vel_lo,vel_hi,axis_a,axis_b,best),root_a,root_b,total])
@@ -316,11 +317,17 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			match h.status:
 				"NO_CONTACT":separated+=1
 				"UNRESOLVED":
-					uncertain+=1;earliest=minf(earliest,float(h.lower_s))
+					legacy_earliest=minf(legacy_earliest,float(h.lower_s))
 					var refinement:Dictionary=R.refine_unresolved(h,ta,tb,offset,v,acc,wa,wb,best)
-					uncertain_pairs.append({"pair":[i,j],"begin_s":lower,"end_s":best,"lower_s":h.lower_s,"upper_s":h.upper_s,"nodes":h.nodes,"degenerate":bad,"refinement":refinement})
+					var applied:bool=activate_refinement and not bad and refinement.status=="NO_CONTACT"
+					refinement_nodes+=int(refinement.get("nodes",0)) if refinement.status=="NO_CONTACT" else int(refinement.get("refinement_nodes",0))
+					uncertain_pairs.append({"pair":[i,j],"begin_s":lower,"end_s":best,"lower_s":h.lower_s,"upper_s":h.upper_s,"nodes":h.nodes,"degenerate":bad,"refinement":refinement,"applied":applied})
+					if applied:
+						separated+=1;refined_separated+=1
+					else:
+						uncertain+=1;earliest=minf(earliest,float(h.lower_s))
 				"CONTACT_BRACKET":
-					witnesses+=1;earliest=minf(earliest,float(h.lower_s))
+					witnesses+=1;earliest=minf(earliest,float(h.lower_s));legacy_earliest=minf(legacy_earliest,float(h.lower_s))
 					if witness_id.x<0 or float(h.upper_s)<best:
 						best=float(h.upper_s);witness_id=Vector2i(i,j)
 				_:return {"status":"NARROW_INVALID","pair":[i,j],"narrow_status":h.status}
@@ -344,12 +351,13 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 				var bound:float=maxf(lower,lower_bound(x.box,y.box,o,vel_lo,vel_hi,axis_a,axis_b,best))
 				if bound>best:excluded+=count
 				else:heap_push(heap,[bound,x,y,count])
-	if excluded+tested!=total or separated+uncertain+witnesses!=tested:return {"status":"ACCOUNTING_ERROR"}
-	var result:Dictionary={"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"tested":tested,"excluded":excluded,"total":total,"separated":separated,"unresolved":uncertain,"uncertain_pairs":uncertain_pairs,"witnesses":witnesses,"degenerate_tested":degenerate_tested,"seed_checks":seed_checks,"seed_valid":seed_valid,"node_visits":visits,"build_us":build_us,"query_us":Time.get_ticks_usec()-start-build_us}
+	if excluded+tested!=total or separated+uncertain+witnesses!=tested or uncertain_pairs.size()!=uncertain+refined_separated:return {"status":"ACCOUNTING_ERROR"}
+	var result:Dictionary={"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"tested":tested,"excluded":excluded,"total":total,"separated":separated,"unresolved":uncertain,"legacy_unresolved":uncertain_pairs.size(),"refined_separated":refined_separated,"refinement_nodes":refinement_nodes,"refinement_active":activate_refinement,"uncertain_pairs":uncertain_pairs,"witnesses":witnesses,"degenerate_tested":degenerate_tested,"seed_checks":seed_checks,"seed_valid":seed_valid,"node_visits":visits,"build_us":build_us,"query_us":Time.get_ticks_usec()-start-build_us}
 	if witness_id.x>=0:
 		result["lower_s"]=minf(earliest,best);result["upper_s"]=best
 		result["witness_pair"]=[witness_id.x,witness_id.y]
 		result["status"]="CONTACT_BRACKET" if best-float(result.lower_s)<FIRST_BRACKET_LIMIT else "UNRESOLVED"
 	elif is_finite(earliest):
 		result["status"]="UNRESOLVED";result["lower_s"]=earliest
+	result["legacy_lower_s"]=minf(legacy_earliest,best) if is_finite(legacy_earliest) else duration
 	return result
