@@ -219,13 +219,33 @@ jobs:
           assert f["reused"] == f["matched"] == 36
           assert f["candidates"] == 50954 and f["witnesses"] == 305 and f["unresolved"] == 2
           probes = [json.loads(line.split("HYPER30651_FULL_INTERVAL_PROBE ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
-          assert len(probes) == 2 and {q["weather"] for q in probes} == {"dry", "wet"}
+          assert len(probes) == 37
+          assert sorted(q["report"]["index"] for q in probes if q["weather"] == "dry") == list(range(1,20))
+          assert sorted(q["report"]["index"] for q in probes if q["weather"] == "wet") == list(range(1,19))
+          assert sum(q["report"]["axis"] == "vx_mm_s" for q in probes) == 6
+          assert sum(q["report"]["axis"] == "vy_mm_s" for q in probes) == 31
+          assert all(0 <= q["report"]["tick"] < 30 and q["report"]["a_id"] != q["report"]["b_id"] for q in probes)
+          first = {q["weather"]: q["report"] for q in probes if q["report"]["index"] == 1}
+          for weather, lo, hi, tested in [("dry", 0.0365360260009766, 0.036536169052124, 3442), ("wet", 0.036534309387207, 0.0365344086757036, 3353)]:
+              old = first[weather]
+              assert abs(old["lower_s"] - lo) < 1e-12 and abs(old["upper_s"] - hi) < 1e-12
+              assert old["tested"] == tested and old["witness_pair"] == [11850,16614] and old["native_witness"] is True
+          summary = [json.loads(line.split("HYPER30651_FULL_INTERVAL_TOTALS ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_TOTALS ")]
+          assert len(summary) == 1
+          total = summary[0]
+          assert total["pass"] == total["cases"] == 37
+          assert total["total"] == 37 * 836829184 == total["tested"] + total["excluded"]
+          assert total["max_evaluations"] <= 100000 and total["max_width_s"] < 0.000002
+          assert total["rear"] == 6 and total["side"] == 31
           for q in probes:
               q = q["report"]
               assert q["valid"] is True and q["status"] == "CONTACT_BRACKET" and q["horizon_s"] == 0.2
               assert q["total"] == 836829184 and q["tested"] + q["excluded"] == q["total"]
               assert 0 <= q["lower_s"] <= q["upper_s"] <= 0.2 and q["upper_s"] - q["lower_s"] < 0.000002
               assert q["witness_gap"] <= 0
+              assert q["tested"] + q["seed_checks"] <= 100000
+              assert q["tested"] == q["separated"] + q["witnesses"] + q["unresolved"]
+              assert q["upper_s"] >= q["prism_lower_s"] - 0.000002
           t = r["triangle_totals"]
           assert t["pass"] == 37 and t["component_pairs"] >= 37 and t["pairs"] > 0
           assert t["pairs"] == t["culled"] + t["tested"]

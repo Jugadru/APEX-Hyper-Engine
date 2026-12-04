@@ -1278,7 +1278,7 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	report.valid=valid and int(report.candidates)==int(report.separated)+int(report.witnesses)+int(report.unresolved) and before==var_to_bytes([aa.triangles,bb.triangles])
 	return report
 
-# First full 200ms search: one dry and one wet original-mesh event.
+# Full 200ms search on every original-mesh event (dry and wet).
 # Same counterfactual translation and yaw; not the live race motion.
 func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Dictionary:
 	var ha:Dictionary=vertex_hull(a);var hb:Dictionary=vertex_hull(b)
@@ -1310,7 +1310,7 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var prism_lower:float=INF
 	for p in prism.first_hits:prism_lower=minf(prism_lower,float(p.lower_s))
 	h["prism_lower_s"]=prism_lower
-	h.valid=int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
+	h.valid=int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and int(h.tested)+int(h.seed_checks)<=100000 and int(h.separated)+int(h.unresolved)+int(h.witnesses)==int(h.tested) and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
 	return h
 
 func triangle_aabb_separated(a:Dictionary,b:Dictionary)->bool:
@@ -1567,7 +1567,7 @@ func hull_gap_report(a:Node3D,b:Node3D)->Dictionary:
 # a coarse 50ms sample. Reuse the existing isolated preview renderer
 # with a separate kernel; no event-induced displacement or mesh edit.
 func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
-	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0,"prism_pass":0,"prism_lifted":0,"prism_vertical_culled":0,"prism_excluded_first":0,"prism_width_s":0.0,"prism_error_s":0.0,"prism_max_delay_s":0.0,"prism_checked":0,"prism_culled":0,"triangle_pass":0,"triangle_component_pairs":0,"triangle_pairs":0,"triangle_culled":0,"triangle_tested":0,"triangle_separated":0,"triangle_candidate":0,"triangle_uncertain":0,"triangle_degenerate":0,"triangle_native_hits":0,"triangle_surface_separated_pairs":0,"triangle_surface_candidate_pairs":0,"triangle_surface_uncertain_pairs":0,"full_mesh_reports":[],"temporal_probe":{}}
+	var report:Dictionary={"valid":true,"ticks":0,"impulses":0,"rear":0,"side":0,"hull_separated":0,"hull_touching":0,"hull_overlap_inconclusive":0,"box_separated":0,"vertices":0,"max_hull_gap_world":0.0,"min_hull_gap_world":INF,"max_box_gap_world":0.0,"drs_checks":0,"seek_checks":0,"rigid_sweep_pass":0,"rigid_sweep_max_error_s":0.0,"rigid_sweep_min_time_s":0.2,"rigid_sweep_max_time_s":0.0,"compound_pass":0,"compound_hits":0,"compound_checked":0,"compound_culled":0,"compound_vertices":0,"compound_error_s":0.0,"rotation_pass":0,"rotation_width_s":0.0,"rotation_error_s":0.0,"rotation_nodes":0,"rotating_component_pass":0,"rotating_component_width_s":0.0,"rotating_component_error_s":0.0,"rotating_component_checked":0,"rotating_component_culled":0,"rotating_component_nodes":0,"rotating_component_possible_pairs":0,"prism_pass":0,"prism_lifted":0,"prism_vertical_culled":0,"prism_excluded_first":0,"prism_width_s":0.0,"prism_error_s":0.0,"prism_max_delay_s":0.0,"prism_checked":0,"prism_culled":0,"triangle_pass":0,"triangle_component_pairs":0,"triangle_pairs":0,"triangle_culled":0,"triangle_tested":0,"triangle_separated":0,"triangle_candidate":0,"triangle_uncertain":0,"triangle_degenerate":0,"triangle_native_hits":0,"triangle_surface_separated_pairs":0,"triangle_surface_candidate_pairs":0,"triangle_surface_uncertain_pairs":0,"full_mesh_reports":[],"temporal_reports":[]}
 	var k=ui.make_physical_preview("Chuva intensa" if wet else "Seco")
 	if k==null:report.valid=false;return report
 	for tick in range(30):
@@ -1657,11 +1657,15 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 					print("HYPER30651_TRIANGLE_FAILURE "+JSON.stringify(triangle))
 				var full_mesh:Dictionary=compound.get("full_mesh",{})
 				report.full_mesh_reports.append(full_mesh)
-				if int(report.impulses)==1:
-					var temporal:Dictionary=full_interval_probe(model_a,model_b,prism,full_mesh.get("seed_pair",[]))
-					report.temporal_probe=temporal
-					print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal}))
-					if not bool(temporal.get("valid",false)):report.valid=false
+				var temporal:Dictionary=full_interval_probe(model_a,model_b,prism,full_mesh.get("seed_pair",[]))
+				temporal["index"]=int(report.impulses)
+				temporal["tick"]=tick
+				temporal["event_time_s"]=time
+				temporal["a_id"]=int(impulse.a_id);temporal["b_id"]=int(impulse.b_id)
+				temporal["axis"]=str(impulse.axis)
+				report.temporal_reports.append(temporal)
+				print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal}))
+				if not bool(temporal.get("valid",false)):report.valid=false
 				if not bool(full_mesh.get("valid",false)):
 					report.valid=false
 					print("HYPER30651_FULL_MESH_FAILURE "+JSON.stringify(full_mesh))
@@ -1710,6 +1714,7 @@ func run()->void:
 	var curved_ok:bool=false;var curved_cases:int=0;var curved_live_cases:int=0;var strip_pairs:int=0
 	var rigid_cases:Dictionary=rigid_sweep_cases();var rigid_event_pass:int=0;var rigid_event_error:float=0.0
 	var full_mesh_reports:Array=[]
+	var temporal_reports:Array=[]
 	var triangle_test:Dictionary=triangle_cases();var triangle_totals:Dictionary={"pass":0,"component_pairs":0,"pairs":0,"culled":0,"tested":0,"separated":0,"candidate":0,"uncertain":0,"degenerate":0,"native_hits":0,"surface_separated_pairs":0,"surface_candidate_pairs":0,"surface_uncertain_pairs":0}
 	var prism_test:Dictionary=prism_cases();var prism_pass:int=0;var prism_lifted:int=0;var prism_vertical_culled:int=0;var prism_excluded_first:int=0;var prism_width:float=0.0;var prism_error:float=0.0;var prism_delay:float=0.0;var prism_checked:int=0;var prism_culled:int=0
 	var rotating_component_test:Dictionary=rotating_compound_cases();var rotating_component_pass:int=0;var rotating_component_width:float=0.0;var rotating_component_error:float=0.0;var rotating_component_checked:int=0;var rotating_component_culled:int=0;var rotating_component_nodes:int=0;var rotating_component_possible_pairs:int=0
@@ -1944,7 +1949,8 @@ func run()->void:
 				prism_width=maxf(prism_width,float(exact_events.prism_width_s));prism_error=maxf(prism_error,float(exact_events.prism_error_s));prism_delay=maxf(prism_delay,float(exact_events.prism_max_delay_s));prism_checked+=int(exact_events.prism_checked);prism_culled+=int(exact_events.prism_culled)
 				for key in triangle_totals:triangle_totals[key]+=int(exact_events["triangle_"+key])
 				full_mesh_reports.append_array(exact_events.full_mesh_reports)
-				ok=ok and bool(exact_events.temporal_probe.get("valid",false))
+				ok=ok and exact_events.temporal_reports.size()==int(exact_events.impulses) and int(exact_events.impulses)==(18 if wet else 19)
+				temporal_reports.append_array(exact_events.temporal_reports)
 				print("HYPER30651_EXACT_MESH_EVENTS "+JSON.stringify({"weather":"wet" if wet else "dry","report":exact_events}))
 				ok=ok and ui.preview_kernel.sporting_hash()==physical_hash and ui.k.sporting_hash()==hash_value
 				ui._close_physical_preview();await process_frame
@@ -1962,6 +1968,22 @@ func run()->void:
 				for key in full_totals:
 					if not key in ["pass","cases"]:full_totals[key]+=int(r.get(key,0))
 			ok=ok and int(full_totals.cases)==37 and int(full_totals.pass)==37 and int(full_totals.parts)==37*196 and int(full_totals.vertices)==37*37976 and int(full_totals.triangles)==37*57856 and int(full_totals.degenerate_pairs)==int(full_totals.degenerate_culled)+int(full_totals.degenerate_separated) and int(full_totals.degenerate_unresolved)==0 and int(full_totals.pairs)==37*836829184 and int(full_totals.pairs)==int(full_totals.culled)+int(full_totals.candidates) and int(full_totals.candidates)==int(full_totals.separated)+int(full_totals.witnesses)+int(full_totals.unresolved) and int(full_totals.native_contradictions)==0 and int(full_totals.reused)==36 and int(full_totals.matched)==36 and int(full_totals.candidates)==50954 and int(full_totals.witnesses)==305 and int(full_totals.unresolved)==2
+			var temporal_totals:Dictionary={"cases":temporal_reports.size(),"pass":0,"total":0,"excluded":0,"tested":0,"seed_checks":0,"seed_valid":0,"witnesses":0,"native_witnesses":0,"unresolved":0,"degenerate_tested":0,"max_width_s":0.0,"min_upper_s":0.2,"max_upper_s":0.0,"max_evaluations":0,"build_us":0,"query_us":0,"rear":0,"side":0}
+			for r in temporal_reports:
+				if bool(r.get("valid",false)):temporal_totals.pass+=1
+				for key in ["total","excluded","tested","seed_checks","witnesses","unresolved","degenerate_tested","build_us","query_us"]:
+					temporal_totals[key]+=int(r.get(key,0))
+				temporal_totals.seed_valid+=int(bool(r.get("seed_valid",false)))
+				temporal_totals.native_witnesses+=int(bool(r.get("native_witness",false)))
+				temporal_totals.max_evaluations=maxi(int(temporal_totals.max_evaluations),int(r.get("tested",0))+int(r.get("seed_checks",0)))
+				if r.get("axis","")=="vx_mm_s":temporal_totals.rear+=1
+				elif r.get("axis","")=="vy_mm_s":temporal_totals.side+=1
+				if r.get("status","")=="CONTACT_BRACKET":
+					temporal_totals.max_width_s=maxf(float(temporal_totals.max_width_s),float(r.upper_s)-float(r.lower_s))
+					temporal_totals.min_upper_s=minf(float(temporal_totals.min_upper_s),float(r.upper_s))
+					temporal_totals.max_upper_s=maxf(float(temporal_totals.max_upper_s),float(r.upper_s))
+			ok=ok and int(temporal_totals.cases)==37 and int(temporal_totals.pass)==37 and int(temporal_totals.total)==37*836829184 and int(temporal_totals.tested)+int(temporal_totals.excluded)==int(temporal_totals.total) and int(temporal_totals.max_evaluations)<=100000 and float(temporal_totals.max_width_s)<0.000002 and int(temporal_totals.rear)==6 and int(temporal_totals.side)==31
+			print("HYPER30651_FULL_INTERVAL_TOTALS "+JSON.stringify(temporal_totals))
 			print("HYPER30651_FULL_MESH_WINDOW "+JSON.stringify(full_totals))
 			print("HYPER30651_TRIANGLE_PRISM_AUDIT "+JSON.stringify(triangle_totals))
 			print("HYPER30651_RENDERED_PAIR_AUDIT "+JSON.stringify(rendered_pairs))
