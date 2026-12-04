@@ -157,10 +157,33 @@ func run()->void:
 	for c in cases:
 		var original:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,[],[],true,false)
 		var optimized:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,[],[],true,true)
-		for key in ["build_us","query_us","bound_optimized","radius_computations","radius_cache_hits"]:
+		for key in ["build_us","query_us","bound_optimized","radius_computations","radius_cache_hits","static_optimized","prepare_us","static_us","tree_us"]:
 			original.erase(key);optimized.erase(key)
 		if original==optimized:search_parity+=1
 	print("HYPER30651_BOUND_OPTIMIZATION_FIXTURES "+JSON.stringify({"bounds":4096,"bounds_pass":bounds_pass,"search_cases":cases.size(),"search_pass":search_parity}))
-	var ok:bool=bounds_pass==4096 and search_parity==cases.size() and activation_pass==4 and directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var static_rng:=RandomNumberGenerator.new();static_rng.seed=3065103
+	var points:Array=[]
+	for i in range(28928):
+		var vertices:Array=[]
+		for j in range(3):vertices.append([static_rng.randf_range(-4,4),static_rng.randf_range(-4,4),static_rng.randf_range(-4,4)])
+		if i%100==0:vertices[2]=vertices[1]
+		points.append(vertices)
+	var input_bytes:PackedByteArray=var_to_bytes(points)
+	var zero:Array=[0.0,0.0,0.0]
+	var old_boxes:Array=B.swept_boxes(points,zero,zero,zero,zero,0.0)
+	var new_boxes:Array=B.static_boxes(points)
+	var static_pass:int=0
+	for i in range(points.size()):
+		if old_boxes[i]==new_boxes[i]:static_pass+=1
+	var integrated_pass:int=0
+	for c in cases:
+		var old:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,[],[],true,true,true,false)
+		var fast:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,[],[],true,true,true,true)
+		for key in ["build_us","query_us","static_optimized","prepare_us","static_us","tree_us"]:
+			old.erase(key);fast.erase(key)
+		if old==fast:integrated_pass+=1
+	var immutable:bool=input_bytes==var_to_bytes(points)
+	print("HYPER30651_STATIC_OPTIMIZATION_FIXTURES "+JSON.stringify({"boxes":points.size(),"boxes_pass":static_pass,"search_cases":cases.size(),"search_pass":integrated_pass,"immutable":immutable}))
+	var ok:bool=static_pass==28928 and immutable and integrated_pass==cases.size() and bounds_pass==4096 and search_parity==cases.size() and activation_pass==4 and directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)

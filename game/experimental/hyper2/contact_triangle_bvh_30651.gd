@@ -54,6 +54,18 @@ static func swept_boxes(points:Array,o:Array,v:Array,acc:Array,w:Array,duration:
 		boxes.append(box)
 	return boxes
 
+## Specialization for finite, validated local triangles at t=0.
+## Same GUARD and min/max order as swept_boxes with zero motion.
+static func static_boxes(points:Array)->Array:
+	var boxes:Array=[]
+	for tri in points:
+		var p:Array=tri[0];var q:Array=tri[1];var r:Array=tri[2]
+		var box:Array=[]
+		for i in range(3):box.append(minf(minf(float(p[i])+0.0,float(q[i])+0.0),float(r[i])+0.0)-GUARD)
+		for i in range(3):box.append(maxf(maxf(float(p[i])+0.0,float(q[i])+0.0),float(r[i])+0.0)+GUARD)
+		boxes.append(box)
+	return boxes
+
 static func build(boxes:Array,ids:Array,leaf_size:int)->Dictionary:
 	var box:Array=boxes[ids[0]].duplicate()
 	for id in ids:box=union_box(box,boxes[id])
@@ -286,10 +298,11 @@ static func heap_pop(heap:Array)->Array:
 	heap[i]=last
 	return out
 
-static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false,optimize_bounds:bool=false,optimize_angular:bool=false)->Dictionary:
+static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false,optimize_bounds:bool=false,optimize_angular:bool=false,optimize_static:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or leaf_size<1 or leaf_size>32 or pair_limit<1 or pair_limit>1000000:return {"status":"INVALID"}
 	var start:int=Time.get_ticks_usec()
 	var pa:Dictionary=prepare_mesh(a,allow_degenerate);var pb:Dictionary=prepare_mesh(b,allow_degenerate)
+	var prepare_us:int=Time.get_ticks_usec()-start
 	if pa.is_empty() or pb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
 	var o:Array=R.vec(offset);var vel:Array=R.vec(v);var ac:Array=R.vec(acc);var av:Array=R.vec(wa);var bv:Array=R.vec(wb)
 	var end_v:Array=R.add(vel,R.mul(ac,duration))
@@ -302,8 +315,11 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 		vel_lo.append(minf(vel[i],end_v[i]));vel_hi.append(maxf(vel[i],end_v[i]))
 	var axis_a:Array=axis_angular(av);var axis_b:Array=axis_angular(bv)
 	var zero:Array=[0.0,0.0,0.0]
-	var aa:Array=swept_boxes(pa.points,zero,zero,zero,zero,0.0)
-	var bb:Array=swept_boxes(pb.points,zero,zero,zero,zero,0.0)
+	var static_start:int=Time.get_ticks_usec()
+	var aa:Array=static_boxes(pa.points) if optimize_static else swept_boxes(pa.points,zero,zero,zero,zero,0.0)
+	var bb:Array=static_boxes(pb.points) if optimize_static else swept_boxes(pb.points,zero,zero,zero,zero,0.0)
+	var static_us:int=Time.get_ticks_usec()-static_start
+	var tree_start:int=Time.get_ticks_usec()
 	var root_a:Dictionary;var root_b:Dictionary
 	if topologies.is_empty():
 		root_a=build(aa,all_ids(aa.size()),leaf_size);root_b=build(bb,all_ids(bb.size()),leaf_size)
@@ -311,6 +327,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 		if topologies.size()!=2 or not topologies[0] is Dictionary or not topologies[1] is Dictionary:return {"status":"INVALID_TOPOLOGY"}
 		root_a=refit(topologies[0],aa,leaf_size);root_b=refit(topologies[1],bb,leaf_size)
 		if root_a.is_empty() or root_b.is_empty():return {"status":"INVALID_TOPOLOGY"}
+	var tree_us:int=Time.get_ticks_usec()-tree_start
 	var build_us:int=Time.get_ticks_usec()-start
 	var total:int=a.size()*b.size();var excluded:int=0;var tested:int=0;var visits:int=0
 	var separated:int=0;var uncertain:int=0;var witnesses:int=0;var degenerate_tested:int=0
@@ -402,5 +419,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 		result["status"]="UNRESOLVED";result["lower_s"]=earliest
 	result["legacy_lower_s"]=minf(legacy_earliest,best) if is_finite(legacy_earliest) else duration
 	result["bound_optimized"]=optimize_bounds
+	result["static_optimized"]=optimize_static
+	result["prepare_us"]=prepare_us;result["static_us"]=static_us;result["tree_us"]=tree_us
 	result["radius_computations"]=radius_stats[0];result["radius_cache_hits"]=radius_stats[1]
 	return result

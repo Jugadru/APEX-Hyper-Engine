@@ -329,14 +329,21 @@ jobs:
               assert report["confirmed"]==report["exact_upper"]==37, "independent witness not reproduced at original upper"
           # Same-run comparison of every original/optimized result.
           perf = [q["report"] for q in probes]
-          assert len(perf)==37 and all(x["perf_matched"] and x["angular_matched"] and x["bound_optimized"] for x in perf)
+          assert len(perf)==37 and all(x["perf_matched"] and x["angular_matched"] and x["static_matched"] and x["static_optimized"] and x["bound_optimized"] for x in perf)
           assert all(x["radius_computations"]>0 and x["radius_cache_hits"]>0 for x in perf)
           from statistics import median
           result={"cases":37,"matched":sum(x["perf_matched"] for x in perf),"radius_computations":sum(x["radius_computations"] for x in perf),"radius_cache_hits":sum(x["radius_cache_hits"] for x in perf),"baseline_build_us":sum(x["reference_build_us"] for x in perf),"optimized_build_us":sum(x["build_us"] for x in perf),"baseline_query_us":sum(x["reference_query_us"] for x in perf),"optimized_query_us":sum(x["query_us"] for x in perf),"median_paired_query_speedup":median(x["reference_query_us"]/max(1,x["query_us"]) for x in perf)}
           result["angular_matched"]=sum(x["angular_matched"] for x in perf)
           result["cached_build_us"]=sum(x["cached_build_us"] for x in perf)
           result["cached_query_us"]=sum(x["cached_query_us"] for x in perf)
-          result["median_paired_angular_speedup"]=median(x["cached_query_us"]/max(1,x["query_us"]) for x in perf)
+          result["median_paired_angular_speedup"]=median(x["cached_query_us"]/max(1,x["angular_query_us"]) for x in perf)
+          result["angular_query_us"]=sum(x["angular_query_us"] for x in perf)
+          result["angular_build_us"]=sum(x["angular_build_us"] for x in perf)
+          from math import ceil
+          latencies=[{"weather":q["weather"],"index":q["report"]["index"],"tested":q["report"]["tested"],"prepare_us":q["report"]["prepare_us"],"static_us":q["report"]["static_us"],"tree_us":q["report"]["tree_us"],"build_us":q["report"]["build_us"],"query_us":q["report"]["query_us"],"total_us":q["report"]["build_us"]+q["report"]["query_us"]} for q in probes]
+          assert all(0<=x["prepare_us"]+x["static_us"]+x["tree_us"]<=x["build_us"] for x in latencies)
+          ordered=sorted(x["total_us"] for x in latencies)
+          result.update(static_matched=sum(x["static_matched"] for x in perf),reference_static_us=sum(x["angular_static_us"] for x in perf),optimized_static_us=sum(x["static_us"] for x in perf),median_paired_static_speedup=median(x["angular_static_us"]/max(1,x["static_us"]) for x in perf),total_latency_us=sum(ordered),median_latency_us=median(ordered),p95_latency_us=ordered[ceil(.95*len(ordered))-1],max_latency_us=ordered[-1],worst=max(latencies,key=lambda x:x["total_us"]),latencies=latencies)
           (p/"temporal-performance.json").write_text(json.dumps(result,indent=2)+"\n")
           print("HYPER30651_TEMPORAL_PERFORMANCE "+json.dumps(result))
           t = r["triangle_totals"]
