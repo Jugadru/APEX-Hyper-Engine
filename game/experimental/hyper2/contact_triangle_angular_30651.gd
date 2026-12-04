@@ -102,7 +102,10 @@ static func projected_gap(a:Array,b:Array,n:Array)->float:
 	var bl:float=minf(minf(b0,b1),b2);var bh:float=maxf(maxf(b0,b1),b2)
 	return maxf(bl-ah,al-bh)
 
-static func gap_fast(a:Array,b:Array)->float:
+## A finite cutoff is used only for the interval exclusion predicate.
+## A returned partial gap > cutoff already proves the same exclusion.
+## Without that inequality all axes are evaluated, preserving witnesses.
+static func gap_fast(a:Array,b:Array,cutoff:float=INF)->float:
 	var origin:Array=a[0];var aa:Array=[];var bb:Array=[]
 	for p in a:aa.append(sub(p,origin))
 	for p in b:bb.append(sub(p,origin))
@@ -119,15 +122,16 @@ static func gap_fast(a:Array,b:Array)->float:
 		var n:Array=unit(raw)
 		if n.is_empty():continue
 		g=maxf(g,projected_gap(aa,bb,n))
+		if g>cutoff:return g
 	return g
 
-static func sample_fast(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float)->float:
+static func sample_fast(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float,cutoff:float=INF)->float:
 	var aa:Array=rotate_triangle(a,wa,t);var bb:Array=[]
 	var offset:Array=add(o,mul(add(v,mul(acc,0.5*t)),t))
 	for p in rotate_triangle(b,wb,t):bb.append(add(p,offset))
-	return gap_fast(aa,bb)
+	return gap_fast(aa,bb,cutoff)
 
-static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0,optimize_sample:bool=false)->Dictionary:
+static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0,optimize_sample:bool=false,optimize_cutoff:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or not is_finite(begin_s) or begin_s<0.0 or begin_s>duration:return {"status":"INVALID"}
 	var aa:Array=prepare(a);var bb:Array=prepare(b)
 	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
@@ -148,11 +152,12 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 		var interval:Array=stack.pop_back();var lo:float=interval[0];var hi:float=interval[1];var mid:float=(lo+hi)*0.5
 		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
 		nodes+=1
-		var g:float=sample_fast(aa,bb,o,vel,ac,av,bv,mid) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,mid)
+		var cutoff:float=speed*(hi-lo)*0.5+SPACE_EPS
+		var g:float=sample_fast(aa,bb,o,vel,ac,av,bv,mid,cutoff if optimize_cutoff else INF) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,mid)
 		if not is_finite(g):return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
 		# Fix the midpoint separating axis: the maximum motion of both
 		# supports along that axis is bounded by speed * half interval.
-		if g>speed*(hi-lo)*0.5+SPACE_EPS:continue
+		if g>cutoff:continue
 		if hi-lo<=TIME_EPS:
 			earliest=minf(earliest,lo)
 			for t in [lo,mid,hi]:

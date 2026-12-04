@@ -298,7 +298,7 @@ static func heap_pop(heap:Array)->Array:
 	heap[i]=last
 	return out
 
-static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false,optimize_bounds:bool=false,optimize_angular:bool=false,optimize_static:bool=false)->Dictionary:
+static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false,optimize_bounds:bool=false,optimize_angular:bool=false,optimize_static:bool=false,optimize_cutoff:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or leaf_size<1 or leaf_size>32 or pair_limit<1 or pair_limit>1000000:return {"status":"INVALID"}
 	var start:int=Time.get_ticks_usec()
 	var pa:Dictionary=prepare_mesh(a,allow_degenerate);var pb:Dictionary=prepare_mesh(b,allow_degenerate)
@@ -343,7 +343,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 		if si<0 or si>=a.size() or sj<0 or sj>=b.size():return {"status":"INVALID_SEED"}
 		if not R.prepare(a[si]).is_empty() and not R.prepare(b[sj]).is_empty():
 			seed_checks=1
-			var seed:Dictionary=R.sweep(a[si],b[sj],offset,v,acc,wa,wb,duration,0.0,optimize_angular)
+			var seed:Dictionary=R.sweep(a[si],b[sj],offset,v,acc,wa,wb,duration,0.0,optimize_angular,optimize_cutoff)
 			if seed.status=="CONTACT_BRACKET":
 				best=float(seed.upper_s);earliest=float(seed.lower_s);legacy_earliest=earliest
 				witness_id=Vector2i(si,sj);seed_valid=true
@@ -370,7 +370,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			var ta:PackedVector3Array=a[i];var tb:PackedVector3Array=b[j]
 			var bad:bool=R.prepare(ta).is_empty() or R.prepare(tb).is_empty()
 			if bad:degenerate_tested+=1
-			var h:Dictionary=R.sweep_degenerate(ta,tb,offset,v,acc,wa,wb,best,lower) if bad else R.sweep(ta,tb,offset,v,acc,wa,wb,best,lower,optimize_angular)
+			var h:Dictionary=R.sweep_degenerate(ta,tb,offset,v,acc,wa,wb,best,lower) if bad else R.sweep(ta,tb,offset,v,acc,wa,wb,best,lower,optimize_angular,optimize_cutoff)
 			tested+=1
 			match h.status:
 				"NO_CONTACT":separated+=1
