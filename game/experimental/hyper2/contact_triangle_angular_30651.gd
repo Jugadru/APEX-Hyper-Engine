@@ -81,7 +81,53 @@ static func sample(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t
 	for p in a:aa.append(rotate(p,wa,t))
 	for p in b:bb.append(add(rotate(p,wb,t),offset))
 	return gap(aa,bb)
-static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0)->Dictionary:
+## Same Rodrigues operation order as rotate(), sharing only the
+## triangle's common axis normalization and trigonometric values.
+static func rotate_triangle(a:Array,w:Array,t:float)->Array:
+	var speed:float=norm(w)
+	if speed==0.0 or t==0.0:return a
+	var u:Array=mul(w,1.0/speed)
+	var c:float=cos(speed*t);var s:float=sin(speed*t)
+	var result:Array=[]
+	for p in a:
+		result.append(add(add(mul(p,c),mul(cross(u,p),s)),mul(u,dot(u,p)*(1.0-c))))
+	return result
+
+## Three finite vertices; identical dot products and min/max order,
+## without allocating two projection arrays for every SAT axis.
+static func projected_gap(a:Array,b:Array,n:Array)->float:
+	var a0:float=dot(a[0],n);var a1:float=dot(a[1],n);var a2:float=dot(a[2],n)
+	var b0:float=dot(b[0],n);var b1:float=dot(b[1],n);var b2:float=dot(b[2],n)
+	var al:float=minf(minf(a0,a1),a2);var ah:float=maxf(maxf(a0,a1),a2)
+	var bl:float=minf(minf(b0,b1),b2);var bh:float=maxf(maxf(b0,b1),b2)
+	return maxf(bl-ah,al-bh)
+
+static func gap_fast(a:Array,b:Array)->float:
+	var origin:Array=a[0];var aa:Array=[];var bb:Array=[]
+	for p in a:aa.append(sub(p,origin))
+	for p in b:bb.append(sub(p,origin))
+	var ea:Array=edges(aa);var eb:Array=edges(bb)
+	if ea.is_empty() or eb.is_empty():return NAN
+	var na:Array=unit(cross(ea[0],ea[1]));var nb:Array=unit(cross(eb[0],eb[1]))
+	var axes:Array=[na,nb]
+	for x in ea:
+		axes.append(cross(na,x))
+		for y in eb:axes.append(cross(x,y))
+	for y in eb:axes.append(cross(nb,y))
+	var g:float=-INF
+	for raw in axes:
+		var n:Array=unit(raw)
+		if n.is_empty():continue
+		g=maxf(g,projected_gap(aa,bb,n))
+	return g
+
+static func sample_fast(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float)->float:
+	var aa:Array=rotate_triangle(a,wa,t);var bb:Array=[]
+	var offset:Array=add(o,mul(add(v,mul(acc,0.5*t)),t))
+	for p in rotate_triangle(b,wb,t):bb.append(add(p,offset))
+	return gap_fast(aa,bb)
+
+static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0,optimize_sample:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or not is_finite(begin_s) or begin_s<0.0 or begin_s>duration:return {"status":"INVALID"}
 	var aa:Array=prepare(a);var bb:Array=prepare(b)
 	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
@@ -92,7 +138,7 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 	# separation when cancellation/argument reduction could dominate.
 	var scale:float=ra+rb+norm(o)+speed*duration
 	if not is_finite(scale) or scale>10000.0 or maxf(norm(av),norm(bv))*duration>10000.0:return {"status":"INVALID"}
-	var first:float=sample(aa,bb,o,vel,ac,av,bv,begin_s)
+	var first:float=sample_fast(aa,bb,o,vel,ac,av,bv,begin_s) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,begin_s)
 	if not is_finite(first):return {"status":"UNRESOLVED","lower_s":begin_s,"upper_s":duration,"nodes":1}
 	if first<=0.0:return {"status":"CONTACT_BRACKET","lower_s":begin_s,"upper_s":begin_s,"witness_gap":first,"nodes":1}
 	if speed==0.0 or duration==begin_s:
@@ -102,7 +148,7 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 		var interval:Array=stack.pop_back();var lo:float=interval[0];var hi:float=interval[1];var mid:float=(lo+hi)*0.5
 		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
 		nodes+=1
-		var g:float=sample(aa,bb,o,vel,ac,av,bv,mid)
+		var g:float=sample_fast(aa,bb,o,vel,ac,av,bv,mid) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,mid)
 		if not is_finite(g):return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
 		# Fix the midpoint separating axis: the maximum motion of both
 		# supports along that axis is bounded by speed * half interval.
@@ -110,7 +156,7 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 		if hi-lo<=TIME_EPS:
 			earliest=minf(earliest,lo)
 			for t in [lo,mid,hi]:
-				var witness:float=sample(aa,bb,o,vel,ac,av,bv,t)
+				var witness:float=(g if t==mid else sample_fast(aa,bb,o,vel,ac,av,bv,t)) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,t)
 				if is_finite(witness) and witness<=0.0:
 					return {"status":"CONTACT_BRACKET","lower_s":earliest,"upper_s":t,"witness_gap":witness,"nodes":nodes}
 			continue

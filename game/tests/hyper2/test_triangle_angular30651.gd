@@ -75,6 +75,32 @@ func run()->void:
 		max_width=maxf(max_width,width)
 		if width<=0.000002 and err<=0.000002:arbitrary_pass+=1
 		else:failures.append({"arbitrary_axis":str(w),"forward":h,"reverse":q,"native_hi":hi})
-	var ok:bool=passed==cases.size() and invalid==4 and arbitrary_pass==3
+	var sample_pass:int=0;var sweep_pass:int=0
+	var rng:=RandomNumberGenerator.new();rng.seed=3065102
+	for i in range(4096):
+		var pa:=PackedVector3Array();var pb:=PackedVector3Array()
+		for j in range(3):
+			pa.append(Vector3(rng.randf_range(-4,4),rng.randf_range(-4,4),rng.randf_range(-4,4)))
+			pb.append(Vector3(rng.randf_range(-4,4),rng.randf_range(-4,4),rng.randf_range(-4,4)))
+		var aa:Array=R.prepare(pa);var bb:Array=R.prepare(pb)
+		if aa.is_empty() or bb.is_empty():continue
+		var o:Array=[rng.randf_range(-8,8),rng.randf_range(-8,8),rng.randf_range(-8,8)]
+		var v:Array=[rng.randf_range(-20,20),rng.randf_range(-20,20),rng.randf_range(-20,20)]
+		var ac:Array=[rng.randf_range(-2,2),rng.randf_range(-2,2),rng.randf_range(-2,2)]
+		var av:Array=[rng.randf_range(-3,3),rng.randf_range(-3,3),rng.randf_range(-3,3)] if i%4!=0 else [0.0,0.0,0.0]
+		var bv:Array=[0.0,rng.randf_range(-3,3),0.0] if i%3==0 else av.duplicate()
+		var t:float=0.0 if i%7==0 else rng.randf_range(0,2)
+		var g:float=R.sample(aa,bb,o,v,ac,av,bv,t)
+		var fast:float=R.sample_fast(aa,bb,o,v,ac,av,bv,t)
+		if g==fast or (is_nan(g) and is_nan(fast)):sample_pass+=1
+	for c in cases:
+		var legacy:Dictionary=R.sweep(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7])
+		var optimized:Dictionary=R.sweep(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],0.0,true)
+		var reverse:Dictionary=R.sweep(c[1],c[0],-Vector3(c[2]),-Vector3(c[3]),-Vector3(c[4]),c[6],c[5],c[7])
+		var fast_reverse:Dictionary=R.sweep(c[1],c[0],-Vector3(c[2]),-Vector3(c[3]),-Vector3(c[4]),c[6],c[5],c[7],0.0,true)
+		if legacy==optimized:sweep_pass+=1
+		if reverse==fast_reverse:sweep_pass+=1
+	print("HYPER30651_ANGULAR_OPTIMIZATION_FIXTURES "+JSON.stringify({"samples":4096,"sample_pass":sample_pass,"sweeps":2*cases.size(),"sweep_pass":sweep_pass}))
+	var ok:bool=sample_pass==4096 and sweep_pass==2*cases.size() and passed==cases.size() and invalid==4 and arbitrary_pass==3
 	print("HYPER30651_TRIANGLE_ANGULAR "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"max_bracket_s":max_width,"arbitrary_cases":3,"arbitrary_pass":arbitrary_pass,"max_native_oracle_error_s":max_oracle_error,"failures":failures}))
 	quit(0 if ok else 1)
