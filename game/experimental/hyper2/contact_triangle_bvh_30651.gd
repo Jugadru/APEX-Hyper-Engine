@@ -229,6 +229,41 @@ static func lower_bound(a:Array,b:Array,o:Array,vel_lo:Array,vel_hi:Array,angula
 			if lo>hi:return INF
 	return maxf(0.0,lo)
 
+## Same operation order as lower_bound; radii are cached only within
+## one immutable-pose search. No approximate geometry or new culling.
+static func lower_bound_cached(a:Array,b:Array,o:Array,vel_lo:Array,vel_hi:Array,angular_a:Array,angular_b:Array,duration:float,ra:float,rb:float)->float:
+	var lo:float=0.0;var hi:float=duration
+	for i in range(3):
+		var extra:float=float(angular_a[i])*ra+float(angular_b[i])*rb
+		var g:float=float(b[i])+float(o[i])-float(a[i+3])-GUARD
+		var c:float=extra-float(vel_lo[i])
+		if g>0.0:
+			if c<=0.0:return INF
+			lo=maxf(lo,g/c-R.TIME_EPS)
+		elif c<0.0:hi=minf(hi,g/c+R.TIME_EPS)
+		if lo>hi:return INF
+		g=float(a[i])-float(b[i+3])-float(o[i])-GUARD
+		c=extra+float(vel_hi[i])
+		if g>0.0:
+			if c<=0.0:return INF
+			lo=maxf(lo,g/c-R.TIME_EPS)
+		elif c<0.0:hi=minf(hi,g/c+R.TIME_EPS)
+		if lo>hi:return INF
+	return maxf(0.0,lo)
+
+static func node_radius(node:Dictionary,stats:Array)->float:
+	if node.has("temporal_radius"):
+		stats[1]+=1
+	else:
+		node["temporal_radius"]=box_radius(node.box);stats[0]+=1
+	return float(node.temporal_radius)
+
+static func leaf_radius(boxes:Array,cache:PackedFloat64Array,id:int,stats:Array)->float:
+	if cache[id]<0.0:
+		cache[id]=box_radius(boxes[id]);stats[0]+=1
+	else:stats[1]+=1
+	return cache[id]
+
 static func heap_push(heap:Array,item:Array)->void:
 	heap.append(item)
 	var i:int=heap.size()-1
@@ -251,7 +286,7 @@ static func heap_pop(heap:Array)->Array:
 	heap[i]=last
 	return out
 
-static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false)->Dictionary:
+static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,leaf_size:int=4,pair_limit:int=100000,allow_degenerate:bool=false,topologies:Array=[],seed_pair:Array=[],activate_refinement:bool=false,optimize_bounds:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or leaf_size<1 or leaf_size>32 or pair_limit<1 or pair_limit>1000000:return {"status":"INVALID"}
 	var start:int=Time.get_ticks_usec()
 	var pa:Dictionary=prepare_mesh(a,allow_degenerate);var pb:Dictionary=prepare_mesh(b,allow_degenerate)
@@ -295,8 +330,14 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			if seed.status=="CONTACT_BRACKET":
 				best=float(seed.upper_s);earliest=float(seed.lower_s);legacy_earliest=earliest
 				witness_id=Vector2i(si,sj);seed_valid=true
+	var radius_a:=PackedFloat64Array();var radius_b:=PackedFloat64Array()
+	if optimize_bounds:
+		radius_a.resize(aa.size());radius_b.resize(bb.size())
+		radius_a.fill(-1.0);radius_b.fill(-1.0)
+	var radius_stats:Array=[0,0]
 	var heap:Array=[]
-	heap_push(heap,[lower_bound(root_a.box,root_b.box,o,vel_lo,vel_hi,axis_a,axis_b,best),root_a,root_b,total])
+	var root_bound:float=lower_bound_cached(root_a.box,root_b.box,o,vel_lo,vel_hi,axis_a,axis_b,best,node_radius(root_a,radius_stats),node_radius(root_b,radius_stats)) if optimize_bounds else lower_bound(root_a.box,root_b.box,o,vel_lo,vel_hi,axis_a,axis_b,best)
+	heap_push(heap,[root_bound,root_a,root_b,total])
 	while not heap.is_empty():
 		if visits>=MAX_VISITS or heap.size()>MAX_TEMPORAL_QUEUE:
 			return {"status":"BUDGET_EXCEEDED","tested":tested,"node_visits":visits,"excluded":excluded,"total":total,"queue":heap.size(),"seed_checks":seed_checks,"seed_valid":seed_valid,"best_s":best,"separated":separated,"unresolved":uncertain,"witnesses":witnesses}
@@ -337,7 +378,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 		if la and lb:
 			for i in left.ids:
 				for j in right.ids:
-					var bound:float=maxf(lower,lower_bound(aa[i],bb[j],o,vel_lo,vel_hi,axis_a,axis_b,best))
+					var bound:float=maxf(lower,lower_bound_cached(aa[i],bb[j],o,vel_lo,vel_hi,axis_a,axis_b,best,leaf_radius(aa,radius_a,i,radius_stats),leaf_radius(bb,radius_b,j,radius_stats)) if optimize_bounds else lower_bound(aa[i],bb[j],o,vel_lo,vel_hi,axis_a,axis_b,best))
 					if bound>best:excluded+=1
 					else:heap_push(heap,[bound,i,j,1])
 		else:
@@ -348,7 +389,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 			for child in children:
 				var x:Dictionary=child[0];var y:Dictionary=child[1]
 				var count:int=int(x.count)*int(y.count)
-				var bound:float=maxf(lower,lower_bound(x.box,y.box,o,vel_lo,vel_hi,axis_a,axis_b,best))
+				var bound:float=maxf(lower,lower_bound_cached(x.box,y.box,o,vel_lo,vel_hi,axis_a,axis_b,best,node_radius(x,radius_stats),node_radius(y,radius_stats)) if optimize_bounds else lower_bound(x.box,y.box,o,vel_lo,vel_hi,axis_a,axis_b,best))
 				if bound>best:excluded+=count
 				else:heap_push(heap,[bound,x,y,count])
 	if excluded+tested!=total or separated+uncertain+witnesses!=tested or uncertain_pairs.size()!=uncertain+refined_separated:return {"status":"ACCOUNTING_ERROR"}
@@ -360,4 +401,6 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 	elif is_finite(earliest):
 		result["status"]="UNRESOLVED";result["lower_s"]=earliest
 	result["legacy_lower_s"]=minf(legacy_earliest,best) if is_finite(legacy_earliest) else duration
+	result["bound_optimized"]=optimize_bounds
+	result["radius_computations"]=radius_stats[0];result["radius_cache_hits"]=radius_stats[1]
 	return result

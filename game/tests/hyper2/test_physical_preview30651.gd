@@ -15,6 +15,7 @@ const TriangleBVH=preload("res://experimental/hyper2/contact_triangle_bvh_30651.
 const AngularTriangle=preload("res://experimental/hyper2/contact_triangle_angular_30651.gd")
 # Stable triangle ID partition only; current bounds always refitted.
 var full_mesh_topologies:Array=[]
+var full_mesh_perf_index:int=0
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -1310,7 +1311,21 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var o:=Vector3(offset.x,0,offset.y);var v:=Vector3(velocity.x,0,velocity.y)
 	var wa:=Vector3(0,-0.4,0);var wb:=Vector3(0,0.6,0)
 	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
-	var h:Dictionary=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true)
+	# Paired comparison on identical input, same runner, same topology.
+	# Alternate order to reduce systematic warm-cache timing bias.
+	var h:Dictionary;var reference:Dictionary
+	if full_mesh_perf_index%2==0:
+		reference=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true,false)
+		h=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true,true)
+	else:
+		h=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true,true)
+		reference=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true,false)
+	full_mesh_perf_index+=1
+	var baseline:Dictionary=reference.duplicate(true);var candidate:Dictionary=h.duplicate(true)
+	for key in ["build_us","query_us","bound_optimized","radius_computations","radius_cache_hits"]:
+		baseline.erase(key);candidate.erase(key)
+	h["perf_matched"]=baseline==candidate
+	h["reference_build_us"]=reference.get("build_us",0);h["reference_query_us"]=reference.get("query_us",0)
 	h["valid"]=false;h["horizon_s"]=0.2
 	if h.status!="CONTACT_BRACKET":return h
 	var lo:float=h.lower_s;var hi:float=h.upper_s
@@ -1329,7 +1344,7 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var prism_lower:float=INF
 	for p in prism.first_hits:prism_lower=minf(prism_lower,float(p.lower_s))
 	h["prism_lower_s"]=prism_lower
-	h.valid=int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and int(h.tested)+int(h.seed_checks)<=100000 and int(h.separated)+int(h.unresolved)+int(h.witnesses)==int(h.tested) and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
+	h.valid=bool(h.perf_matched) and bool(h.bound_optimized) and int(h.radius_computations)>0 and int(h.radius_cache_hits)>0 and int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and int(h.tested)+int(h.seed_checks)<=100000 and int(h.separated)+int(h.unresolved)+int(h.witnesses)==int(h.tested) and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
 	return h
 
 func triangle_aabb_separated(a:Dictionary,b:Dictionary)->bool:

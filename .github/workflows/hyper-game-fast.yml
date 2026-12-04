@@ -327,6 +327,14 @@ jobs:
               assert sum(u["scope"]=="full" for u in uncertainty)==7
               assert sum(u["scope"]=="short" for u in uncertainty)==2
               assert report["confirmed"]==report["exact_upper"]==37, "independent witness not reproduced at original upper"
+          # Same-run comparison of every original/optimized result.
+          perf = [q["report"] for q in probes]
+          assert len(perf)==37 and all(x["perf_matched"] and x["bound_optimized"] for x in perf)
+          assert all(x["radius_computations"]>0 and x["radius_cache_hits"]>0 for x in perf)
+          from statistics import median
+          result={"cases":37,"matched":sum(x["perf_matched"] for x in perf),"radius_computations":sum(x["radius_computations"] for x in perf),"radius_cache_hits":sum(x["radius_cache_hits"] for x in perf),"baseline_build_us":sum(x["reference_build_us"] for x in perf),"optimized_build_us":sum(x["build_us"] for x in perf),"baseline_query_us":sum(x["reference_query_us"] for x in perf),"optimized_query_us":sum(x["query_us"] for x in perf),"median_paired_query_speedup":median(x["reference_query_us"]/max(1,x["query_us"]) for x in perf)}
+          (p/"temporal-performance.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("HYPER30651_TEMPORAL_PERFORMANCE "+json.dumps(result))
           t = r["triangle_totals"]
           assert t["pass"] == 37 and t["component_pairs"] >= 37 and t["pairs"] > 0
           assert t["pairs"] == t["culled"] + t["tested"]

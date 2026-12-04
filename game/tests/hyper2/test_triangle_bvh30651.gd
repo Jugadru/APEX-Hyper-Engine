@@ -143,6 +143,24 @@ func run()->void:
 	var unsupported:Dictionary=B.first_contact([flat],[flat],near_offset,z,z,z,z,0.3,4,100,false,[],[],true)
 	if unsupported.status=="UNRESOLVED" and unsupported.refined_separated==0:activation_pass+=1
 	print("HYPER30651_REFINEMENT_ACTIVATION_FIXTURES "+JSON.stringify({"cases":4,"passed":activation_pass}))
-	var ok:bool=activation_pass==4 and directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
+	var bounds_pass:int=0
+	var rng:=RandomNumberGenerator.new();rng.seed=30651
+	for k in range(4096):
+		var ba:Array=[];var bb:Array=[];var offset:Array=[];var vl:Array=[];var vh:Array=[];var wa:Array=[];var wb:Array=[]
+		for i in range(3):
+			ba.append(rng.randf_range(-4,4));bb.append(rng.randf_range(-4,4));offset.append(rng.randf_range(-8,8));vl.append(rng.randf_range(-20,0));vh.append(rng.randf_range(0,20));wa.append(0.0 if k%3==0 else rng.randf_range(0,3));wb.append(0.0 if k%3==0 else rng.randf_range(0,3))
+		for i in range(3):
+			ba.append(ba[i]+rng.randf_range(0,3));bb.append(bb[i]+rng.randf_range(0,3))
+		var t:float=rng.randf_range(0,2)
+		if B.lower_bound(ba,bb,offset,vl,vh,wa,wb,t)==B.lower_bound_cached(ba,bb,offset,vl,vh,wa,wb,t,B.box_radius(ba),B.box_radius(bb)):bounds_pass+=1
+	var search_parity:int=0
+	for c in cases:
+		var original:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,[],[],true,false)
+		var optimized:Dictionary=B.first_contact(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],4,100000,false,[],[],true,true)
+		for key in ["build_us","query_us","bound_optimized","radius_computations","radius_cache_hits"]:
+			original.erase(key);optimized.erase(key)
+		if original==optimized:search_parity+=1
+	print("HYPER30651_BOUND_OPTIMIZATION_FIXTURES "+JSON.stringify({"bounds":4096,"bounds_pass":bounds_pass,"search_cases":cases.size(),"search_pass":search_parity}))
+	var ok:bool=bounds_pass==4096 and search_parity==cases.size() and activation_pass==4 and directional_pass==6 and temporal_pass==temporal_total and temporal_total==8 and refit_pass==6 and fallback_pass==7 and passed==cases.size() and invalid==4 and budget_ok and total==culled+candidates_count and culled>0 and witnesses>0
 	print("HYPER30651_TRIANGLE_BVH "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"budget_ok":budget_ok,"total_pairs":total,"culled":culled,"candidates":candidates_count,"witnesses":witnesses,"unresolved":unresolved,"bvh_us":bvh_us,"exhaustive_narrow_us":exhaustive_us,"failures":failures}))
 	quit(0 if ok else 1)
