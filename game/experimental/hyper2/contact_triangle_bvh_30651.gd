@@ -279,6 +279,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 	var build_us:int=Time.get_ticks_usec()-start
 	var total:int=a.size()*b.size();var excluded:int=0;var tested:int=0;var visits:int=0
 	var separated:int=0;var uncertain:int=0;var witnesses:int=0;var degenerate_tested:int=0
+	var uncertain_pairs:Array=[]
 	var best:float=duration;var earliest:float=INF;var witness_id:Vector2i=Vector2i(-1,-1)
 	# A seed is only a hint. Recompute a real witness over the original
 	# motion; never trust a time from a separately transformed mesh.
@@ -316,6 +317,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 				"NO_CONTACT":separated+=1
 				"UNRESOLVED":
 					uncertain+=1;earliest=minf(earliest,float(h.lower_s))
+					uncertain_pairs.append({"pair":[i,j],"begin_s":lower,"end_s":best,"lower_s":h.lower_s,"upper_s":h.upper_s,"nodes":h.nodes,"degenerate":bad})
 				"CONTACT_BRACKET":
 					witnesses+=1;earliest=minf(earliest,float(h.lower_s))
 					if witness_id.x<0 or float(h.upper_s)<best:
@@ -342,7 +344,7 @@ static func first_contact(a:Array,b:Array,offset:Vector3,v:Vector3,acc:Vector3,w
 				if bound>best:excluded+=count
 				else:heap_push(heap,[bound,x,y,count])
 	if excluded+tested!=total or separated+uncertain+witnesses!=tested:return {"status":"ACCOUNTING_ERROR"}
-	var result:Dictionary={"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"tested":tested,"excluded":excluded,"total":total,"separated":separated,"unresolved":uncertain,"witnesses":witnesses,"degenerate_tested":degenerate_tested,"seed_checks":seed_checks,"seed_valid":seed_valid,"node_visits":visits,"build_us":build_us,"query_us":Time.get_ticks_usec()-start-build_us}
+	var result:Dictionary={"status":"NO_CONTACT","lower_s":duration,"upper_s":duration,"tested":tested,"excluded":excluded,"total":total,"separated":separated,"unresolved":uncertain,"uncertain_pairs":uncertain_pairs,"witnesses":witnesses,"degenerate_tested":degenerate_tested,"seed_checks":seed_checks,"seed_valid":seed_valid,"node_visits":visits,"build_us":build_us,"query_us":Time.get_ticks_usec()-start-build_us}
 	if witness_id.x>=0:
 		result["lower_s"]=minf(earliest,best);result["upper_s"]=best
 		result["witness_pair"]=[witness_id.x,witness_id.y]

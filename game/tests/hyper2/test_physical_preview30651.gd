@@ -1209,8 +1209,15 @@ func full_mesh_triangles(model:Node3D,origin:Vector2,pivot:Vector2,angle:float)-
 # Isolated full-mesh narrow-phase audit in a short interval STARTING
 # at the first prism witness. This is not the earliest full-mesh TOI
 # over the entire hypothetical approach, nor the real race trajectory.
+# Export original vertices and motion, not rounded transformed Vector3.
+func forensic_pair(ta:PackedVector3Array,tb:PackedVector3Array,o:Vector3,v:Vector3,wa:Vector3,wb:Vector3)->Dictionary:
+	var a:Array=[];var b:Array=[]
+	for p in ta:a.append(AngularTriangle.vec(p))
+	for p in tb:b.append(AngularTriangle.vec(p))
+	return {"a":a,"b":b,"offset":AngularTriangle.vec(o),"velocity":AngularTriangle.vec(v),"wa":AngularTriangle.vec(wa),"wb":AngularTriangle.vec(wb)}
+
 func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vector2,prism:Dictionary)->Dictionary:
-	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0,"window_s":0.0,"max_pair_bracket_s":0.0}
+	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0,"window_s":0.0,"max_pair_bracket_s":0.0,"uncertain_pairs":[]}
 	if not bool(prism.get("valid",false)) or prism.get("first_hits",[]).is_empty():return report
 	var time:float=INF
 	for pair in prism.first_hits:time=minf(time,float(pair.upper_s))
@@ -1265,7 +1272,9 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 				var lo:float=hit.lower_s;var hi:float=hit.upper_s
 				report.max_pair_bracket_s=maxf(float(report.max_pair_bracket_s),hi-lo)
 				valid=valid and lo>=0.0 and hi>=lo and hi<=horizon and hi-lo<0.000002
-			"UNRESOLVED":report.unresolved+=1
+			"UNRESOLVED":
+				report.unresolved+=1
+				report.uncertain_pairs.append({"pair":[pair.x,pair.y],"lower_s":hit.lower_s,"upper_s":hit.upper_s,"nodes":hit.nodes,"motion":forensic_pair(ta,tb,o,v,wa,wb)})
 			_:valid=false
 		var shifted:=PackedVector3Array()
 		for p in tb:shifted.append(p+o)
@@ -1302,6 +1311,9 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var ta:PackedVector3Array=aa.triangles[pair[0]];var tb:PackedVector3Array=bb.triangles[pair[1]]
 	var witness:float=AngularTriangle.sample(AngularTriangle.prepare(ta),AngularTriangle.prepare(tb),AngularTriangle.vec(o),AngularTriangle.vec(v),[0.0,0.0,0.0],AngularTriangle.vec(wa),AngularTriangle.vec(wb),hi)
 	h["witness_gap"]=witness
+	h["witness_motion"]=forensic_pair(ta,tb,o,v,wa,wb)
+	for u in h.uncertain_pairs:
+		u["motion"]=forensic_pair(aa.triangles[u.pair[0]],bb.triangles[u.pair[1]],o,v,wa,wb)
 	var native_a:=PackedVector3Array();var native_b:=PackedVector3Array()
 	var basis_a:=Basis(Vector3.DOWN,0.4*hi);var basis_b:=Basis(Vector3.UP,0.6*hi)
 	for p in ta:native_a.append(basis_a*p)
@@ -1664,7 +1676,9 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				temporal["a_id"]=int(impulse.a_id);temporal["b_id"]=int(impulse.b_id)
 				temporal["axis"]=str(impulse.axis)
 				report.temporal_reports.append(temporal)
-				print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal}))
+				print("HYPER30651_FULL_INTERVAL_PROBE "+JSON.stringify({"weather":"wet" if wet else "dry","report":temporal},"",true,true))
+				if int(full_mesh.get("unresolved",0))>0:
+					print("HYPER30651_SHORT_UNCERTAINTY "+JSON.stringify({"weather":"wet" if wet else "dry","index":int(report.impulses),"pairs":full_mesh.uncertain_pairs},"",true,true))
 				if not bool(temporal.get("valid",false)):report.valid=false
 				if not bool(full_mesh.get("valid",false)):
 					report.valid=false

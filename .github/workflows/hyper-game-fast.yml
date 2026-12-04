@@ -246,6 +246,83 @@ jobs:
               assert q["tested"] + q["seed_checks"] <= 100000
               assert q["tested"] == q["separated"] + q["witnesses"] + q["unresolved"]
               assert q["upper_s"] >= q["prism_lower_s"] - 0.000002
+          # Independent Decimal segment/plane witnesses, not SAT.
+          from decimal import Decimal as D, localcontext
+          def sub(a,b): return tuple(x-y for x,y in zip(a,b))
+          def add(a,b): return tuple(x+y for x,y in zip(a,b))
+          def mul(a,k): return tuple(x*k for x in a)
+          def dot(a,b): return sum(x*y for x,y in zip(a,b))
+          def cross(a,b): return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+          def sincos(x):
+              ss,cc=x,D(1)
+              st,ct=x,D(1)
+              for k in range(1,30):
+                  st *= -x*x/D((2*k)*(2*k+1))
+                  ct *= -x*x/D((2*k-1)*(2*k))
+                  ss+=st; cc+=ct
+              return ss,cc
+          def pose(m,t):
+              a,b=[],[]
+              for key,w,out in (("a","wa",a),("b","wb",b)):
+                  assert m[w][0] == m[w][2] == 0 and abs(m[w][1]*t) < 1
+                  sn,cs=sincos(m[w][1]*t)
+                  for x,y,z in m[key]:
+                      out.append((cs*x+sn*z,y,-sn*x+cs*z))
+              shift=add(m["offset"],mul(m["velocity"],t))
+              return a,[add(x,shift) for x in b]
+          def inside(p,t,n):
+              scale=dot(n,n)
+              if scale == 0: return False
+              return all(dot(cross(sub(t[(i+1)%3],t[i]),sub(p,t[i])),n)>scale*D("1e-16") for i in range(3))
+          def segment_face(a,b,t):
+              n=cross(sub(t[1],t[0]),sub(t[2],t[0]))
+              n2=dot(n,n)
+              if not n2: return False
+              d0,d1=dot(n,sub(a,t[0])),dot(n,sub(b,t[0]))
+              guard=n2.sqrt()*D("1e-14")
+              if not ((d0>guard and d1<-guard) or (d1>guard and d0<-guard)):
+                  return False
+              return inside(add(a,mul(sub(b,a),d0/(d0-d1))),t,n)
+          def intersection(a,b):
+              return any(segment_face(x[i],x[(i+1)%3],y) for x,y in ((a,b),(b,a)) for i in range(3))
+          def independent(m,t):
+              a,b=pose(m,t)
+              return intersection(a,b)
+          with localcontext() as ctx:
+              ctx.prec=60
+              flat=[(D(0),D(0),D(0)),(D(2),D(0),D(0)),(D(0),D(2),D(0))]
+              crossing=[(D("0.5"),D("0.5"),D(-1)),(D("0.5"),D("0.5"),D(1)),(D("1"),D("0.5"),D(1))]
+              assert intersection(flat,crossing) and intersection(crossing,flat)
+              assert not intersection(flat,[add(v,(D(3),D(0),D(0))) for v in crossing])
+              assert not intersection(flat,flat) # coplanar unknown, not separation
+              precise=[json.loads(line.split("HYPER30651_FULL_INTERVAL_PROBE ",1)[1],parse_float=D,parse_int=D) for line in (p/"run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
+              short=[json.loads(line.split("HYPER30651_SHORT_UNCERTAINTY ",1)[1],parse_float=D,parse_int=D) for line in (p/"run.log").read_text().splitlines() if line.startswith("HYPER30651_SHORT_UNCERTAINTY ")]
+              independent_rows=[]
+              uncertainty=[]
+              for q in precise:
+                  h=q["report"]; lo=h["lower_s"]; hi=h["upper_s"]
+                  assert len(h["uncertain_pairs"]) == h["unresolved"]
+                  deadline=min(D("0.2"),lo+D("0.000001999"))
+                  times=[hi]+[hi+(deadline-hi)*D(k)/D(32) for k in range(1,33)]
+                  found=next((t for t in times if independent(h["witness_motion"],t)),None)
+                  independent_rows.append({"weather":q["weather"],"index":int(h["index"]),"at_original_upper":found==hi,"independent_time_s":str(found) if found is not None else None,"original_upper_s":str(hi),"delay_s":str(found-hi) if found is not None else None,"native":h["native_witness"]})
+                  for u in h["uncertain_pairs"]:
+                      assert u["begin_s"]<=u["lower_s"]<=u["upper_s"]<=u["end_s"]
+                      samples=[u["lower_s"]+(u["upper_s"]-u["lower_s"])*D(k)/D(16) for k in range(17)]
+                      hits=[str(t) for t in samples if independent(u["motion"],t)]
+                      uncertainty.append({"scope":"full","weather":q["weather"],"index":int(h["index"]),"pair":[int(i) for i in u["pair"]],"nodes":int(u["nodes"]),"lower_s":str(u["lower_s"]),"upper_s":str(u["upper_s"]),"sampled_witnesses":hits})
+              for q in short:
+                  for u in q["pairs"]:
+                      samples=[u["lower_s"]+(u["upper_s"]-u["lower_s"])*D(k)/D(16) for k in range(17)]
+                      hits=[str(t) for t in samples if independent(u["motion"],t)]
+                      uncertainty.append({"scope":"short","weather":q["weather"],"index":int(q["index"]),"pair":[int(i) for i in u["pair"]],"nodes":int(u["nodes"]),"lower_s":str(u["lower_s"]),"upper_s":str(u["upper_s"]),"sampled_witnesses":hits})
+              report={"cases":len(independent_rows),"confirmed":sum(x["independent_time_s"] is not None for x in independent_rows),"exact_upper":sum(x["at_original_upper"] for x in independent_rows),"rows":independent_rows,"uncertainties":uncertainty}
+              (p/"decimal-forensics.json").write_text(json.dumps(report,indent=2)+"\n")
+              print("HYPER30651_DECIMAL_FORENSICS "+json.dumps(report))
+              assert len(independent_rows)==37
+              assert sum(u["scope"]=="full" for u in uncertainty)==7
+              assert sum(u["scope"]=="short" for u in uncertainty)==2
+              assert report["confirmed"]==37, "independent witness not reproduced within 2us"
           t = r["triangle_totals"]
           assert t["pass"] == 37 and t["component_pairs"] >= 37 and t["pairs"] > 0
           assert t["pairs"] == t["culled"] + t["tested"]
