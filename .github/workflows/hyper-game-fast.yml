@@ -140,6 +140,8 @@ jobs:
           echo "APEX_PREVIEW_CAPTURE_DIR=$GITHUB_WORKSPACE/ci-results/physical-preview" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/apex-component-exports"
           echo "APEX_COMPONENT_EXPORT_DIR=$RUNNER_TEMP/apex-component-exports" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/apex-temporal-exports"
+          echo "APEX_TEMPORAL_EXPORT_DIR=$RUNNER_TEMP/apex-temporal-exports" >> "$GITHUB_ENV"
       - name: Import game
         run: |
           godot --version
@@ -447,6 +449,54 @@ jobs:
           report["timings_us"]={k:sum(x[k] for x in rows) for k in ("flat_build_us","flat_query_us","multi_build_us","multi_query_us","refit_us")}
           (p/"component-native.json").write_text(json.dumps(report,indent=2)+"\n")
           print("APEX_REAL_COMPONENT_PARITY "+json.dumps(dict(status="PASS",**t,timings_us=report["timings_us"])))
+          PY
+      - name: Native flat temporal CCD parity on all original full intervals
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/temporal.cpp -o "$RUNNER_TEMP/apex-temporal" > ci-results/physical-preview/temporal-native-compile.log 2>&1 || { cat ci-results/physical-preview/temporal-native-compile.log; exit 1; }
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          p=Path("ci-results/physical-preview")
+          d=Path(os.environ["APEX_TEMPORAL_EXPORT_DIR"])
+          expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          files=sorted(d.glob("*.bin"))
+          assert {f.name for f in files}=={f"{w}_{i:02d}.bin" for w,i in expected}
+          lines=(p/"run.log").read_text().splitlines()
+          exports=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("HYPER30651_TEMPORAL_EXPORT ")]
+          assert len(exports)==37 and {(x["weather"],x["index"]) for x in exports}==expected and all(x["triangles"]==57856 for x in exports)
+          refs=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
+          assert len(refs)==37
+          by_key={(x["weather"],x["report"]["index"]):x["report"] for x in refs}
+          assert set(by_key)==expected
+          corpus=[]
+          for f in files:
+              with f.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              corpus.append(dict(name=f.name,bytes=f.stat().st_size,sha256=digest))
+          (p/"temporal-native-corpus.json").write_text(json.dumps(corpus,indent=2)+"\n")
+          with (p/"temporal-native.log").open("w") as log:
+              proc=subprocess.run([str(Path(os.environ["RUNNER_TEMP"])/"apex-temporal"),*map(str,files)],stdout=log,stderr=subprocess.STDOUT,timeout=180)
+          text=(p/"temporal-native.log").read_text()
+          print(text,end="")
+          proc.check_returncode()
+          rows=[json.loads(x.split(" ",1)[1]) for x in text.splitlines() if x.startswith("APEX_NATIVE_TEMPORAL_CASE ")]
+          assert len(rows)==37 and {(x["weather"],x["index"]) for x in rows}==expected
+          fields=("status","lower_s","upper_s","legacy_lower_s","witness_pair","witness_gap","total","excluded","tested","separated","unresolved","legacy_unresolved","refined_separated","refinement_nodes","witnesses","node_visits","seed_checks","seed_valid","degenerate_tested")
+          raw_fields=("pair","begin_s","end_s","lower_s","upper_s","nodes","applied")
+          for x in rows:
+              r=by_key[(x["weather"],x["index"])]
+              assert r["valid"] and x["status"]=="CONTACT_BRACKET"
+              for key in fields:
+                  assert x[key]==r[key],(x["weather"],x["index"],key,x[key],r[key])
+              assert len(x["uncertain_pairs"])==len(r["uncertain_pairs"])
+              for u,v in zip(x["uncertain_pairs"],r["uncertain_pairs"]):
+                  assert all(u[k]==v[k] for k in raw_fields),(x["weather"],x["index"],u,v)
+                  assert u["refinement_nodes"]==v["refinement"].get("nodes",0) and u["applied"]
+          totals={k:sum(x[k] for x in rows) for k in ("total","excluded","tested","unresolved","legacy_unresolved","refined_separated","refinement_nodes","witnesses","seed_checks","degenerate_tested","build_us","query_us")}
+          assert all(totals[k]==v for k,v in dict(total=30962679808,excluded=30962504514,tested=175294,unresolved=0,legacy_unresolved=7,refined_separated=7,refinement_nodes=249,witnesses=249,seed_checks=33,degenerate_tested=0).items())
+          result=dict(status="PASS",cases=37,matched=37,fields=len(fields),scope="original full counterfactual interval, flat partition, no live authority",totals=totals,rows=rows,corpus=corpus)
+          (p/"temporal-native-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("APEX_NATIVE_TEMPORAL_PARITY "+json.dumps(dict(status="PASS",cases=37,matched=37,fields=len(fields),**totals)))
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

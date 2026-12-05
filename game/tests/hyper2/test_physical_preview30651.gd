@@ -1342,6 +1342,56 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 
 # Full 200ms search on every original-mesh event (dry and wet).
 # Same counterfactual translation and yaw; not the live race motion.
+# Export the same original 200ms counterfactual geometry and the existing
+# flat ID partition. Bounds are NOT exported or trusted by the native solver.
+func flatten_temporal_topology(node:Dictionary,rows:Array)->int:
+	var index:int=rows.size()
+	rows.append([])
+	var left:int=0;var right:int=0
+	if not node.has("ids"):
+		left=flatten_temporal_topology(node.left,rows)+1
+		right=flatten_temporal_topology(node.right,rows)+1
+	rows[index]=[node.count,left,right,node.get("ids",[])]
+	return index
+
+func write_temporal_topology(out:FileAccess,node:Dictionary)->void:
+	var rows:Array=[]
+	flatten_temporal_topology(node,rows)
+	var data:=PackedFloat64Array([float(rows.size())])
+	for row in rows:
+		for x in [row[0],row[1],row[2],row[3].size()]:data.append(float(x))
+		for id in row[3]:data.append(float(id))
+	out.store_buffer(data.to_byte_array())
+
+func write_temporal_mesh(out:FileAccess,triangles:Array)->void:
+	var data:=PackedFloat64Array([float(triangles.size())])
+	for tri in triangles:
+		for p in tri:
+			data.append(p.x);data.append(p.y);data.append(p.z)
+	out.store_buffer(data.to_byte_array())
+
+func export_temporal_window(aa:Dictionary,bb:Dictionary,o:Vector3,v:Vector3,wa:Vector3,wb:Vector3,seed:Array)->bool:
+	var dir:String=OS.get_environment("APEX_TEMPORAL_EXPORT_DIR")
+	if dir.is_empty():return true
+	if full_mesh_topologies.size()!=2 or native_component_index<1 or native_component_index>19 or (not seed.is_empty() and seed.size()!=2):return false
+	var weather:String="wet" if native_component_weather==1 else "dry"
+	var path:String="%s/%s_%02d.bin" % [dir,weather,native_component_index]
+	if FileAccess.file_exists(path):return false
+	var out:=FileAccess.open(path,FileAccess.WRITE)
+	if out==null:return false
+	for x in [3065103,native_component_weather,native_component_index,0.2]:out.store_double(float(x))
+	for p in [o,v,Vector3.ZERO,wa,wb]:
+		out.store_double(p.x);out.store_double(p.y);out.store_double(p.z)
+	out.store_double(0.0 if seed.is_empty() else float(seed[0]+1))
+	out.store_double(0.0 if seed.is_empty() else float(seed[1]+1))
+	write_temporal_mesh(out,aa.triangles);write_temporal_mesh(out,bb.triangles)
+	write_temporal_topology(out,full_mesh_topologies[0]);write_temporal_topology(out,full_mesh_topologies[1])
+	out.flush()
+	var ok:bool=out.get_error()==OK
+	out.close()
+	if ok:print("HYPER30651_TEMPORAL_EXPORT "+JSON.stringify({"weather":weather,"index":native_component_index,"triangles":aa.triangles.size()+bb.triangles.size()}))
+	return ok
+
 func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Dictionary:
 	var ha:Dictionary=vertex_hull(a);var hb:Dictionary=vertex_hull(b)
 	if ha.is_empty() or hb.is_empty() or not bool(prism.get("valid",false)):return {"valid":false,"status":"INVALID_INVENTORY"}
@@ -1355,6 +1405,7 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var offset:Vector2=bc-ac;var velocity:Vector2=-offset/0.2
 	var o:=Vector3(offset.x,0,offset.y);var v:=Vector3(velocity.x,0,velocity.y)
 	var wa:=Vector3(0,-0.4,0);var wb:=Vector3(0,0.6,0)
+	if not export_temporal_window(aa,bb,o,v,wa,wb,seed_pair):return {"valid":false,"status":"TEMPORAL_EXPORT_FAILURE"}
 	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
 	# Paired comparison on identical input, same runner, same topology.
 	# Alternate order to reduce systematic warm-cache timing bias.

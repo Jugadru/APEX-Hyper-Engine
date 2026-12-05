@@ -19,3 +19,5 @@ Sequence: native refit, multilevel hierarchy, integrated temporal CCD/refinement
 B2B3C3B2: isolated two-level component hierarchy candidate, fixed IDs and selective transaction staging. Compare with homologated flat BVH before exporting actual component motions; no external dependency adopted. Query performance not yet consistently better; retain flat reference. Next: real-component mapping and conservative swept bounds before temporal integration. No changes to the existing gates.
 
 B2B3C3B2A: export original short-window snapshots and check native component grouping and swept boxes against Godot and flat BVH for all 37 events. Separate from live motion or full temporal CCD; no external dependency or asset alteration. Preserve all frozen witnesses and previous gates.
+
+B2B3C3C1A: flat native temporal scheduler exact-order comparison with existing partition. Before temporal multilevel scheduling, preserve original contacts and provenance, handle degenerate narrow-phase fail closed. No live activation or external dependency.

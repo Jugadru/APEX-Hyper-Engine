@@ -1,8 +1,10 @@
 // Isolated continuous triangle surface search, preserving reference semantics.
 // Reuse the previously homologated SAT math without changing its executable.
+#ifndef APEX_CCD_USE_EXISTING_KERNEL
 #define main apex_sat_sample_main
 #include "kernel.cpp"
 #undef main
+#endif
 #include <map>
 struct SweepRow {Row motion;double duration,begin;};
 enum Status {INVALID=0,DEGENERATE_OR_INVALID=1,UNRESOLVED=2,NO_CONTACT=3,CONTACT_BRACKET=4};
@@ -49,6 +51,7 @@ Hit sweep(const SweepRow& input){
  return {NO_CONTACT,duration,duration,0,nodes};
 }
 bool equal(const Hit& a,const Hit& b){return a.status==b.status&&a.lo==b.lo&&a.hi==b.hi&&a.witness==b.witness&&a.nodes==b.nodes;}
+#ifndef APEX_CCD_NO_MAIN
 int main(int argc,char** argv){
  if(argc!=2||sizeof(double)!=8||!std::numeric_limits<double>::is_iec559)return 2;
  std::uint16_t endian=1;if(*reinterpret_cast<unsigned char*>(&endian)!=1)return 2;
@@ -73,3 +76,5 @@ int main(int argc,char** argv){
  for(int trial=0;trial<5;++trial){auto start=std::chrono::steady_clock::now();for(const auto& q:inputs){Hit h=sweep(q);checksum+=static_cast<unsigned>(h.status)+h.nodes;}auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();if(trial)std::cout<<",";std::cout<<us;}
  std::cout<<"],\"checksum\":"<<checksum<<"}\n";return passed==inputs.size()?0:1;
 }
+
+#endif
