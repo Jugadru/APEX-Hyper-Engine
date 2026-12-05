@@ -16,6 +16,8 @@ const AngularTriangle=preload("res://experimental/hyper2/contact_triangle_angula
 # Stable triangle ID partition only; current bounds always refitted.
 var full_mesh_topologies:Array=[]
 var full_mesh_perf_index:int=0
+var native_component_weather:int=0
+var native_component_index:int=0
 func _initialize()->void:call_deferred("run")
 # Compare the same simulated instant at three real playback rates.
 # Checkpoints are binary-round-tripped independently of the viewport.
@@ -1217,6 +1219,47 @@ func forensic_pair(ta:PackedVector3Array,tb:PackedVector3Array,o:Vector3,v:Vecto
 	for p in tb:b.append(AngularTriangle.vec(p))
 	return {"a":a,"b":b,"offset":AngularTriangle.vec(o),"velocity":AngularTriangle.vec(v),"wa":AngularTriangle.vec(wa),"wb":AngularTriangle.vec(wb)}
 
+# Audit-only binary64 export of the existing short-window geometry.
+# Component ranges follow the original get_faces() order; no vertex welding.
+func export_component_mesh(out:FileAccess,m:Dictionary,boxes:Array)->void:
+	var data:=PackedFloat64Array([float(m.parts),float(m.triangles.size()),float(m.vertices),float(m.degenerate)])
+	for n in m.counts:data.append(float(n))
+	for tri in m.triangles:
+		for p in tri:
+			data.append(p.x);data.append(p.y);data.append(p.z)
+	for box in boxes:
+		for x in box:data.append(float(x))
+	out.store_buffer(data.to_byte_array())
+
+func export_component_window(aa:Dictionary,bb:Dictionary,o:Vector3,v:Vector3,wa:Vector3,wb:Vector3,horizon:float,pairs:Array)->bool:
+	var dir:String=OS.get_environment("APEX_COMPONENT_EXPORT_DIR")
+	if dir.is_empty():return true
+	if native_component_index<1 or native_component_index>19:return false
+	var weather:String="wet" if native_component_weather==1 else "dry"
+	var path:String="%s/%s_%02d.bin" % [dir,weather,native_component_index]
+	if FileAccess.file_exists(path):return false
+	var pa:Dictionary=TriangleBVH.prepare_mesh(aa.triangles,true)
+	var pb:Dictionary=TriangleBVH.prepare_mesh(bb.triangles,true)
+	if pa.is_empty() or pb.is_empty():return false
+	var zero:Array=[0.0,0.0,0.0]
+	var ba:Array=TriangleBVH.swept_boxes(pa.points,zero,zero,zero,AngularTriangle.vec(wa),horizon)
+	var bc:Array=TriangleBVH.swept_boxes(pb.points,AngularTriangle.vec(o),AngularTriangle.vec(v),zero,AngularTriangle.vec(wb),horizon)
+	if ba.size()!=aa.triangles.size() or bc.size()!=bb.triangles.size():return false
+	var out:=FileAccess.open(path,FileAccess.WRITE)
+	if out==null:return false
+	for x in [3065102,native_component_weather,native_component_index,horizon]:out.store_double(float(x))
+	for p in [o,v,Vector3.ZERO,wa,wb]:
+		out.store_double(p.x);out.store_double(p.y);out.store_double(p.z)
+	export_component_mesh(out,aa,ba);export_component_mesh(out,bb,bc)
+	out.store_double(pairs.size())
+	for pair in pairs:
+		out.store_double(pair.x);out.store_double(pair.y)
+	out.flush()
+	var ok:bool=out.get_error()==OK
+	out.close()
+	if ok:print("HYPER30651_COMPONENT_EXPORT "+JSON.stringify({"weather":weather,"index":native_component_index,"parts":int(aa.parts)+int(bb.parts),"triangles":aa.triangles.size()+bb.triangles.size(),"degenerate":int(aa.degenerate)+int(bb.degenerate),"candidates":pairs.size()}))
+	return ok
+
 func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vector2,prism:Dictionary)->Dictionary:
 	var report:Dictionary={"valid":false,"status":"INVALID","parts":0,"vertices":0,"triangles":0,"degenerate":0,"degenerate_pairs":0,"degenerate_culled":0,"degenerate_candidates":0,"degenerate_separated":0,"degenerate_unresolved":0,"pairs":0,"culled":0,"candidates":0,"separated":0,"witnesses":0,"unresolved":0,"native_initial":0,"native_contradictions":0,"nodes":0,"build_us":0,"query_us":0,"narrow_us":0,"box_us":0,"tree_us":0,"reused":0,"matched":0,"reference_tree_us":0,"reference_query_us":0,"window_s":0.0,"max_pair_bracket_s":0.0,"legacy_unresolved":0,"refined_separated":0,"refinement_nodes":0,"uncertain_pairs":[]}
 	if not bool(prism.get("valid",false)) or prism.get("first_hits",[]).is_empty():return report
@@ -1247,6 +1290,8 @@ func full_mesh_window_audit(a:Node3D,b:Node3D,origin:Vector2,ac:Vector2,bc:Vecto
 	var h:Dictionary=TriangleBVH.candidates(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,horizon,4,100000,true,full_mesh_topologies,true)
 	report.status=h.status
 	if h.status!="COMPLETE":return report
+	if not export_component_window(aa,bb,o,v,wa,wb,horizon,h.pairs):
+		report.status="COMPONENT_EXPORT_FAILURE";return report
 	report.culled=h.culled;report.candidates=h.pairs.size()
 	report.nodes=h.node_visits;report.build_us=h.build_us;report.query_us=h.query_us
 	for key in ["box_us","tree_us","reference_tree_us","reference_query_us"]:report[key]=int(h[key])
@@ -1643,6 +1688,8 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 				var model_b:Node3D=view.track_3d.live_cars.get(int(impulse.b_id))
 				if not is_instance_valid(model_a) or not is_instance_valid(model_b):
 					report.valid=false;continue
+				native_component_weather=1 if wet else 0
+				native_component_index=int(report.impulses)+1
 				var measured:Dictionary=hull_gap_report(model_a,model_b)
 				if measured.is_empty():report.valid=false;continue
 				report.impulses+=1

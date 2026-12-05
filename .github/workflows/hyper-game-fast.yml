@@ -138,6 +138,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/hyper-preview-graphics" "$GITHUB_WORKSPACE/ci-results/physical-preview"
           echo "XDG_DATA_HOME=$RUNNER_TEMP/hyper-preview-graphics" >> "$GITHUB_ENV"
           echo "APEX_PREVIEW_CAPTURE_DIR=$GITHUB_WORKSPACE/ci-results/physical-preview" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/apex-component-exports"
+          echo "APEX_COMPONENT_EXPORT_DIR=$RUNNER_TEMP/apex-component-exports" >> "$GITHUB_ENV"
       - name: Import game
         run: |
           godot --version
@@ -401,6 +403,50 @@ jobs:
           (p/"refinement-forensics.json").write_text(json.dumps(summary,indent=2)+"\n")
           print("HYPER30651_REFINEMENT_FORENSICS "+json.dumps(summary))
           assert len(results)==len(proofs)==9 and summary["resolved"]==9
+          PY
+      - name: Native component mapping on all original short-window meshes
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/real_components.cpp -o "$RUNNER_TEMP/apex-real-components" > ci-results/physical-preview/component-compile.log 2>&1 || { cat ci-results/physical-preview/component-compile.log; exit 1; }
+          python3 - <<'PY'
+          import hashlib, json, os, statistics, subprocess
+          from pathlib import Path
+          p=Path("ci-results/physical-preview")
+          d=Path(os.environ["APEX_COMPONENT_EXPORT_DIR"])
+          expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          files=sorted(d.glob("*.bin"))
+          assert {f.name for f in files}=={f"{w}_{i:02d}.bin" for w,i in expected}
+          exports=[json.loads(s.split(" ",1)[1]) for s in (p/"run.log").read_text().splitlines() if s.startswith("HYPER30651_COMPONENT_EXPORT ")]
+          assert len(exports)==37 and {(x["weather"],x["index"]) for x in exports}==expected
+          by_key={(x["weather"],x["index"]):x for x in exports}
+          assert all(x["parts"]==196 and x["triangles"]==57856 and x["degenerate"]==576 for x in exports)
+          corpus=[]
+          for f in files:
+              w,i=f.stem.split("_");r=by_key[(w,int(i))]
+              assert f.stat().st_size==(19+2*(4+98+28928*15)+1+2*r["candidates"])*8
+              with f.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              corpus.append({"name":f.name,"bytes":f.stat().st_size,"sha256":digest})
+          (p/"component-corpus.json").write_text(json.dumps(corpus,indent=2)+"\n")
+          with (p/"component-native.log").open("w") as log:
+              proc=subprocess.run([str(Path(os.environ["RUNNER_TEMP"])/"apex-real-components"),*map(str,files)],stdout=log,stderr=subprocess.STDOUT,timeout=120)
+          text=(p/"component-native.log").read_text()
+          print(text,end="")
+          proc.check_returncode()
+          rows=[json.loads(s.split(" ",1)[1]) for s in text.splitlines() if s.startswith("APEX_REAL_COMPONENT_CASE ")]
+          totals=[json.loads(s.split(" ",1)[1]) for s in text.splitlines() if s.startswith("APEX_REAL_COMPONENT_TOTALS ")]
+          assert len(rows)==37 and {(x["weather"],x["index"]) for x in rows}==expected and len(totals)==1
+          t=totals[0]
+          assert t==dict(cases=37,refits=36,bounds_equal=2140672,total=30962679808,culled=30962628854,candidates=50954,degenerate_candidates=0)
+          assert sum(x["refit"] for x in rows)==36
+          for r in rows:
+              e=by_key[(r["weather"],r["index"])]
+              assert all(r[k]==e[k] for k in ("parts","triangles","degenerate","candidates"))
+              assert r["bounds_equal"]==57856 and r["total"]==836829184 and r["culled"]+r["candidates"]==r["total"]
+              assert r["degenerate_candidates"]==0 and r["changed"]+r["reused"]==(196 if r["refit"] else 0)
+          report=dict(status="PASS",scope="original rendered mesh snapshots and existing counterfactual short window, not live race motion or native full temporal search",totals=t,rows=rows,corpus=corpus)
+          report["timings_us"]={k:sum(x[k] for x in rows) for k in ("flat_build_us","flat_query_us","multi_build_us","multi_query_us","refit_us")}
+          (p/"component-native.json").write_text(json.dumps(report,indent=2)+"\n")
+          print("APEX_REAL_COMPONENT_PARITY "+json.dumps(dict(status="PASS",**t,timings_us=report["timings_us"])))
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
