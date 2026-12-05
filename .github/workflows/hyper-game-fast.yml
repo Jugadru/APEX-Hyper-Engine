@@ -429,7 +429,7 @@ jobs:
           version: '4.7.2'
           use-dotnet: false
       - name: Standalone C++17 SAT parity against actual Godot module
-        run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat
+        run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat --ccd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -41,6 +41,7 @@ def main():
     p.add_argument("--reference", type=Path, default=MODULE)
     p.add_argument("--refine", type=Path)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--ccd", action="store_true")
     a = p.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -80,6 +81,36 @@ def main():
         result["speedup"]=result["median_gdscript_us"]/max(1,result["median_cpp_us"])
         (out/"result.json").write_text(json.dumps(result,indent=2)+"\n")
         print("APEX_NATIVE_SAT_PARITY "+json.dumps(result))
+        if a.ccd:
+            run_ccd(a, d, out, env, godot_version, compiler, source)
+
+
+def run_ccd(a, d, out, env, godot_version, compiler, source):
+    shutil.copyfile(HERE/"ccd_export.gd", d/"ccd_export.gd")
+    shutil.copyfile(HERE/"ccd_motion.json", d/"ccd_motion.json")
+    g = record(run([a.godot,"--headless","--path",d,"--script","res://ccd_export.gd"],
+                   out/"ccd-godot.log",180,env),"APEX_GODOT_CCD ")
+    corpus=d/"ccd.bin"
+    if g["fixed"]!=42 or g["random"]!=256 or g["historical"]!=44 or g["rows"]!=342:
+        raise RuntimeError("CCD corpus inventory mismatch")
+    if corpus.stat().st_size != 342*40*8:
+        raise RuntimeError("CCD binary size mismatch")
+    run([a.cxx,*FLAGS,HERE/"ccd.cpp","-o",d/"ccd"],out/"ccd-compile.log",60)
+    c=record(run([d/"ccd",corpus],out/"ccd-cpp.log",30),"APEX_CPP_CCD ")
+    if not (g["rows"]==c["rows"]==c["matched"]==342 and
+            g["statuses"]==c["statuses"] and all(n>0 for n in g["statuses"]) and
+            g["nodes"]==c["nodes"] and g["checksum"]==c["checksum"] and
+            len(g["times_us"])==len(c["times_us"])==5):
+        raise RuntimeError("Native CCD parity gate failed")
+    result={"status":"PASS","scope":"isolated triangle CCD; not full-mesh BVH or game integration",
+            "godot_version":godot_version,"compiler":compiler,"flags":FLAGS,
+            "reference_sha256":hashlib.sha256(source).hexdigest(),
+            "corpus_sha256":hashlib.sha256(corpus.read_bytes()).hexdigest(),
+            "gdscript":g,"cpp":c,"median_gdscript_us":statistics.median(g["times_us"]),
+            "median_cpp_us":statistics.median(c["times_us"])}
+    result["speedup"]=result["median_gdscript_us"]/max(1,result["median_cpp_us"])
+    (out/"ccd-result.json").write_text(json.dumps(result,indent=2)+"\n")
+    print("APEX_NATIVE_CCD_PARITY "+json.dumps(result))
 
 if __name__ == "__main__":
     main()
