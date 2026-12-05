@@ -525,7 +525,7 @@ jobs:
           version: '4.7.2'
           use-dotnet: false
       - name: Standalone C++17 SAT parity against actual Godot module
-        run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat --ccd --bvh --refit-bvh
+        run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat --ccd --bvh --refit-bvh --degenerate
       - name: Native component hierarchy and selective refit parity
         run: |
           set -euo pipefail

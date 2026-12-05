@@ -8,6 +8,7 @@
 #define APEX_CCD_NO_MAIN
 namespace ccd {
 #include "ccd.cpp"
+#include "degenerate.hpp"
 }
 namespace temporal {
 constexpr double eps=1e-7;
@@ -70,10 +71,10 @@ double lower_bound(const Box& a,const Box& b,V o,V vlo,V vhi,V aa,V ab,double du
 struct Item{double lower;int a,b;std::uint64_t count;bool leaf;};
 void push(std::vector<Item>& h,Item x){h.push_back(x);std::size_t i=h.size()-1;while(i>0){auto p=(i-1)/2;if(h[p].lower<=x.lower)break;h[i]=h[p];i=p;}h[i]=x;}
 Item pop(std::vector<Item>& h){Item out=h[0],last=h.back();h.pop_back();if(h.empty())return out;std::size_t i=0;while(2*i+1<h.size()){auto c=2*i+1;if(c+1<h.size()&&h[c+1].lower<h[c].lower)++c;if(last.lower<=h[c].lower)break;h[i]=h[c];i=c;}h[i]=last;return out;}
-struct Uncertainty{int a,b;double begin,end;ccd::Hit hit;Refinement refined;};
+struct Uncertainty{int a,b;double begin,end;ccd::Hit hit;Refinement refined;bool degenerate,applied;};
 struct Outcome{
  std::string status="INVALID";double lo=0,hi=0,legacy=0,gap=0;
- std::uint64_t total=0,excluded=0,tested=0,visits=0,separated=0,unresolved=0,witnesses=0,refined=0,refinement_nodes=0;
+ std::uint64_t total=0,excluded=0,tested=0,visits=0,separated=0,unresolved=0,witnesses=0,refined=0,refinement_nodes=0,degenerate_tested=0;
  int seed_checks=0;bool seed_valid=false;Pair witness{-1,-1};std::vector<Uncertainty> raw;
  long long build_us=0,query_us=0;
 };
@@ -109,12 +110,12 @@ Outcome search(const Input& q,const std::vector<Node>& topology_a,const std::vec
   if(item.leaf){
    if(r.tested+static_cast<unsigned>(r.seed_checks)>=static_cast<unsigned>(q.limit)){r.status="BUDGET_EXCEEDED";return r;}
    auto m=motion(i,j);
-   // No silent removal of degenerate faces. This candidate stops if one reaches narrow phase.
-   if(!ccd::valid_triangle(m.a)||!ccd::valid_triangle(m.b)){r.status="UNSUPPORTED_DEGENERATE";return r;}
-   auto h=ccd::sweep({m,best,lower});++r.tested;
+   bool bad=!ccd::valid_triangle(m.a)||!ccd::valid_triangle(m.b);
+   if(bad)++r.degenerate_tested;
+   auto h=bad?ccd::sweep_degenerate({m,best,lower}):ccd::sweep({m,best,lower});++r.tested;
    if(h.status==ccd::NO_CONTACT)++r.separated;
-   else if(h.status==ccd::UNRESOLVED){legacy=std::min(legacy,h.lo);auto re=refine(m,best);r.refinement_nodes+=re.nodes;r.raw.push_back({i,j,lower,best,h,re});
-    if(re.separated){++r.separated;++r.refined;}else{++r.unresolved;earliest=std::min(earliest,h.lo);}}
+   else if(h.status==ccd::UNRESOLVED){legacy=std::min(legacy,h.lo);auto re=refine(m,best);bool applied=!bad&&re.separated;r.refinement_nodes+=re.nodes;r.raw.push_back({i,j,lower,best,h,re,bad,applied});
+    if(applied){++r.separated;++r.refined;}else{++r.unresolved;earliest=std::min(earliest,h.lo);}}
    else if(h.status==ccd::CONTACT_BRACKET){++r.witnesses;earliest=std::min(earliest,h.lo);legacy=std::min(legacy,h.lo);if(r.witness.first<0||h.hi<best){best=h.hi;r.witness={i,j};}}
    else{r.status="NARROW_INVALID";return r;}
    continue;
@@ -140,10 +141,11 @@ std::vector<Node> read_topology(std::ifstream& f,std::size_t faces){
  return out;
 }
 void print_case(const temporal::Outcome& r,int weather,int index){
- std::cout<<std::setprecision(17)<<"APEX_NATIVE_TEMPORAL_CASE {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"status\":\""<<r.status<<"\",\"lower_s\":"<<r.lo<<",\"upper_s\":"<<r.hi<<",\"legacy_lower_s\":"<<r.legacy<<",\"witness_pair\":["<<r.witness.first<<","<<r.witness.second<<"],\"witness_gap\":"<<r.gap<<",\"total\":"<<r.total<<",\"excluded\":"<<r.excluded<<",\"tested\":"<<r.tested<<",\"separated\":"<<r.separated<<",\"unresolved\":"<<r.unresolved<<",\"legacy_unresolved\":"<<r.raw.size()<<",\"refined_separated\":"<<r.refined<<",\"refinement_nodes\":"<<r.refinement_nodes<<",\"witnesses\":"<<r.witnesses<<",\"node_visits\":"<<r.visits<<",\"seed_checks\":"<<r.seed_checks<<",\"seed_valid\":"<<(r.seed_valid?"true":"false")<<",\"degenerate_tested\":0,\"build_us\":"<<r.build_us<<",\"query_us\":"<<r.query_us<<",\"uncertain_pairs\":[";
- for(std::size_t i=0;i<r.raw.size();++i){auto& u=r.raw[i];if(i)std::cout<<",";std::cout<<"{\"pair\":["<<u.a<<","<<u.b<<"],\"begin_s\":"<<u.begin<<",\"end_s\":"<<u.end<<",\"lower_s\":"<<u.hit.lo<<",\"upper_s\":"<<u.hit.hi<<",\"nodes\":"<<u.hit.nodes<<",\"applied\":"<<(u.refined.separated?"true":"false")<<",\"refinement_nodes\":"<<u.refined.nodes<<"}";}
+ std::cout<<std::setprecision(17)<<"APEX_NATIVE_TEMPORAL_CASE {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"status\":\""<<r.status<<"\",\"lower_s\":"<<r.lo<<",\"upper_s\":"<<r.hi<<",\"legacy_lower_s\":"<<r.legacy<<",\"witness_pair\":["<<r.witness.first<<","<<r.witness.second<<"],\"witness_gap\":"<<r.gap<<",\"total\":"<<r.total<<",\"excluded\":"<<r.excluded<<",\"tested\":"<<r.tested<<",\"separated\":"<<r.separated<<",\"unresolved\":"<<r.unresolved<<",\"legacy_unresolved\":"<<r.raw.size()<<",\"refined_separated\":"<<r.refined<<",\"refinement_nodes\":"<<r.refinement_nodes<<",\"witnesses\":"<<r.witnesses<<",\"node_visits\":"<<r.visits<<",\"seed_checks\":"<<r.seed_checks<<",\"seed_valid\":"<<(r.seed_valid?"true":"false")<<",\"degenerate_tested\":"<<r.degenerate_tested<<",\"build_us\":"<<r.build_us<<",\"query_us\":"<<r.query_us<<",\"uncertain_pairs\":[";
+ for(std::size_t i=0;i<r.raw.size();++i){auto& u=r.raw[i];if(i)std::cout<<",";std::cout<<"{\"pair\":["<<u.a<<","<<u.b<<"],\"begin_s\":"<<u.begin<<",\"end_s\":"<<u.end<<",\"lower_s\":"<<u.hit.lo<<",\"upper_s\":"<<u.hit.hi<<",\"nodes\":"<<u.hit.nodes<<",\"degenerate\":"<<(u.degenerate?"true":"false")<<",\"applied\":"<<(u.applied?"true":"false")<<",\"refinement_nodes\":"<<u.refined.nodes<<"}";}
  std::cout<<"]}\n";
 }
+#ifndef APEX_TEMPORAL_NO_MAIN
 int main(int argc,char** argv){try{
  require(argc>=2&&argc<=38&&sizeof(double)==8&&std::numeric_limits<double>::is_iec559,"invocation");
  std::uint16_t endian=1;require(*reinterpret_cast<unsigned char*>(&endian)==1,"endian");
@@ -158,3 +160,5 @@ int main(int argc,char** argv){try{
  }
  return 0;
  }catch(const std::exception& e){std::cerr<<"temporal replay failed: "<<e.what()<<"\n";return 1;}}
+
+#endif

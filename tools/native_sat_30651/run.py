@@ -44,6 +44,7 @@ def main():
     p.add_argument("--ccd", action="store_true")
     p.add_argument("--bvh", action="store_true")
     p.add_argument("--refit-bvh", action="store_true")
+    p.add_argument("--degenerate", action="store_true")
     a = p.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -89,6 +90,8 @@ def main():
             run_bvh(a, d, out, env, godot_version, compiler, source)
         if a.refit_bvh:
             run_refit(a, d, out, env, godot_version, compiler, source)
+        if a.degenerate:
+            run_degenerate(a, d, out, env, godot_version, compiler, source)
 
 
 def run_ccd(a, d, out, env, godot_version, compiler, source):
@@ -175,6 +178,57 @@ def run_refit(a, d, out, env, godot_version, compiler, source):
     result["speedup"]=result["median_rebuild_us"]/max(1,result["median_refit_us"])
     (out/"refit-result.json").write_text(json.dumps(result,indent=2)+"\n")
     print("APEX_NATIVE_REFIT_PARITY "+json.dumps(result))
+
+def run_degenerate(a, d, out, env, godot_version, compiler, source):
+    target=d/"experimental/hyper2"
+    target.mkdir(parents=True,exist_ok=True)
+    (target/MODULE.name).write_bytes(source)
+    shutil.copyfile(a.refine or REFINE,target/REFINE.name)
+    bvh_source=MODULE.with_name("contact_triangle_bvh_30651.gd")
+    shutil.copyfile(bvh_source,target/bvh_source.name)
+    shutil.copyfile(HERE/"degenerate_export.gd",d/"degenerate_export.gd")
+    gt=run([a.godot,"--headless","--path",d,"--script","res://degenerate_export.gd"],out/"degenerate-godot.log",120,env)
+    g=record(gt,"APEX_GODOT_DEGENERATE_PAIRS ")
+    pair=d/"degenerate-pairs.bin"
+    meshes=d/"degenerate-meshes.bin"
+    if pair.stat().st_size!=148*40*8 or not(g["rows"]==148 and g["fixed"]==14 and g["random"]==128 and g["invalid"]==6):
+        raise RuntimeError("Degenerate corpus inventory mismatch")
+    run([a.cxx,*FLAGS,HERE/"degenerate_test.cpp","-o",d/"degenerate"],out/"degenerate-compile.log",60)
+    ct=run([d/"degenerate",pair,meshes],out/"degenerate-cpp.log",60)
+    c=record(ct,"APEX_NATIVE_DEGENERATE_PAIRS ")
+    if not(g["rows"]==c["rows"]==c["matched"]==148 and g["statuses"]==c["statuses"] and
+           g["statuses"][:2]==[5,1] and all(x>0 for x in g["statuses"][2:4]) and
+           g["statuses"][4]==0 and g["nodes"]==c["nodes"]):
+        raise RuntimeError("Degenerate pair parity failed")
+    refs=[json.loads(x.split(" ",1)[1]) for x in gt.splitlines() if x.startswith("APEX_GODOT_DEGENERATE_MESH ")]
+    rows=[json.loads(x.split(" ",1)[1]) for x in ct.splitlines() if x.startswith("APEX_NATIVE_TEMPORAL_CASE ")]
+    assert len(refs)==len(rows)==144 and [x["index"] for x in refs]==[x["index"] for x in rows]==list(range(1,145))
+    fields=("status","lower_s","upper_s","legacy_lower_s","witness_pair","total","excluded","tested","separated","unresolved","legacy_unresolved","refined_separated","refinement_nodes","witnesses","node_visits","seed_checks","seed_valid","degenerate_tested")
+    raw_fields=("pair","begin_s","end_s","lower_s","upper_s","nodes","applied","degenerate")
+    for x,r in zip(rows,refs):
+        for key in fields:
+            assert x[key]==r[key],(x["index"],key,x[key],r[key])
+        assert len(x["uncertain_pairs"])==len(r["uncertain_pairs"])
+        for u,v in zip(x["uncertain_pairs"],r["uncertain_pairs"]):
+            assert all(u[k]==v[k] for k in raw_fields),(x["index"],u,v)
+            ref=v["refinement"]
+            assert u["refinement_nodes"]==(ref["nodes"] if ref["status"]=="NO_CONTACT" else ref.get("refinement_nodes",0))
+            assert not(u["degenerate"] and u["applied"])
+        assert x["excluded"]+x["tested"]==x["total"]
+        assert x["separated"]+x["unresolved"]+x["witnesses"]==x["tested"]
+    assert sum(x["degenerate_tested"] for x in rows)>0
+    assert rows[2]["status"]=="UNRESOLVED" and rows[2]["witnesses"]==0
+    assert rows[5]["status"]=="UNRESOLVED" and rows[5]["refined_separated"]==0
+    assert rows[-2]["status"]==rows[-1]["status"]=="CONTACT_BRACKET" and not rows[-2]["seed_valid"] and rows[-1]["seed_valid"]
+    result=dict(status="PASS",scope="degenerate separation-only pair path and flat temporal mesh integration",
+                pair_cases=148,pair_matched=c["matched"],mesh_cases=144,mesh_matched=144,mesh_fields=len(fields),
+                pair_statuses=c["statuses"],pair_nodes=c["nodes"],
+                degenerate_tested=sum(x["degenerate_tested"] for x in rows),
+                mesh_unresolved=sum(x["unresolved"] for x in rows),
+                pair_sha256=hashlib.sha256(pair.read_bytes()).hexdigest(),
+                mesh_sha256=hashlib.sha256(meshes.read_bytes()).hexdigest(),godot_version=godot_version,compiler=compiler,flags=FLAGS)
+    (out/"degenerate-result.json").write_text(json.dumps(result,indent=2)+"\n")
+    print("APEX_NATIVE_DEGENERATE_PARITY "+json.dumps(result))
 
 if __name__ == "__main__":
     main()
