@@ -17,6 +17,12 @@ const STEWARDS_REV := 14
 const WET_RACECRAFT_REV := 15
 const CONTACT_REV := 16
 const Contact3065=preload("res://experimental/hyper2/contact_3065.gd")
+const LiveContact30651=preload("res://experimental/hyper2/contact_live_30651.gd")
+const PlanarLive30651=preload("res://experimental/hyper2/contact_planar_live_30651.gd")
+var live_contact_error_30651:String=""
+var _live_capture_30651:bool=false
+var _live_plan_30651:Dictionary={}
+var _live_ready_30651:Dictionary={}
 const SectorControl = preload("res://experimental/hyper2/sector_control_3062.gd")
 const PitStrategy = preload("res://experimental/hyper2/pit_strategy_3061.gd")
 const RaceControl = preload("res://experimental/hyper2/race_control_306.gd")
@@ -30,6 +36,12 @@ const Mega = preload("res://experimental/hyper2/mega_30.gd")
 const Dynamics = preload("res://experimental/hyper2/dynamics_23.gd")
 const Powertrain = preload("res://experimental/hyper2/powertrain_22.gd")
 func initialize(scenario: Dictionary) -> bool:
+	var live:bool=bool(scenario.get("hyper30651_contact_response",false))
+	var planar:bool=bool(scenario.get("hyper30651_planar_response",false))
+	if planar and (not live or not bool(scenario.get("hyper3065_shadow",false))):return false
+	# E2 controlled-scenario scope; route transitions and automatic pit
+	# strategy are not enabled until the topology integration is validated.
+	if live and (not bool(scenario.get("hyper3065_physics",false)) or bool(scenario.get("hyper3065_pit_network",false)) or bool(scenario.get("hyper_strategy_auto",true))):return false
 	var route:Array=[]
 	if bool(scenario.get("hyper302_physics",false)) or bool(scenario.get("hyper303_physics",false)) or bool(scenario.get("hyper304_physics",false)) or bool(scenario.get("hyper305_physics",false)) or bool(scenario.get("hyper306_physics",false)) or bool(scenario.get("hyper3061_physics",false)) or bool(scenario.get("hyper3062_physics",false)) or bool(scenario.get("hyper3063_physics",false)) or bool(scenario.get("hyper3064_physics",false)) or bool(scenario.get("hyper3065_physics",false)):
 		route=Geometry.build(scenario.get("geometry_points",[]),int(scenario.get("lap_length_mm",0)))
@@ -70,9 +82,23 @@ func initialize(scenario: Dictionary) -> bool:
 		if int(state.hyper_evolution_revision)>=RACECRAFT_REV:car[Style.KEY]=Style.initial(str(car.name),int(car.evolution.skill))
 		if int(state.hyper_evolution_revision)>=STRATEGY_REV:car[PitStrategy.KEY]=PitStrategy.initial()
 		if int(state.hyper_evolution_revision)>=SECTOR_REV:car[SectorControl.KEY]=SectorControl.initial()
+	if live:state[LiveContact30651.KEY]=LiveContact30651.initial()
+	if planar:state[PlanarLive30651.KEY]=PlanarLive30651.initial()
 	return true
 func step_tick() -> bool:
 	if not initialized or bool(state.finished) or int(state.tick)>=MAX_TICKS: return false
+	var rollback:Dictionary={}
+	var saved_queue:Dictionary={}
+	var saved_forensics:Dictionary={}
+	var saved_wet_audit:Dictionary={}
+	var saved_lateral:Dictionary={}
+	var saved_pit_field:Array=[]
+	live_contact_error_30651=""
+	_live_ready_30651={}
+	if state.has(LiveContact30651.KEY):
+		rollback=state.duplicate(true);saved_queue=queue.export_state().duplicate(true)
+		saved_forensics=contact_forensics.duplicate(true);saved_wet_audit=wet_racecraft_audit.duplicate(true)
+		saved_lateral=track_lateral_steps_3065.duplicate(true);saved_pit_field=pit_field_3065.duplicate(true)
 	var contact_enabled:bool=int(state.hyper_evolution_revision)>=CONTACT_REV
 	var contact_before:Dictionary=Contact3065.snapshot(state.cars) if contact_enabled else {}
 	if contact_enabled and contact_forensics.has("enabled"):Contact3065.begin_forensics(contact_forensics,state.cars,int(state.mega_control.remaining))
@@ -118,7 +144,15 @@ func step_tick() -> bool:
 			car.driver.confidence=maxi(0,int(car.driver.confidence)-40)
 			_event("hyper_driver_error",int(car.id),{"kind":str(e.error_kind)})
 	var advanced: bool=super.step_tick()
-	if not advanced: return false
+	if not advanced or not live_contact_error_30651.is_empty():
+		if not rollback.is_empty():
+			state=rollback
+			queue.restore_state(saved_queue)
+			contact_forensics=saved_forensics;wet_racecraft_audit=saved_wet_audit
+			track_lateral_steps_3065=saved_lateral;pit_field_3065=saved_pit_field
+			_live_ready_30651={};_live_capture_30651=false;_live_plan_30651={}
+		return false
+	_live_ready_30651={}
 	for car in state.cars:
 		var e: Dictionary=car.evolution
 		if int(car.laps_done)>int(old_laps[int(car.id)]):
@@ -158,7 +192,8 @@ func step_tick() -> bool:
 			if not car.finished and car.pit_stage=="TRACK":
 				Mega.condition_tick(x,int(d.distance_mm)-int(old_distances[int(car.id)]),str(car.pace)=="Atacar")
 				var grip:Dictionary=d[Dynamics.KEY]
-				Mega.lane(x,str(car.racecraft.lane),int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n),int(track_lateral_steps_3065.get(int(car.id),9999)))
+				if state.has(PlanarLive30651.KEY):Mega.attitude(x,int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n))
+				else:Mega.lane(x,str(car.racecraft.lane),int(grip.accel_mm_s2),int(grip.lateral_demand_n),int(grip.grip_n),int(track_lateral_steps_3065.get(int(car.id),9999)))
 				if bool(x.failure) and int(d.speed_mm_s)<=1000:
 					car.finished=true;car.hyper.retired=true;car.hyper.finish_tick=int(state.tick)
 					car.hyper.drs_active=false;car.hyper.drs_armed=[]
@@ -191,6 +226,53 @@ func _weather_next()->void:
 	if int(state.get("hyper_evolution_revision",0))>=WET_REV:
 		for car in state.cars:
 			if not car.finished:Wet.update(car[Wet.KEY],int(state.water_microns))
+## Actual race tick hook, after command settlement and before car movement.
+## Capture the existing wrappers' prepared force plans on private cars so
+## aero, wake, KERS, driver error and tyre logic are not reimplemented.
+func _prepare_motion_batch()->bool:
+	if not state.has(LiveContact30651.KEY):return true
+	var entries:Array=[]
+	for car in state.cars:
+		if bool(car.finished):continue
+		if str(car.pit_stage)!="TRACK" or int(car.pit_requested_lap)>0 or int(car.progress_units)<=0:
+			live_contact_error_30651="UNSUPPORTED_GRID_OR_PIT_TRANSITION";return false
+	# The driver brain's observation belongs to the frozen, command-settled
+	# grid; its orders are queued for future ticks as on the normal path.
+	if (int(state.tick)-1)%DECISION_TICKS==0 and int(state.brain_last_cycle_tick)!=int(state.tick):_evaluate_grid()
+	for car in state.cars:
+		if bool(car.finished):continue
+		var copy:Dictionary=car.duplicate(true)
+		_live_capture_30651=true;_live_plan_30651={}
+		_advance_reference_car(copy,int(copy.progress_units))
+		_live_capture_30651=false
+		if _live_plan_30651.is_empty():
+			live_contact_error_30651="MISSING_MOTION_PLAN";return false
+		entries.append({"id":int(car.id),"distance_mm":int(car.dynamics.distance_mm),"distance_remainder":int(car.dynamics.distance_remainder),"speed_mm_s":int(car.dynamics.speed_mm_s),"lateral_mm":int(car.mega_30.lateral_mm),"lateral_step_mm":Contact3065.desired_step(car),"lateral_velocity_mm_s":int(car.mega_30.lateral_velocity_mm_s),"lateral_goal_mm":int({"LEFT":-2200,"RIGHT":2200}.get(str(car.racecraft.lane),0)),"plan":_live_plan_30651})
+	_live_plan_30651={}
+	var planar:bool=state.has(PlanarLive30651.KEY)
+	var key:String=PlanarLive30651.KEY if planar else LiveContact30651.KEY
+	var result:Dictionary=PlanarLive30651.solve(entries,state[key],int(state.lap_length_mm),int(state.tick)) if planar else LiveContact30651.solve(entries,state[key],int(state.lap_length_mm),int(state.tick))
+	if result.status=="FREE":return true
+	if result.status!="PASS":
+		live_contact_error_30651=str(result.status);return false
+	_live_ready_30651=result.settled
+	state[key]=result.state
+	return true
+
+func _advance_vehicle_motion(car:Dictionary)->void:
+	if _live_capture_30651:
+		_live_plan_30651=Vehicle.prepare_motion(car,state.track_profile,int(state.lap_length_mm),int(state.water_microns),STEP_MS)
+		return
+	var id:int=int(car.id)
+	if not _live_ready_30651.has(id):
+		super._advance_vehicle_motion(car);return
+	var prepared:Dictionary=_live_ready_30651[id]
+	if not Vehicle.commit_contact_motion(car,state.track_profile,int(state.lap_length_mm),int(state.ambient_centi),prepared.plan.duplicate(true),prepared.result):
+		live_contact_error_30651="CONTACT_SETTLEMENT_FAILURE";return
+	if state.has(PlanarLive30651.KEY):
+		car.mega_30.lateral_mm=roundi(float(prepared.result.y_mm))
+		car.mega_30.lateral_velocity_mm_s=roundi(float(prepared.result.vy_mm_s))
+
 func _advance_reference_car(car: Dictionary,previous: int) -> void:
 	var e: Dictionary=car.evolution
 	if int(state.tick)<=int(e.reaction_ticks) and int(car.progress_units)<=0: return
@@ -304,6 +386,10 @@ func restore(data: Dictionary) -> bool:
 	if int(candidate.hyper_evolution_revision)>=CONTACT_REV:
 		if not Contact3065.valid(candidate.get(Contact3065.KEY),candidate.cars,int(candidate.tick)):return false
 	elif candidate.has(Contact3065.KEY):return false
+	if candidate.has(LiveContact30651.KEY):
+		if int(candidate.hyper_evolution_revision)!=CONTACT_REV or candidate.has(PitRoute3065.KEY) or bool(candidate.hyper_strategy_auto) or not LiveContact30651.valid(candidate[LiveContact30651.KEY],candidate.cars,int(candidate.tick)):return false
+	if candidate.has(PlanarLive30651.KEY):
+		if not candidate.has(LiveContact30651.KEY) or bool(candidate[Contact3065.KEY].prevention) or not PlanarLive30651.valid(candidate[PlanarLive30651.KEY],candidate.cars,int(candidate.tick)):return false
 	if candidate.has(PitRoute3065.KEY):
 		if int(candidate.hyper_evolution_revision)!=CONTACT_REV or not bool(candidate[Contact3065.KEY].prevention) or not PitRoute3065.valid(candidate[PitRoute3065.KEY],candidate.track_profile,int(candidate.lap_length_mm),str(candidate.track_code),candidate.cars,int(candidate.tick)):return false
 	else:

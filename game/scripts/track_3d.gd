@@ -165,7 +165,7 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 	var delta: float = maxf(0.0, get_process_delta_time() if motion_delta < 0.0 else motion_delta)
 	pose_anchors.clear()
 	var perf_occupation := Perf.begin() if Perf.enabled else 0
-	var track_cars:Array=cars.filter(func(row:Dictionary)->bool:return not bool(row.get("physical_pit",false)))
+	var track_cars:Array=cars.filter(func(row:Dictionary)->bool:return not bool(row.get("physical_pit",false)) and not bool(row.get("physical_motion",false)))
 	occupation = BattleMotion.solve(track_cars,occupation,delta,_sample_occupied_pose)
 	if Perf.enabled:
 		Perf.end(&"visual.occupancy",perf_occupation)
@@ -228,7 +228,13 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			pit_visual_phase[id] = phase
 		else:
 			pit_visual_phase.erase(id)
-			if occupation.has(id) and not bool(car.get("physical_pit",false)):
+			if bool(car.get("physical_motion",false)):
+				# The physical preview already supplies a projected pose.
+				# Never move it back, clamp its lane or hide it to resolve
+				# visual overlap. Mesh envelope calibration is separate.
+				visual_lanes[id]=float(car.race_lane)
+				model.visible=true
+			elif occupation.has(id) and not bool(car.get("physical_pit",false)):
 				var pose: Dictionary = occupation[id]
 				target_world = Vector3(pose.position.x,0.055,pose.position.y)
 				movement_direction = Vector3(pose.direction.x,0,pose.direction.y)
@@ -237,6 +243,11 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			else:
 				model.visible = true
 
+		if bool(car.get("physical_motion",false)):
+			apply_physical_dimensions(model)
+			target_world.y=physical_ground_anchor_y(float(car.physical_distance_mm))
+		else:
+			restore_physical_dimensions(model)
 		var distance: float = 0.0
 		if last_positions.has(id):
 			distance = minf(target_world.distance_to(last_positions[id]), 5.0)
@@ -252,8 +263,24 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			var prior: Vector2 = _direction_on_route(progress - 0.0018)
 			var future: Vector2 = _direction_on_route(progress + 0.0018)
 			steering = clampf(prior.cross(future) * 0.60, -0.24, 0.24)
-		model.call("update_motion", distance, steering, delta)
-		model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
+		if bool(car.get("physical_motion",false)):
+			# Absolute roll from the committed longitudinal trajectory.
+			# Do not derive roll, vibration, pitch or roll attitude from
+			# screen-space travel or wall-clock frame rate.
+			apply_physical_wheels(model,float(car.physical_distance_mm))
+			apply_physical_attitude(model,car.physical_attitude)
+			model.set_meta("physical_linkage_ok",apply_physical_linkage(model))
+		else:
+			restore_physical_linkage(model)
+			model.call("update_motion", distance, steering, delta)
+		if bool(car.get("physical_motion",false)):
+			# The trace carries a committed DRS flag, not flap dynamics.
+			# At an absolute sample use its endpoint, independent of
+			# render time, prior frames, paused playback or seeks.
+			model.drs_angle=-0.48 if bool(car.get("drs_active",false)) else 0.0
+			model.drs_flap.rotation.x=model.drs_angle
+		else:
+			model.call("set_race_animation", bool(car.get("drs_active",false)) and not in_pit, delta)
 		model.call("set_tire_compound", str(car.get("tire", "Médio")))
 		var wheel_visual_phase: float = float(car.get("pit_phase", 0.0)) if in_pit else -1.0
 		if stage == "repair":
@@ -275,6 +302,158 @@ func set_race_cars(cars: Array, selected_id: int, motion_delta: float = -1.0) ->
 			visual_lanes.erase(existing)
 			pit_visual_phase.erase(existing)
 			projection_hints.erase(existing)
+
+## E-V2C2B1: preview-only affine fit from measured mesh extents.
+## Preserve circular wheel radial dimensions and original resources.
+const PHYSICAL_MODEL_SCALE:Vector3=Vector3(0.39,0.54,0.54)
+const PHYSICAL_DIMENSIONS_META:StringName=&"physical_dimensions_30651"
+
+## E-V2C2B2: the original RoundedSlick is a 48-sided circular
+## tread. Use its support function, rather than an ideal circle,
+## to maintain exact flat-asphalt mesh contact at every wheel phase.
+## All four hubs are fixed at .39 and share the same rolling phase.
+## Only the vertical presentation anchor changes (submillimetre).
+const PHYSICAL_TREAD_SEGMENTS:int=48
+static func physical_ground_anchor_y(distance_mm:float)->float:
+	var phase:float=physical_wheel_phase(distance_mm)
+	var step:float=TAU/float(PHYSICAL_TREAD_SEGMENTS)
+	var nearest:float=fposmod(phase+step*0.5,step)-step*0.5
+	var support:float=CarModelScript.WHEEL_RADIUS*WORLD_SCALE*cos(nearest)
+	return 0.061+support-0.39*PHYSICAL_MODEL_SCALE.y
+
+static func apply_physical_dimensions(model:Node3D)->void:
+	if not model.has_meta(PHYSICAL_DIMENSIONS_META):
+		var pivots:Array=[]
+		for wheel in model.wheel_spins:
+			var pivot:Node3D=wheel.get_parent()
+			pivots.append({"node":pivot,"scale":pivot.scale})
+		model.set_meta(PHYSICAL_DIMENSIONS_META,{"scale":model.scale,"pivots":pivots})
+	model.scale=PHYSICAL_MODEL_SCALE
+	for wheel in model.wheel_spins:
+		var pivot:Node3D=wheel.get_parent()
+		pivot.scale=Vector3(1.0,WORLD_SCALE/PHYSICAL_MODEL_SCALE.y,WORLD_SCALE/PHYSICAL_MODEL_SCALE.z)
+
+static func restore_physical_dimensions(model:Node3D)->void:
+	if not model.has_meta(PHYSICAL_DIMENSIONS_META):return
+	var saved:Dictionary=model.get_meta(PHYSICAL_DIMENSIONS_META)
+	model.scale=saved.scale
+	for entry in saved.pivots:
+		if is_instance_valid(entry.node):entry.node.scale=entry.scale
+	model.remove_meta(PHYSICAL_DIMENSIONS_META)
+
+## E-V2A: nominal no-slip longitudinal wheel roll, independent of
+## render scale, frame delta, playback speed, camera and seeks.
+## The existing procedural tyre mesh has a 0.37 local radius; use
+## that same nominal radius in metres for this preview convention.
+## This is not a simulated wheel angular velocity/slip model.
+static func physical_wheel_phase(distance_mm:float)->float:
+	return fposmod(-distance_mm/1000.0/CarModelScript.WHEEL_RADIUS,TAU)
+
+static func apply_physical_wheels(model:Node3D,distance_mm:float)->void:
+	var phase:float=physical_wheel_phase(distance_mm)
+	# Local forward is -Z; negative X rotation makes the bottom
+	# contact-point velocity cancel forward translation.
+	for wheel in model.wheel_spins:
+		wheel.rotation.x=phase
+	# Until E-V2B, do not invent suspension motion or steering
+	# from the old frame-difference heuristic.
+	for pivot in model.steering_pivots:
+		pivot.rotation.y=0.0
+	model.chassis.rotation=Vector3.ZERO
+	model.chassis.position=Vector3.ZERO
+	model.steer_value=0.0
+	model.driven_meters=distance_mm/1000.0
+
+## E-V2B1: sampled quasi-static visual compliance. The source is
+## the committed four-wheel load state, constant throughout its tick.
+## Nominal equal wheel stiffness is an explicit presentation choice,
+## not a fitted spring, damper or actual suspension travel model.
+## Do not feed the pose back into contact, tire or sporting state.
+const PREVIEW_WHEEL_STIFFNESS_N_M:float=180000.0
+const PREVIEW_MAX_HEAVE_M:float=0.035
+const PREVIEW_MAX_ATTITUDE_RAD:float=0.035
+static func physical_load_attitude(loads:Dictionary,mass:int)->Dictionary:
+	if mass<=0 or mass>2000:return {}
+	for key in ["fl","fr","rl","rr","normal_n"]:
+		if typeof(loads.get(key))!=TYPE_INT or int(loads[key])<0:return {}
+	if int(loads.fl)+int(loads.fr)+int(loads.rl)+int(loads.rr)!=int(loads.normal_n) or int(loads.normal_n)<=0:return {}
+	var k:float=PREVIEW_WHEEL_STIFFNESS_N_M
+	# Static reference matches Tyres304 46/54 axle distribution.
+	var front_static:float=mass*9.81*0.46
+	var rear_static:float=mass*9.81*0.54
+	var front_drop:float=(float(int(loads.fl)+int(loads.fr))-front_static)/(2.0*k)
+	var rear_drop:float=(float(int(loads.rl)+int(loads.rr))-rear_static)/(2.0*k)
+	var right_drop:float=(float(int(loads.fr)+int(loads.rr))-mass*9.81*0.5)/(2.0*k)
+	var left_drop:float=(float(int(loads.fl)+int(loads.rl))-mass*9.81*0.5)/(2.0*k)
+	# Forward is -Z and right is +X in the model. Positive pitch
+	# raises the nose; positive roll raises the right side.
+	var pitch:float=atan2(rear_drop-front_drop,3.1)
+	var roll:float=atan2(left_drop-right_drop,1.5)
+	var heave:float=-(front_drop+rear_drop)*0.5
+	return {"pitch_rad":clampf(pitch,-PREVIEW_MAX_ATTITUDE_RAD,PREVIEW_MAX_ATTITUDE_RAD),"roll_rad":clampf(roll,-PREVIEW_MAX_ATTITUDE_RAD,PREVIEW_MAX_ATTITUDE_RAD),"heave_m":clampf(heave,-PREVIEW_MAX_HEAVE_M,PREVIEW_MAX_HEAVE_M),"limited":absf(pitch)>PREVIEW_MAX_ATTITUDE_RAD or absf(roll)>PREVIEW_MAX_ATTITUDE_RAD or absf(heave)>PREVIEW_MAX_HEAVE_M}
+
+static func apply_physical_attitude(model:Node3D,attitude:Dictionary)->void:
+	model.chassis.rotation=Vector3(float(attitude.pitch_rad),0.0,float(attitude.roll_rad))
+	# Convert physical metres to visual world scale, then into
+	# the existing model's local scale. Wheel roots remain fixed.
+	model.chassis.position.y=float(attitude.heave_m)*WORLD_SCALE/model.scale.y
+
+## E-V2B2: geometric articulation of the eight original decorative
+## suspension links. Keep their authored inboard anchors in chassis
+## space and outboard anchors in wheel-carrier (model) space.
+## No new mesh, no changed wheel pivot, no multibody force feedback.
+## The existing model has no steering/camber/upright kinematic state;
+## this is a telescoping visual linkage, not a rigid wishbone solver.
+const PHYSICAL_LINKAGE_META: StringName=&"physical_linkage_30651"
+static func capture_physical_linkage(model:Node3D)->Array:
+	var links:Array=[]
+	var used:Dictionary={}
+	for side in [-1.0,1.0]:
+		for z in [-1.63,1.17]:
+			for upper in [false,true]:
+				var a:Vector3=Vector3(side*0.38,0.63,z+0.18) if upper else Vector3(side*0.32,0.48,z)
+				var b:Vector3=Vector3(side*0.94,0.37,z) if upper else Vector3(side*0.93,0.36,z)
+				var radius:float=0.026 if upper else 0.029
+				var found:MeshInstance3D=null
+				for child in model.chassis.get_children():
+					if not child is MeshInstance3D or not child.mesh is CylinderMesh:continue
+					var cylinder:CylinderMesh=child.mesh
+					if absf(cylinder.top_radius-radius)>0.000001 or absf(cylinder.bottom_radius-radius)>0.000001 or absf(cylinder.height-a.distance_to(b))>0.000001:continue
+					var half:Vector3=Vector3.UP*cylinder.height*0.5
+					if (child.transform*(-half)).distance_to(a)>0.000002 or (child.transform*half).distance_to(b)>0.000002:continue
+					if found!=null or used.has(child.get_instance_id()):return []
+					found=child
+				if found==null:return []
+				used[found.get_instance_id()]=true
+				links.append({"node":found,"inner":a,"outer":b,"original":found.transform,"height":float(found.mesh.height)})
+	return links
+
+static func apply_physical_linkage(model:Node3D)->bool:
+	var links:Array=model.get_meta(PHYSICAL_LINKAGE_META,[])
+	if links.is_empty():
+		links=capture_physical_linkage(model)
+		if links.size()!=8:return false
+		model.set_meta(PHYSICAL_LINKAGE_META,links)
+	if links.size()!=8:return false
+	var inverse:Transform3D=model.chassis.transform.affine_inverse()
+	var transforms:Array[Transform3D]=[]
+	for link in links:
+		if not is_instance_valid(link.node):return false
+		var a:Vector3=link.inner;var b:Vector3=inverse*Vector3(link.outer)
+		var d:Vector3=b-a;var length:float=d.length()
+		if not d.is_finite() or length<0.001 or float(link.height)<=0.0:return false
+		var basis:Basis=Basis(Quaternion(Vector3.UP,d/length))*Basis.from_scale(Vector3(1.0,length/float(link.height),1.0))
+		transforms.append(Transform3D(basis,(a+b)*0.5))
+	# Validate all links before changing any of their transforms.
+	for i in range(links.size()):links[i].node.transform=transforms[i]
+	return true
+
+static func restore_physical_linkage(model:Node3D)->void:
+	if not model.has_meta(PHYSICAL_LINKAGE_META):return
+	for link in model.get_meta(PHYSICAL_LINKAGE_META):
+		if is_instance_valid(link.node):link.node.transform=link.original
+	model.remove_meta(PHYSICAL_LINKAGE_META)
+	if model.has_meta("physical_linkage_ok"):model.remove_meta("physical_linkage_ok")
 
 func _sample_occupied_pose(car: Dictionary, requested_lane: float, retreat: float) -> Dictionary:
 	var perf_started := Perf.begin() if Perf.enabled else 0

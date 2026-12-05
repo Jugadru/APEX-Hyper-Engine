@@ -194,7 +194,14 @@ static func _profile_index(profile: Array, location_mm: int) -> int:
 			high = middle
 	return low
 
+## Keep the existing movement path as prepare + free-motion settlement.
+## The candidate coordinator can inspect forces before any position is committed.
 static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns: int, ambient_centi: int, step_ms: int = STEP_MS) -> void:
+	commit_free_motion(car, profile, lap_mm, ambient_centi, prepare_motion(car, profile, lap_mm, water_microns, step_ms))
+
+## Read-only with respect to the car and track profile. No motion, wear, fuel,
+## RPM or wheel-work is committed here; nested calculation outputs are private.
+static func prepare_motion(car: Dictionary, profile: Array, lap_mm: int, water_microns: int, step_ms: int = STEP_MS) -> Dictionary:
 	var dyn: Dictionary = car.dynamics
 	var old_velocity: int = int(dyn.speed_mm_s)
 	var advanced: bool = dyn.has(Powertrain22.KEY)
@@ -202,6 +209,7 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 	var settle_energy:bool=dyn.has(Energy301.KEY)
 	var four_wheels:bool=dyn.has(Tyres304.KEY)
 	var wheel_state:Dictionary={}
+	var powertrain_state:Dictionary={}
 	var preview_mu:int=0
 	var proposal_n:int=0
 	var share:int=0
@@ -288,7 +296,7 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 		var base_power: int = maxi(0,int(dyn.wheel_power_w)-offer) if int(dyn.fuel_g)>0 else 0
 		var p: Dictionary = Powertrain22.evaluate(dyn[Powertrain22.KEY],old_velocity,throttle,base_power,offer if base_power>0 else 0,long_limit,braking,step_ms,settle_energy)
 		p.drag_n=drag_n;p.rolling_n=rolling_n;p.mass_g=int(dyn.dry_mass_kg)*1000+int(dyn.fuel_g)
-		dyn[Powertrain22.KEY]=p
+		powertrain_state=p
 		engine_n=int(p.engine_force_n)
 		if settle_energy:
 			proposal_n=engine_n;share=int(p.energy_share);v8_budget=int(p.energy_v8_budget);kers_budget=int(p.energy_kers_budget)
@@ -307,12 +315,129 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 		next_speed = mini(next_speed, cap if combined else cap + maxi(1500, int(brake_decel * step_ms / 1000)))
 	var distance_numerator: int = int((old_velocity + next_speed) * step_ms / 2) + int(dyn.distance_remainder)
 	var distance_delta_mm: int = maxi(0, int(distance_numerator / 1000))
-	dyn.distance_remainder = posmod(distance_numerator, 1000)
+	return {
+		"old_velocity": old_velocity, "advanced": advanced, "combined": combined, "settle_energy": settle_energy,
+		"four_wheels": four_wheels, "wheel_state": wheel_state, "proposal_n": proposal_n, "share": share,
+		"v8_budget": v8_budget, "kers_budget": kers_budget, "mass_kg": mass_kg, "grip_n": grip_n,
+		"index": index, "current_radius": current_radius, "cap": cap, "load": load,
+		"corner_margin": corner_margin, "lateral_demand": lateral_demand, "budget": budget, "long_limit": long_limit,
+		"throttle": throttle, "power_requested_w": power_requested_w, "engine_n": engine_n, "drag_n": drag_n,
+		"rolling_n": rolling_n, "braking": braking, "brake_force": brake_force, "force_n": force_n,
+		"unclamped_speed": unclamped_speed, "next_speed": next_speed, "step_ms": step_ms, "water_microns": water_microns,
+		"distance_delta_mm": distance_delta_mm, "powertrain_state": powertrain_state, "acceleration_mm_s2": acceleration_mm_s2, "distance_remainder": posmod(distance_numerator, 1000)
+	}
+
+## Internal one-shot settlement of the unchanged free trajectory. The caller
+## must use the same car and profile that were used to prepare the plan.
+## Contact settlement needs its own impulse/work ledger; do not pass a
+## post-collision speed as a target-limited free-motion speed.
+static func commit_free_motion(car: Dictionary, profile: Array, lap_mm: int, ambient_centi: int, plan: Dictionary) -> void:
+	_commit_motion(car, profile, lap_mm, ambient_centi, plan, {})
+
+## E2: settle a trajectory already integrated chronologically. Contact work
+## is not tractive or braking work and must never enter the target limiter.
+## Convert a nonbraking free target limiter into a bounded drive command
+## BEFORE integration. The target is not a collision velocity constraint.
+## Constant sampled force approximates the old trapezoidal free trajectory;
+## it is not a hard speed constraint or a variable-force controller.
+static func contact_force_plan(plan:Dictionary, start_speed:float)->Dictionary:
+	if not bool(plan.settle_energy) or not bool(plan.advanced) or int(plan.step_ms)!=STEP_MS:return {}
+	if not is_finite(start_speed) or start_speed<0.0 or start_speed>MAX_V_MM_S:return {}
+	if int(plan.next_speed)==int(plan.unclamped_speed):return plan
+	# Actual zero/reverse boundaries still need their own event law.
+	if bool(plan.braking) or int(plan.next_speed)<int(plan.old_velocity) or int(plan.next_speed)<=0 or int(plan.next_speed)>MAX_V_MM_S:return {}
+	var out:Dictionary=plan.duplicate(true)
+	var resistance:int=int(plan.drag_n)+int(plan.rolling_n)
+	var mass:int=int(plan.mass_kg)
+	if mass<=0:return {}
+	var desired_force:int=floori((float(plan.next_speed)-start_speed)*mass/int(plan.step_ms))
+	var drive:int=clampi(resistance+desired_force,0,int(plan.engine_n))
+	out.contact_target_limited=true
+	out.contact_power_limited=int(plan.engine_n)<int(plan.proposal_n)
+	out.engine_n=drive
+	out.force_n=drive-resistance
+	out.acceleration_mm_s2=int(int(out.force_n)*1000/mass)
+	return out
+
+static func contact_energy(plan:Dictionary, result:Dictionary)->Dictionary:
+	if not bool(plan.settle_energy) or not bool(plan.advanced):return {}
+	var bounded:bool=bool(plan.get("contact_boundaries",false))
+	var hard:bool=bounded and bool(plan.get("contact_domain_limited",false)) and ((int(plan.next_speed)==0 and int(plan.unclamped_speed)<0) or (int(plan.next_speed)==MAX_V_MM_S and int(plan.unclamped_speed)>MAX_V_MM_S))
+	if int(plan.next_speed)!=int(plan.unclamped_speed) and not bool(plan.get("contact_target_limited",false)) and not hard:return {}
+	var ds:float=float(result.travel_mm)
+	var v0:float=float(result.start_speed_mm_s)
+	var v1:float=float(result.speed_mm_s)
+	if not is_finite(ds) or not is_finite(v0) or not is_finite(v1) or ds<0.0 or ds>22000.0 or v0<0.0 or v1<0.0 or v1>MAX_V_MM_S:return {}
+	var drive:int=int(plan.engine_n) if not bool(plan.braking) else 0
+	var work:int=floori(drive*ds/1000.0)
+	var kers:int=int(work*int(plan.share)/1000)
+	var v8:int=work-kers
+	# Check the continuous source budgets as well as their integer projections.
+	var exact_work:float=drive*ds/1000.0
+	if exact_work*int(plan.share)/1000.0>int(plan.kers_budget)+0.000001 or exact_work*(1000-int(plan.share))/1000.0>int(plan.v8_budget)+0.000001:return {}
+	if kers>int(plan.kers_budget) or v8>int(plan.v8_budget):return {}
+	var resistance:int=floori((int(plan.drag_n)+int(plan.rolling_n))*ds/1000.0)
+	var brake:int=floori(int(plan.brake_force)*ds/1000.0)
+	var delta:int=roundi(float(plan.mass_kg)*(v1*v1-v0*v0)/2000000.0)
+	var boundary:float=float(result.get("boundary_work_j",0.0))
+	if not is_finite(boundary) or boundary>0.000001 or (not bounded and boundary!=0.0):return {}
+	var residual:int=work-resistance-brake+roundi(float(result.contact_work_j))+roundi(float(result.force_rounding_work_j))+roundi(boundary)-delta
+	var energy:Dictionary={"proposed_n":int(plan.proposal_n),"applied_n":drive,"v8_j":v8,"kers_j":kers,"v8_budget_j":int(plan.v8_budget),"kers_budget_j":int(plan.kers_budget),"resistance_j":resistance,"brake_j":brake,"delta_ke_j":delta,"residual_j":residual,"distance_mm":int(result.distance_delta_mm),"power_limited":bool(plan.get("contact_power_limited",drive<int(plan.proposal_n))),"target_limited":bool(plan.get("contact_target_limited",false))}
+	if bounded:energy.governor_j=roundi(-boundary)
+	return energy if Energy301.valid(energy) and absi(residual)<=5 else {}
+
+static func commit_contact_motion(car:Dictionary, profile:Array, lap_mm:int, ambient_centi:int, plan:Dictionary, result:Dictionary)->bool:
+	var energy:Dictionary=contact_energy(plan,result)
+	if energy.is_empty():return false
+	if int(car.dynamics.distance_mm)!=int(result.start_distance_mm) or int(car.dynamics.speed_mm_s)!=int(plan.old_velocity):return false
+	var contact:Dictionary=result.duplicate()
+	contact.energy=energy
+	_commit_motion(car,profile,lap_mm,ambient_centi,plan,contact)
+	return true
+
+static func _commit_motion(car: Dictionary, profile: Array, lap_mm: int, ambient_centi: int, plan: Dictionary, contact:Dictionary) -> void:
+	var dyn: Dictionary = car.dynamics
+	var old_velocity: int = int(plan.old_velocity)
+	var advanced: bool = bool(plan.advanced)
+	var combined: bool = bool(plan.combined)
+	var settle_energy: bool = bool(plan.settle_energy)
+	var four_wheels: bool = bool(plan.four_wheels)
+	var wheel_state: Dictionary = plan.wheel_state
+	var proposal_n: int = int(plan.proposal_n)
+	var share: int = int(plan.share)
+	var v8_budget: int = int(plan.v8_budget)
+	var kers_budget: int = int(plan.kers_budget)
+	var mass_kg: int = int(plan.mass_kg)
+	var grip_n: int = int(plan.grip_n)
+	var index: int = int(plan.index)
+	var current_radius: int = int(plan.current_radius)
+	var cap: int = int(plan.cap)
+	var load: Dictionary = plan.load
+	var corner_margin: int = int(plan.corner_margin)
+	var lateral_demand: int = int(plan.lateral_demand)
+	var budget: Dictionary = plan.budget
+	var long_limit: int = int(plan.long_limit)
+	var throttle: int = int(plan.throttle)
+	var power_requested_w: int = int(plan.power_requested_w)
+	var engine_n: int = int(plan.engine_n)
+	var drag_n: int = int(plan.drag_n)
+	var rolling_n: int = int(plan.rolling_n)
+	var braking: bool = bool(plan.braking)
+	var brake_force: int = int(plan.brake_force)
+	var force_n: int = int(plan.force_n)
+	var unclamped_speed: int = int(plan.unclamped_speed)
+	var next_speed: int = int(plan.next_speed)
+	var step_ms: int = int(plan.step_ms)
+	var water_microns: int = int(plan.water_microns)
+	var distance_delta_mm: int = int(plan.distance_delta_mm) if contact.is_empty() else int(contact.distance_delta_mm)
+	if not contact.is_empty():next_speed=floori(float(contact.speed_mm_s))
+	if advanced: dyn[Powertrain22.KEY] = plan.powertrain_state
+	dyn.distance_remainder = int(plan.distance_remainder) if contact.is_empty() else int(contact.distance_remainder)
 	dyn.distance_mm = int(dyn.distance_mm) + distance_delta_mm
 	dyn.speed_mm_s = next_speed
 	if advanced: dyn[Powertrain22.KEY].rpm=clampi(Powertrain22.raw_rpm(next_speed,int(dyn[Powertrain22.KEY].gear)),Powertrain22.IDLE,Powertrain22.LIMIT)
 	if settle_energy:
-		var energy:Dictionary=Energy301.settle(proposal_n,engine_n,brake_force,drag_n+rolling_n,mass_kg,old_velocity,next_speed,step_ms,distance_delta_mm,share,v8_budget,kers_budget,next_speed<unclamped_speed)
+		var energy:Dictionary=Energy301.settle(proposal_n,engine_n,brake_force,drag_n+rolling_n,mass_kg,old_velocity,next_speed,step_ms,distance_delta_mm,share,v8_budget,kers_budget,next_speed<unclamped_speed) if contact.is_empty() else contact.energy
 		dyn[Energy301.KEY]=energy
 		dyn[Powertrain22.KEY].engine_force_n=int(energy.applied_n)
 		dyn[Powertrain22.KEY].v8_wheel_w=int(int(energy.v8_j)*1000/step_ms)
@@ -332,7 +457,7 @@ static func advance(car: Dictionary, profile: Array, lap_mm: int, water_microns:
 		info.grip_n=grip_n;info.lateral_demand_n=lateral_demand;info.lateral_alloc_n=int(budget.lateral_alloc_n)
 		info.long_limit_n=long_limit;info.long_used_n=brake_force if braking else engine_n
 		info.reserve_permille=int(budget.reserve_permille);info.saturated=bool(budget.saturated)
-		info.accel_mm_s2=int((next_speed-old_velocity)*1000/maxi(1,step_ms));info.margin_permille=corner_margin
+		info.accel_mm_s2=int((next_speed-old_velocity)*1000/maxi(1,step_ms)) if contact.is_empty() else roundi(float(contact.accel_mm_s2));info.margin_permille=corner_margin
 		info.phase=Dynamics23.phase(current_radius,int(profile[(index+1)%profile.size()].radius_mm),int(profile[posmod(index-1,profile.size())].radius_mm))
 		info.target_mm_s=cap
 	# Energy at the wheels / assumed overall efficiency * petrol energy density.
