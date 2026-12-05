@@ -23,3 +23,5 @@ B2B3C3B2A: export original short-window snapshots and check native component gro
 B2B3C3C1A: flat native temporal scheduler exact-order comparison with existing partition. Before temporal multilevel scheduling, preserve original contacts and provenance, handle degenerate narrow-phase fail closed. No live activation or external dependency.
 
 B2B3C3C1B1: native degenerate separation-only path and targeted exact Godot parity, before introducing temporal multilevel scheduling. Preserve inconclusive outcomes; no direct external dependencies or live activation.
+
+B2B3C3C1B2: experimental component-partition temporal search, same certified narrow phase and single global heap, original full-interval component counts, independent witness and rational refinement verification. Flat exact oracle retained; different hierarchy can change counts and brackets within the existing physical acceptance envelope. No temporal selective refit or live activation yet.

@@ -498,6 +498,11 @@ jobs:
           (p/"temporal-native-result.json").write_text(json.dumps(result,indent=2)+"\n")
           print("APEX_NATIVE_TEMPORAL_PARITY "+json.dumps(dict(status="PASS",cases=37,matched=37,fields=len(fields),**totals)))
           PY
+      - name: Native component temporal search and independent witness certification
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/temporal_components.cpp -o "$RUNNER_TEMP/apex-temporal-components" > ci-results/physical-preview/temporal-component-compile.log 2>&1 || { cat ci-results/physical-preview/temporal-component-compile.log; exit 1; }
+          timeout 240s python3 tools/native_sat_30651/verify_temporal_components.py "$RUNNER_TEMP/apex-temporal-components"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

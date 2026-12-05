@@ -1389,6 +1389,17 @@ func export_temporal_window(aa:Dictionary,bb:Dictionary,o:Vector3,v:Vector3,wa:V
 	out.flush()
 	var ok:bool=out.get_error()==OK
 	out.close()
+	if not ok:return false
+	if aa.counts.size()!=98 or bb.counts.size()!=98:return false
+	var groups:=FileAccess.open(path+".groups",FileAccess.WRITE)
+	if groups==null:return false
+	for x in [3065104,native_component_weather,native_component_index]:groups.store_double(float(x))
+	for counts in [aa.counts,bb.counts]:
+		groups.store_double(counts.size())
+		for n in counts:groups.store_double(float(n))
+	groups.flush()
+	ok=groups.get_error()==OK
+	groups.close()
 	if ok:print("HYPER30651_TEMPORAL_EXPORT "+JSON.stringify({"weather":weather,"index":native_component_index,"triangles":aa.triangles.size()+bb.triangles.size()}))
 	return ok
 
