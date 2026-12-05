@@ -430,6 +430,24 @@ jobs:
           use-dotnet: false
       - name: Standalone C++17 SAT parity against actual Godot module
         run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat --ccd --bvh --refit-bvh
+      - name: Native component hierarchy and selective refit parity
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/multilevel_test.cpp -o "$RUNNER_TEMP/apex-multilevel" > ci-results/native-sat/multilevel-compile.log 2>&1 || { cat ci-results/native-sat/multilevel-compile.log; exit 1; }
+          timeout 60s "$RUNNER_TEMP/apex-multilevel" | tee ci-results/native-sat/multilevel.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("ci-results/native-sat")
+          rows = [json.loads(line.split(" ", 1)[1]) for line in (p/"multilevel.log").read_text().splitlines() if line.startswith("APEX_NATIVE_MULTILEVEL ")]
+          assert len(rows) == 1
+          r = rows[0]
+          assert all(r[k] == v for k,v in dict(cases=7,exhaustive=5,updates=21,invalid=9,budgets=3,targeted=2,pairs=29616,total=837100545,checksum=143788).items())
+          assert all(r[k]>0 for k in ("flat_refit_us","multi_refit_us","flat_query_us","multi_query_us"))
+          r["scope"]="synthetic precomputed boxes; no real vehicle transforms or temporal CCD"
+          r["status"]="PASS"
+          (p/"multilevel-result.json").write_text(json.dumps(r,indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

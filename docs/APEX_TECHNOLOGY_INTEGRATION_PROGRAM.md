@@ -15,3 +15,5 @@ Approved by user. Incremental experimental work; no replacement of APEX sporting
 | [SUMO](https://github.com/eclipse-sumo/sumo) | Traffic and driver interaction reference |
 
 Sequence: native refit, multilevel hierarchy, integrated temporal CCD/refinement, bridge, batch buffers, profiling/parallelism, computational budget, response, pits, 24-car race, replay, final gate. Preserve frozen 37 contacts and all existing CI gates. External libraries are proposed, not installed or benchmarked.
+
+B2B3C3B2: isolated two-level component hierarchy candidate, fixed IDs and selective transaction staging. Compare with homologated flat BVH before exporting actual component motions; no external dependency adopted. Query performance not yet consistently better; retain flat reference. Next: real-component mapping and conservative swept bounds before temporal integration. No changes to the existing gates.
