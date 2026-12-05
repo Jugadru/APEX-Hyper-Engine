@@ -75,7 +75,7 @@ func run()->void:
 		max_width=maxf(max_width,width)
 		if width<=0.000002 and err<=0.000002:arbitrary_pass+=1
 		else:failures.append({"arbitrary_axis":str(w),"forward":h,"reverse":q,"native_hi":hi})
-	var sample_pass:int=0;var sweep_pass:int=0;var cutoff_pass:int=0;var cutoff_sweep_pass:int=0
+	var sample_pass:int=0;var sweep_pass:int=0;var cutoff_pass:int=0;var cutoff_sweep_pass:int=0;var lazy_pass:int=0;var lazy_sweep_pass:int=0
 	var rng:=RandomNumberGenerator.new();rng.seed=3065102
 	for i in range(4096):
 		var pa:=PackedVector3Array();var pb:=PackedVector3Array()
@@ -98,6 +98,12 @@ func run()->void:
 			var partial:float=R.sample_fast(aa,bb,o,v,ac,av,bv,t,threshold)
 			valid_cutoff=valid_cutoff and ((g>threshold and partial>threshold and partial<=g) or (g<=threshold and partial==g) or (is_nan(g) and is_nan(partial)))
 		if valid_cutoff:cutoff_pass+=1
+		var lazy_equal:bool=true
+		for threshold in [float(i%11)*0.15,0.0,g,INF]:
+			var old:float=R.sample_fast(aa,bb,o,v,ac,av,bv,t,threshold)
+			var candidate:float=R.sample_fast(aa,bb,o,v,ac,av,bv,t,threshold,true)
+			lazy_equal=lazy_equal and (old==candidate or (is_nan(old) and is_nan(candidate)))
+		if lazy_equal:lazy_pass+=1
 	for c in cases:
 		var legacy:Dictionary=R.sweep(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7])
 		var optimized:Dictionary=R.sweep(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],0.0,true)
@@ -107,8 +113,11 @@ func run()->void:
 		if reverse==fast_reverse:sweep_pass+=1
 		if optimized==R.sweep(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],0.0,true,true):cutoff_sweep_pass+=1
 		if fast_reverse==R.sweep(c[1],c[0],-Vector3(c[2]),-Vector3(c[3]),-Vector3(c[4]),c[6],c[5],c[7],0.0,true,true):cutoff_sweep_pass+=1
+		if optimized==R.sweep(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],0.0,true,true,true):lazy_sweep_pass+=1
+		if fast_reverse==R.sweep(c[1],c[0],-Vector3(c[2]),-Vector3(c[3]),-Vector3(c[4]),c[6],c[5],c[7],0.0,true,true,true):lazy_sweep_pass+=1
 	print("HYPER30651_ANGULAR_OPTIMIZATION_FIXTURES "+JSON.stringify({"samples":4096,"sample_pass":sample_pass,"sweeps":2*cases.size(),"sweep_pass":sweep_pass}))
 	print("HYPER30651_CUTOFF_OPTIMIZATION_FIXTURES "+JSON.stringify({"cases":4096,"thresholds_per_case":3,"passed":cutoff_pass,"sweeps":2*cases.size(),"sweep_pass":cutoff_sweep_pass}))
-	var ok:bool=cutoff_pass==4096 and cutoff_sweep_pass==2*cases.size() and sample_pass==4096 and sweep_pass==2*cases.size() and passed==cases.size() and invalid==4 and arbitrary_pass==3
+	print("HYPER30651_LAZY_AXIS_FIXTURES "+JSON.stringify({"cases":4096,"thresholds_per_case":4,"passed":lazy_pass,"sweeps":2*cases.size(),"sweep_pass":lazy_sweep_pass}))
+	var ok:bool=lazy_pass==4096 and lazy_sweep_pass==2*cases.size() and cutoff_pass==4096 and cutoff_sweep_pass==2*cases.size() and sample_pass==4096 and sweep_pass==2*cases.size() and passed==cases.size() and invalid==4 and arbitrary_pass==3
 	print("HYPER30651_TRIANGLE_ANGULAR "+JSON.stringify({"status":"PASS" if ok else "FAIL","cases":cases.size(),"passed":passed,"invalid":invalid,"max_bracket_s":max_width,"arbitrary_cases":3,"arbitrary_pass":arbitrary_pass,"max_native_oracle_error_s":max_oracle_error,"failures":failures}))
 	quit(0 if ok else 1)

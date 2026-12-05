@@ -1313,21 +1313,22 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var before:PackedByteArray=var_to_bytes([aa.triangles,bb.triangles])
 	# Paired comparison on identical input, same runner, same topology.
 	# Alternate order to reduce systematic warm-cache timing bias.
-	var results:Array=[{}, {}, {}, {}, {}]
-	# Rotate the five execution orders. The fifth mode changes only
-	# the midpoint exclusion predicate's evaluation cost.
-	for k in range(5):
-		var mode:int=(k+full_mesh_perf_index)%5
-		results[mode]=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true,mode>0,mode>=2,mode>=3,mode==4)
+	var results:Array=[{}, {}, {}, {}, {}, {}]
+	# Rotate six modes; the sixth generates SAT axes on demand.
+	for k in range(6):
+		var mode:int=(k+full_mesh_perf_index)%6
+		results[mode]=TriangleBVH.first_contact(aa.triangles,bb.triangles,o,v,Vector3.ZERO,wa,wb,0.2,4,100000,true,full_mesh_topologies,seed_pair,true,mode>0,mode>=2,mode>=3,mode>=4,mode==5)
 	full_mesh_perf_index+=1
-	var reference:Dictionary=results[0];var cached:Dictionary=results[1];var angular:Dictionary=results[2];var static_reference:Dictionary=results[3];var h:Dictionary=results[4]
-	var baseline:Dictionary=reference.duplicate(true);var intermediate:Dictionary=cached.duplicate(true);var angular_reference:Dictionary=angular.duplicate(true);var static_baseline:Dictionary=static_reference.duplicate(true);var candidate:Dictionary=h.duplicate(true)
+	var reference:Dictionary=results[0];var cached:Dictionary=results[1];var angular:Dictionary=results[2];var static_reference:Dictionary=results[3];var cutoff_reference:Dictionary=results[4];var h:Dictionary=results[5]
+	var baseline:Dictionary=reference.duplicate(true);var intermediate:Dictionary=cached.duplicate(true);var angular_reference:Dictionary=angular.duplicate(true);var static_baseline:Dictionary=static_reference.duplicate(true);var cutoff_baseline:Dictionary=cutoff_reference.duplicate(true);var candidate:Dictionary=h.duplicate(true)
 	for key in ["build_us","query_us","bound_optimized","radius_computations","radius_cache_hits","static_optimized","prepare_us","static_us","tree_us"]:
-		baseline.erase(key);intermediate.erase(key);angular_reference.erase(key);static_baseline.erase(key);candidate.erase(key)
-	h["perf_matched"]=baseline==intermediate and intermediate==angular_reference and angular_reference==static_baseline and static_baseline==candidate
+		baseline.erase(key);intermediate.erase(key);angular_reference.erase(key);static_baseline.erase(key);cutoff_baseline.erase(key);candidate.erase(key)
+	h["perf_matched"]=baseline==intermediate and intermediate==angular_reference and angular_reference==static_baseline and static_baseline==cutoff_baseline and cutoff_baseline==candidate
 	h["angular_matched"]=intermediate==angular_reference
 	h["static_matched"]=angular_reference==static_baseline
-	h["cutoff_matched"]=static_baseline==candidate
+	h["cutoff_matched"]=static_baseline==cutoff_baseline
+	h["lazy_matched"]=cutoff_baseline==candidate
+	h["lazy_reference_build_us"]=cutoff_reference.get("build_us",0);h["lazy_reference_query_us"]=cutoff_reference.get("query_us",0)
 	h["static_reference_build_us"]=static_reference.get("build_us",0);h["static_reference_query_us"]=static_reference.get("query_us",0)
 	h["static_reference_static_us"]=static_reference.get("static_us",0)
 	h["angular_build_us"]=angular.get("build_us",0);h["angular_query_us"]=angular.get("query_us",0)
@@ -1352,7 +1353,7 @@ func full_interval_probe(a:Node3D,b:Node3D,prism:Dictionary,seed_pair:Array)->Di
 	var prism_lower:float=INF
 	for p in prism.first_hits:prism_lower=minf(prism_lower,float(p.lower_s))
 	h["prism_lower_s"]=prism_lower
-	h.valid=bool(h.perf_matched) and bool(h.angular_matched) and bool(h.static_matched) and bool(h.cutoff_matched) and bool(h.static_optimized) and bool(h.bound_optimized) and int(h.radius_computations)>0 and int(h.radius_cache_hits)>0 and int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and int(h.tested)+int(h.seed_checks)<=100000 and int(h.separated)+int(h.unresolved)+int(h.witnesses)==int(h.tested) and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
+	h.valid=bool(h.perf_matched) and bool(h.angular_matched) and bool(h.static_matched) and bool(h.cutoff_matched) and bool(h.lazy_matched) and bool(h.static_optimized) and bool(h.bound_optimized) and int(h.radius_computations)>0 and int(h.radius_cache_hits)>0 and int(h.total)==836829184 and int(h.tested)+int(h.excluded)==int(h.total) and lo>=0.0 and hi>=lo and hi<=0.2 and hi-lo<0.000002 and hi>=prism_lower-0.000002 and int(h.tested)+int(h.seed_checks)<=100000 and int(h.separated)+int(h.unresolved)+int(h.witnesses)==int(h.tested) and is_finite(witness) and witness<=0.0 and before==var_to_bytes([aa.triangles,bb.triangles])
 	return h
 
 func triangle_aabb_separated(a:Dictionary,b:Dictionary)->bool:

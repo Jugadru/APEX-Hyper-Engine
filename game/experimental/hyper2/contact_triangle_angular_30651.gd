@@ -125,13 +125,40 @@ static func gap_fast(a:Array,b:Array,cutoff:float=INF)->float:
 		if g>cutoff:return g
 	return g
 
-static func sample_fast(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float,cutoff:float=INF)->float:
+## Evaluate axes in the same order, generating each only when needed.
+static func axis_gap(a:Array,b:Array,raw:Array)->float:
+	var n:Array=unit(raw)
+	return -INF if n.is_empty() else projected_gap(a,b,n)
+
+static func gap_lazy(a:Array,b:Array,cutoff:float)->float:
+	var origin:Array=a[0];var aa:Array=[];var bb:Array=[]
+	for p in a:aa.append(sub(p,origin))
+	for p in b:bb.append(sub(p,origin))
+	var ea:Array=edges(aa);var eb:Array=edges(bb)
+	if ea.is_empty() or eb.is_empty():return NAN
+	var na:Array=unit(cross(ea[0],ea[1]));var nb:Array=unit(cross(eb[0],eb[1]))
+	var g:float=axis_gap(aa,bb,na)
+	if g>cutoff:return g
+	g=maxf(g,axis_gap(aa,bb,nb))
+	if g>cutoff:return g
+	for x in ea:
+		g=maxf(g,axis_gap(aa,bb,cross(na,x)))
+		if g>cutoff:return g
+		for y in eb:
+			g=maxf(g,axis_gap(aa,bb,cross(x,y)))
+			if g>cutoff:return g
+	for y in eb:
+		g=maxf(g,axis_gap(aa,bb,cross(nb,y)))
+		if g>cutoff:return g
+	return g
+
+static func sample_fast(a:Array,b:Array,o:Array,v:Array,acc:Array,wa:Array,wb:Array,t:float,cutoff:float=INF,lazy_axes:bool=false)->float:
 	var aa:Array=rotate_triangle(a,wa,t);var bb:Array=[]
 	var offset:Array=add(o,mul(add(v,mul(acc,0.5*t)),t))
 	for p in rotate_triangle(b,wb,t):bb.append(add(p,offset))
-	return gap_fast(aa,bb,cutoff)
+	return gap_lazy(aa,bb,cutoff) if lazy_axes else gap_fast(aa,bb,cutoff)
 
-static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0,optimize_sample:bool=false,optimize_cutoff:bool=false)->Dictionary:
+static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vector3,acc:Vector3,wa:Vector3,wb:Vector3,duration:float,begin_s:float=0.0,optimize_sample:bool=false,optimize_cutoff:bool=false,optimize_lazy:bool=false)->Dictionary:
 	if not offset.is_finite() or not v.is_finite() or not acc.is_finite() or not wa.is_finite() or not wb.is_finite() or not is_finite(duration) or duration<0.0 or duration>2.0 or not is_finite(begin_s) or begin_s<0.0 or begin_s>duration:return {"status":"INVALID"}
 	var aa:Array=prepare(a);var bb:Array=prepare(b)
 	if aa.is_empty() or bb.is_empty():return {"status":"DEGENERATE_OR_INVALID"}
@@ -153,7 +180,7 @@ static func sweep(a:PackedVector3Array,b:PackedVector3Array,offset:Vector3,v:Vec
 		if nodes>=MAX_NODES:return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
 		nodes+=1
 		var cutoff:float=speed*(hi-lo)*0.5+SPACE_EPS
-		var g:float=sample_fast(aa,bb,o,vel,ac,av,bv,mid,cutoff if optimize_cutoff else INF) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,mid)
+		var g:float=sample_fast(aa,bb,o,vel,ac,av,bv,mid,cutoff if optimize_cutoff else INF,optimize_lazy and optimize_cutoff) if optimize_sample else sample(aa,bb,o,vel,ac,av,bv,mid)
 		if not is_finite(g):return {"status":"UNRESOLVED","lower_s":minf(earliest,lo),"upper_s":duration,"nodes":nodes}
 		# Fix the midpoint separating axis: the maximum motion of both
 		# supports along that axis is bounded by speed * half interval.
