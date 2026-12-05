@@ -1700,6 +1700,7 @@ func exact_mesh_event_audit(ui,view,wet:bool)->Dictionary:
 					print("HYPER30651_TRIANGLE_FAILURE "+JSON.stringify(triangle))
 				var full_mesh:Dictionary=compound.get("full_mesh",{})
 				report.full_mesh_reports.append(full_mesh)
+				print("HYPER30651_FULL_INTERVAL_BEGIN "+JSON.stringify({"weather":"wet" if wet else "dry","index":int(report.impulses)}))
 				var temporal:Dictionary=full_interval_probe(model_a,model_b,prism,full_mesh.get("seed_pair",[]))
 				temporal["index"]=int(report.impulses)
 				temporal["tick"]=tick

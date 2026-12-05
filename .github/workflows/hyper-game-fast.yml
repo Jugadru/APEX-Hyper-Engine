@@ -113,7 +113,9 @@ jobs:
 
   physical-preview-graphics:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Six complete detector modes plus original graphical and rational audits.
+    # This is a CI watchdog, not a live simulation performance allowance.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -146,7 +148,20 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -euo pipefail
-          timeout 900s xvfb-run -a -s "-screen 0 1600x1000x24" godot --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/test_physical_preview30651.gd -- --require-graphical > ci-results/physical-preview/run.log 2>&1 || { cat ci-results/physical-preview/run.log; exit 1; }
+          # Keep a bounded watchdog and preserve the actual exit status.
+          # A timeout or incomplete audit must never be treated as a PASS.
+          preview_rc=0
+          timeout --kill-after=30s 1500s xvfb-run -a -s "-screen 0 1600x1000x24" godot --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/test_physical_preview30651.gd -- --require-graphical > ci-results/physical-preview/run.log 2>&1 || preview_rc=$?
+          if [ "$preview_rc" -ne 0 ]; then
+            cat ci-results/physical-preview/run.log
+            completed=$(grep -c '^HYPER30651_FULL_INTERVAL_PROBE ' ci-results/physical-preview/run.log || true)
+            if [ "$preview_rc" -eq 124 ] || [ "$preview_rc" -eq 137 ]; then
+              echo "::error::Graphical audit watchdog expired or process killed (exit $preview_rc); completed temporal probes: $completed/37"
+            else
+              echo "::error::Graphical audit failed (exit $preview_rc); completed temporal probes: $completed/37"
+            fi
+            exit "$preview_rc"
+          fi
           cat ci-results/physical-preview/run.log
           if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^FAIL ' ci-results/physical-preview/run.log; then exit 1; fi
           python3 - <<'PY'
