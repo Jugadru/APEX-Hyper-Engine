@@ -43,6 +43,7 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--ccd", action="store_true")
     p.add_argument("--bvh", action="store_true")
+    p.add_argument("--refit-bvh", action="store_true")
     a = p.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -86,6 +87,8 @@ def main():
             run_ccd(a, d, out, env, godot_version, compiler, source)
         if a.bvh:
             run_bvh(a, d, out, env, godot_version, compiler, source)
+        if a.refit_bvh:
+            run_refit(a, d, out, env, godot_version, compiler, source)
 
 
 def run_ccd(a, d, out, env, godot_version, compiler, source):
@@ -144,6 +147,34 @@ def run_bvh(a, d, out, env, godot_version, compiler, source):
     result["speedup"]=result["median_gdscript_us"]/max(1,result["median_cpp_us"])
     (out/"bvh-result.json").write_text(json.dumps(result,indent=2)+"\n")
     print("APEX_NATIVE_BVH_PARITY "+json.dumps(result))
+
+def run_refit(a, d, out, env, godot_version, compiler, source):
+    target = d/"experimental/hyper2"
+    target.mkdir(parents=True, exist_ok=True)
+    (target/MODULE.name).write_bytes(source)
+    shutil.copyfile(a.refine or REFINE, target/REFINE.name)
+    bvh_source = MODULE.with_name("contact_triangle_bvh_30651.gd")
+    shutil.copyfile(bvh_source, target/bvh_source.name)
+    shutil.copyfile(HERE/"refit_export.gd", d/"refit_export.gd")
+    g=record(run([a.godot,"--headless","--path",d,"--script","res://refit_export.gd"],
+                 out/"refit-godot.log",180,env),"APEX_GODOT_REFIT ")
+    corpus=d/"refit.bin"
+    run([a.cxx,*FLAGS,HERE/"refit.cpp","-o",d/"refit"],out/"refit-compile.log",60)
+    c=record(run([d/"refit",corpus],out/"refit-cpp.log",60),"APEX_CPP_REFIT ")
+    if not (g["cases"]==g["matched"]==g["immutable"]==c["cases"]==c["matched"]==8 and
+            c["invalid_pass"]==9 and c["large"]==1 and c["exhaustive"]>=5 and
+            all(g[k]==c[k] for k in ("pairs","total","nodes")) and
+            g["total"]>=28928**2 and len(c["rebuild_us"])==len(c["refit_us"])==5):
+        raise RuntimeError("Native BVH refit parity gate failed")
+    result={"status":"PASS","scope":"synthetic precomputed guarded boxes; tree build/refit only for timings",
+            "godot_version":godot_version,"compiler":compiler,"flags":FLAGS,
+            "reference_sha256":hashlib.sha256(bvh_source.read_bytes()).hexdigest(),
+            "corpus_sha256":hashlib.sha256(corpus.read_bytes()).hexdigest(),
+            "gdscript":g,"cpp":c,"median_rebuild_us":statistics.median(c["rebuild_us"]),
+            "median_refit_us":statistics.median(c["refit_us"])}
+    result["speedup"]=result["median_rebuild_us"]/max(1,result["median_refit_us"])
+    (out/"refit-result.json").write_text(json.dumps(result,indent=2)+"\n")
+    print("APEX_NATIVE_REFIT_PARITY "+json.dumps(result))
 
 if __name__ == "__main__":
     main()

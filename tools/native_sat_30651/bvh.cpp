@@ -51,6 +51,22 @@ struct Tree{
  }
  explicit Tree(const std::vector<Box>& boxes,int leaf){std::vector<int> ids(boxes.size());std::iota(ids.begin(),ids.end(),0);nodes.reserve(boxes.size()*2);build(boxes,std::move(ids),leaf);}
 };
+Result traverse_boxes(const std::vector<Box>& aa,const std::vector<Box>& bb,const Tree& a,const Tree& b,int limit){
+ Result r{COMPLETE};r.total=static_cast<std::uint64_t>(aa.size())*bb.size();
+ std::vector<Pair> stack{{0,0}};
+ while(!stack.empty()){
+  if(r.visits>=max_visits)return {BUDGET_EXCEEDED,0,0,0,r.visits};
+  auto p=stack.back();stack.pop_back();const Node& l=a.nodes[p.first];const Node& h=b.nodes[p.second];++r.visits;
+  if(!overlap(l.box,h.box)){r.culled+=static_cast<std::uint64_t>(l.count)*h.count;continue;}
+  bool la=l.left<0,lb=h.left<0;
+  if(la&&lb){for(int i:l.ids)for(int j:h.ids){++r.checks;if(!overlap(aa[i],bb[j])){++r.culled;continue;}if(r.pairs.size()>=static_cast<std::size_t>(limit))return {BUDGET_EXCEEDED,0,0,0,r.visits};r.pairs.emplace_back(i,j);}}
+  else if(!la&&(lb||l.count>=h.count)){stack.emplace_back(l.right,p.second);stack.emplace_back(l.left,p.second);}
+  else{stack.emplace_back(p.first,h.right);stack.emplace_back(p.first,h.left);}
+ }
+ std::sort(r.pairs.begin(),r.pairs.end());
+ if(r.culled+r.pairs.size()!=r.total)return {ACCOUNTING_ERROR};
+ return r;
+}
 Result query(const Input& q){
  if(!finite_v(q.o)||!finite_v(q.v)||!finite_v(q.acc)||!finite_v(q.wa)||!finite_v(q.wb)||!std::isfinite(q.duration)||q.duration<0||q.duration>2||q.leaf<1||q.leaf>32||q.limit<1||q.limit>1000000)return {INVALID};
  double ra,rb;if(!prepare_mesh(q.a,q.allow,ra)||!prepare_mesh(q.b,q.allow,rb))return {DEGENERATE_OR_INVALID};
@@ -59,20 +75,7 @@ Result query(const Input& q){
  if(!std::isfinite(scale)||scale>10000||std::max(norm(q.wa),norm(q.wb))*q.duration>10000)return {INVALID};
  V zero{0,0,0};auto aa=swept(q.a,zero,zero,zero,q.wa,q.duration),bb=swept(q.b,q.o,q.v,q.acc,q.wb,q.duration);
  Tree a(aa,q.leaf),b(bb,q.leaf);
- Result r{COMPLETE};r.total=static_cast<std::uint64_t>(aa.size())*bb.size();
- std::vector<Pair> stack{{0,0}};
- while(!stack.empty()){
-  if(r.visits>=max_visits)return {BUDGET_EXCEEDED,0,0,0,r.visits};
-  auto p=stack.back();stack.pop_back();const Node& l=a.nodes[p.first];const Node& h=b.nodes[p.second];++r.visits;
-  if(!overlap(l.box,h.box)){r.culled+=static_cast<std::uint64_t>(l.count)*h.count;continue;}
-  bool la=l.left<0,lb=h.left<0;
-  if(la&&lb){for(int i:l.ids)for(int j:h.ids){++r.checks;if(!overlap(aa[i],bb[j])){++r.culled;continue;}if(r.pairs.size()>=static_cast<std::size_t>(q.limit))return {BUDGET_EXCEEDED,0,0,0,r.visits};r.pairs.emplace_back(i,j);}}
-  else if(!la&&(lb||l.count>=h.count)){stack.emplace_back(l.right,p.second);stack.emplace_back(l.left,p.second);}
-  else{stack.emplace_back(p.first,h.right);stack.emplace_back(p.first,h.left);}
- }
- std::sort(r.pairs.begin(),r.pairs.end());
- if(r.culled+r.pairs.size()!=r.total)return {ACCOUNTING_ERROR};
- return r;
+ return traverse_boxes(aa,bb,a,b,q.limit);
 }
 bool equal(const Result& a,const Result& b){return a.status==b.status&&a.total==b.total&&a.culled==b.culled&&a.checks==b.checks&&a.visits==b.visits&&a.pairs==b.pairs;}
 std::uint64_t checksum(const Result& r){return r.status+r.total+r.culled+r.checks+r.visits+r.pairs.size();}
@@ -80,6 +83,7 @@ double read(std::ifstream& f){double x;if(!f.read(reinterpret_cast<char*>(&x),si
 std::uint64_t integer(std::ifstream& f,std::uint64_t max){double x=read(f);if(!std::isfinite(x)||x<0||x>static_cast<double>(max)||std::floor(x)!=x)throw std::runtime_error("invalid integer");return static_cast<std::uint64_t>(x);}
 V read_v(std::ifstream& f){return {read(f),read(f),read(f)};}
 std::vector<T> mesh(std::ifstream& f){std::vector<T> a(integer(f,100000));for(T& t:a)for(V& p:t)p=read_v(f);return a;}
+#ifndef APEX_BVH_NO_MAIN
 int main(int argc,char** argv){
  try{
  if(argc!=2||sizeof(double)!=8||!std::numeric_limits<double>::is_iec559)return 2;
@@ -102,3 +106,5 @@ int main(int argc,char** argv){
  std::cout<<"],\"checksum\":"<<check<<"}\n";return matched==n?0:1;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 2;}
 }
+
+#endif
