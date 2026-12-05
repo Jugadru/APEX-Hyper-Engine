@@ -236,6 +236,11 @@ jobs:
           assert f["unresolved"] == 0 and f["separated"] == 50649
           probes = [json.loads(line.split("HYPER30651_FULL_INTERVAL_PROBE ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
           assert len(probes) == 37
+          # Freeze per-event contact results, not only aggregate counts.
+          frozen = json.loads(Path("tools/native_sat_30651/frozen_contacts.json").read_text())
+          observed = sorted([{"weather":q["weather"], **{k:q["report"][k] for k in frozen["fields"]}} for q in probes], key=lambda x:(x["weather"],x["index"]))
+          assert observed == frozen["rows"], "Frozen per-event contact reference mismatch"
+          print("HYPER30651_FROZEN_CONTACTS " + json.dumps({"cases":37,"matched":37,"source_commit":frozen["source_commit"]}))
           assert sorted(q["report"]["index"] for q in probes if q["weather"] == "dry") == list(range(1,20))
           assert sorted(q["report"]["index"] for q in probes if q["weather"] == "wet") == list(range(1,19))
           assert sum(q["report"]["axis"] == "vx_mm_s" for q in probes) == 6
@@ -402,5 +407,33 @@ jobs:
         with:
           name: physical-preview-30651
           path: ci-results/physical-preview/
+          if-no-files-found: error
+          retention-days: 7
+
+  native-sat-prototype:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and original inventory
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 tools/verify_evolution_inventory.py
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Standalone C++17 SAT parity against actual Godot module
+        run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-sat-prototype-30651
+          path: ci-results/native-sat/
           if-no-files-found: error
           retention-days: 7

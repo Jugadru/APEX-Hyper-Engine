@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Compile and compare the isolated C++ SAT sample against the Godot reference."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+MODULE = ROOT / "game/experimental/hyper2/contact_triangle_angular_30651.gd"
+REFINE = MODULE.with_name("contact_triangle_refine_30651.gd")
+FLAGS = ["-std=c++17", "-O3", "-ffp-contract=off", "-fno-fast-math", "-fno-associative-math"]
+
+def run(args, log, timeout, env=None):
+    p = subprocess.run([str(a) for a in args], capture_output=True, text=True,
+                       timeout=timeout, env=env)
+    log.write_text(p.stdout + "\n" + p.stderr)
+    print(p.stdout, end="")
+    if p.stderr:
+        print(p.stderr, end="")
+    p.check_returncode()
+    if any(x in p.stdout + p.stderr for x in ("SCRIPT ERROR:", "Parse Error:", "\nERROR:")):
+        raise RuntimeError("Godot reported an error")
+    return p.stdout
+
+def record(text, marker):
+    rows = [json.loads(s[len(marker):]) for s in text.splitlines() if s.startswith(marker)]
+    if len(rows) != 1:
+        raise RuntimeError("Missing or duplicate result: " + marker)
+    return rows[0]
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--godot", default="godot")
+    p.add_argument("--cxx", default="g++")
+    p.add_argument("--reference", type=Path, default=MODULE)
+    p.add_argument("--refine", type=Path)
+    p.add_argument("--output", type=Path, required=True)
+    a = p.parse_args()
+    out = a.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    source = a.reference.read_bytes()
+    with tempfile.TemporaryDirectory(prefix="apex-native-sat-") as tmp:
+        d = Path(tmp)
+        (d / "project.godot").write_text('config_version=5\n[application]\nconfig/name="APEX Native SAT"\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n')
+        (d / "angular.gd").write_bytes(source)
+        if b"res://experimental/hyper2/contact_triangle_refine_30651.gd" in source:
+            target = d / "experimental/hyper2/contact_triangle_refine_30651.gd"
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(a.refine or REFINE, target)
+        shutil.copyfile(HERE / "export.gd", d / "export.gd")
+        env = dict(os.environ, XDG_DATA_HOME=str(d/"data"), XDG_CACHE_HOME=str(d/"cache"), GODOT_SILENCE_ROOT_WARNING="1")
+        godot_version = run([a.godot, "--version"], out/"godot-version.log", 10, env).strip()
+        if godot_version != "4.7.2.stable.official.ed1daf0bf":
+            raise RuntimeError("Unexpected Godot build: " + godot_version)
+        compiler = run([a.cxx, "--version"], out/"compiler-version.log", 10).splitlines()[0]
+        g = record(run([a.godot, "--headless", "--path", d, "--script", "res://export.gd"],
+                       out/"godot.log", 90, env), "APEX_CPP_GODOT_REFERENCE ")
+        corpus = d/"corpus.bin"
+        if corpus.stat().st_size != 16384*36*8:
+            raise RuntimeError("Unexpected corpus length")
+        run([a.cxx, *FLAGS, HERE/"kernel.cpp", "-o", d/"kernel"], out/"compile.log", 60)
+        c = record(run([d/"kernel", corpus], out/"cpp.log", 30), "APEX_CPP_KERNEL ")
+        if not (g["cases"] == 4096 and g["rows"] == c["rows"] == c["exact_equal"] ==
+                c["decision_equal"] == 16384 and c["nan_equal"] == 4096 and
+                c["max_error"] == 0 and g["checksum"] == c["checksum"] and
+                len(g["times_us"]) == len(c["times_us"]) == 5):
+            raise RuntimeError("Native SAT parity gate failed")
+        result = {"status":"PASS","scope":"isolated synthetic SAT sampling only",
+                  "godot_version":godot_version,"compiler":compiler,"flags":FLAGS,
+                  "reference_sha256":hashlib.sha256(source).hexdigest(),
+                  "corpus_sha256":hashlib.file_digest(corpus.open("rb"),"sha256").hexdigest(),
+                  "gdscript":g,"cpp":c,"median_gdscript_us":statistics.median(g["times_us"]),
+                  "median_cpp_us":statistics.median(c["times_us"])}
+        result["speedup"]=result["median_gdscript_us"]/max(1,result["median_cpp_us"])
+        (out/"result.json").write_text(json.dumps(result,indent=2)+"\n")
+        print("APEX_NATIVE_SAT_PARITY "+json.dumps(result))
+
+if __name__ == "__main__":
+    main()
