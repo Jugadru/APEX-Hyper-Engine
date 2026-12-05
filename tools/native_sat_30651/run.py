@@ -42,6 +42,7 @@ def main():
     p.add_argument("--refine", type=Path)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--ccd", action="store_true")
+    p.add_argument("--bvh", action="store_true")
     a = p.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -83,6 +84,8 @@ def main():
         print("APEX_NATIVE_SAT_PARITY "+json.dumps(result))
         if a.ccd:
             run_ccd(a, d, out, env, godot_version, compiler, source)
+        if a.bvh:
+            run_bvh(a, d, out, env, godot_version, compiler, source)
 
 
 def run_ccd(a, d, out, env, godot_version, compiler, source):
@@ -111,6 +114,36 @@ def run_ccd(a, d, out, env, godot_version, compiler, source):
     result["speedup"]=result["median_gdscript_us"]/max(1,result["median_cpp_us"])
     (out/"ccd-result.json").write_text(json.dumps(result,indent=2)+"\n")
     print("APEX_NATIVE_CCD_PARITY "+json.dumps(result))
+
+def run_bvh(a, d, out, env, godot_version, compiler, source):
+    target = d/"experimental/hyper2"
+    target.mkdir(parents=True, exist_ok=True)
+    (target/MODULE.name).write_bytes(source)
+    shutil.copyfile(a.refine or REFINE, target/REFINE.name)
+    bvh_source = MODULE.with_name("contact_triangle_bvh_30651.gd")
+    shutil.copyfile(bvh_source, target/bvh_source.name)
+    shutil.copyfile(HERE/"bvh_export.gd", d/"bvh_export.gd")
+    g=record(run([a.godot,"--headless","--path",d,"--script","res://bvh_export.gd"],
+                 out/"bvh-godot.log",180,env),"APEX_GODOT_BVH ")
+    corpus=d/"bvh.bin"
+    run([a.cxx,*FLAGS,HERE/"bvh.cpp","-o",d/"bvh"],out/"bvh-compile.log",60)
+    c=record(run([d/"bvh",corpus],out/"bvh-cpp.log",60),"APEX_CPP_BVH ")
+    if not (g["cases"]==c["cases"]==c["matched"]==12 and
+            g["large_faces_each"]==28928 and g["total"]>=28928**2 and
+            g["statuses"]==c["statuses"]==[2,2,1,7,0] and
+            all(g[k]==c[k] for k in ("total","culled","pairs","visits","checksum")) and
+            g["total"]==g["culled"]+g["pairs"] and
+            len(g["times_us"])==len(c["times_us"])==3):
+        raise RuntimeError("Native BVH broad-phase parity gate failed")
+    result={"status":"PASS","scope":"fresh swept-box BVH broad phase only; synthetic meshes, not temporal first contact",
+            "godot_version":godot_version,"compiler":compiler,"flags":FLAGS,
+            "reference_sha256":hashlib.sha256(bvh_source.read_bytes()).hexdigest(),
+            "corpus_sha256":hashlib.sha256(corpus.read_bytes()).hexdigest(),
+            "gdscript":g,"cpp":c,"median_gdscript_us":statistics.median(g["times_us"]),
+            "median_cpp_us":statistics.median(c["times_us"])}
+    result["speedup"]=result["median_gdscript_us"]/max(1,result["median_cpp_us"])
+    (out/"bvh-result.json").write_text(json.dumps(result,indent=2)+"\n")
+    print("APEX_NATIVE_BVH_PARITY "+json.dumps(result))
 
 if __name__ == "__main__":
     main()
