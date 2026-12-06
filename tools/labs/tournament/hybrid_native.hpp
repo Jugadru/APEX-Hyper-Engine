@@ -30,7 +30,20 @@ I enc(double x){
 I add(I a,I b){return {a.lo+b.lo,a.hi+b.hi};}
 I neg(I a){return {-a.hi,-a.lo};}
 I sub(I a,I b){return add(a,neg(b));}
+#ifdef APEX_HYBRID_R2
+// Exact signed floor/ceiling for the fixed binary scale, using only nonnegative shifts.
+Z scaled_floor(const Z& x){if(x>=0)return x>>80;return -(((-x)+S-1)>>80);}
+Z scaled_ceil(const Z& x){return -scaled_floor(-x);}
+I mul(I a,I b){
+ if((a.lo==0&&a.hi==0)||(b.lo==0&&b.hi==0))return point(0);
+ if(a.lo==S&&a.hi==S)return b;
+ if(b.lo==S&&b.hi==S)return a;
+ std::array<Z,4> p{a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi};
+ return {scaled_floor(*std::min_element(p.begin(),p.end())),scaled_ceil(*std::max_element(p.begin(),p.end()))};
+}
+#else
 I mul(I a,I b){std::array<Z,4> p{a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi};return {floorq(*std::min_element(p.begin(),p.end()),S),ceilq(*std::max_element(p.begin(),p.end()),S)};}
+#endif
 I div(I a,int n){return {floorq(a.lo,Z(n)),ceilq(a.hi,Z(n))};}
 I abs(I a){return {a.lo>0?a.lo:(a.hi<0?-a.hi:Z(0)),std::max(Z(-a.lo),a.hi)};}
 using IV=std::array<I,3>;using IT=std::array<IV,3>;
@@ -44,6 +57,10 @@ V sub(V a,V b){for(int i=0;i<3;++i)a[i]-=b[i];return a;}
 V cross(V a,V b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};}
 std::pair<I,I> trig(I x){
  if(abs(x).hi>=S)throw std::runtime_error("yaw outside Taylor domain");
+#ifdef APEX_HYBRID_R2
+ // Preserve the original Taylor remainder interval, including at exactly zero.
+ if(x.lo==0&&x.hi==0){Z e=Z(1)<<10;return {{-e,e},{S-e,S+e}};}
+#endif
  I s=x,c=point(S),st=x,ct=c,xx=neg(mul(x,x));
  for(int k=1;k<=12;++k){st=div(mul(st,xx),(2*k)*(2*k+1));ct=div(mul(ct,xx),(2*k-1)*(2*k));s=add(s,st);c=add(c,ct);}
  const Z e=Z(1)<<10;return {add(s,{-e,e}),add(c,{-e,e})};
@@ -64,14 +81,42 @@ struct Prepared{
 };
 T approx(IT a){T t{};for(int i=0;i<3;++i)for(int j=0;j<3;++j)t[i][j]=std::ldexp(Z(a[i][j].lo+a[i][j].hi).convert_to<double>(),-81);return t;}
 bool separated(const Prepared& p,double l,double h){
+#ifdef APEX_HYBRID_R2
+ // World-Y is invariant under yaw. Prove this cardinal projection before
+ // calculating trigonometric poses. No approximate filter can exclude a pair.
+ auto yshift=[&](double t){return add(p.o[1],mul(p.v[1],enc(t)));};
+ I aa=p.a[0][1],bb=add(p.b[0][1],yshift(l));
+ auto extend=[](I& range,const I& x){range.lo=std::min(range.lo,x.lo);range.hi=std::max(range.hi,x.hi);};
+ for(auto& v:p.a)extend(aa,v[1]);
+ I yl=yshift(l),yh=yshift(h);
+ for(auto& v:p.b){extend(bb,add(v[1],yl));extend(bb,add(v[1],yh));}
+ if(bb.lo>aa.hi||aa.lo>bb.hi)return true;
+ auto [la,lb]=p.pose(l);auto [ha,hb]=p.pose(h);
+ I dt=sub(enc(h),enc(l)),err=div(mul(p.accel,mul(dt,dt)),8);
+ for(int axis:{0,2}){
+  I ar=la[0][axis],br=lb[0][axis];
+  for(auto* t:{&la,&ha})for(auto& v:*t)extend(ar,v[axis]);
+  for(auto* t:{&lb,&hb})for(auto& v:*t)extend(br,v[axis]);
+  if(br.lo-ar.hi>err.hi||ar.lo-br.hi>err.hi)return true;
+ }
+ // Remaining axes are evaluated with the original outward-rounded math.
+ auto [ma,mb]=p.pose((l+h)*.5);auto a=approx(ma),b=approx(mb);
+#else
  auto [la,lb]=p.pose(l);auto [ha,hb]=p.pose(h);auto [ma,mb]=p.pose((l+h)*.5);auto a=approx(ma),b=approx(mb);
+#endif
  T ea,eb;for(int i=0;i<3;++i){ea[i]=sub(a[(i+1)%3],a[i]);eb[i]=sub(b[(i+1)%3],b[i]);}
  V na=cross(ea[0],ea[1]),nb=cross(eb[0],eb[1]);
+#ifdef APEX_HYBRID_R2
+ std::vector<V> axes{na,nb};
+#else
  std::vector<V> axes{{1,0,0},{0,1,0},{0,0,1},na,nb};
+#endif
  for(auto x:ea)axes.push_back(cross(na,x));
  for(auto y:eb)axes.push_back(cross(nb,y));
  for(auto x:ea)for(auto y:eb)axes.push_back(cross(x,y));
+#ifndef APEX_HYBRID_R2
  I dt=sub(enc(h),enc(l)),err=div(mul(p.accel,mul(dt,dt)),8);
+#endif
  for(auto ax:axes){
   double scale=std::abs(ax[0])+std::abs(ax[1])+std::abs(ax[2]);if(!std::isfinite(scale)||scale==0)continue;
   for(double& x:ax)x/=scale;auto n=iv(ax);

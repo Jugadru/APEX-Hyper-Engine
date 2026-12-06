@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     # Six complete detector modes plus original graphical and rational audits.
     # This is a CI watchdog, not a live simulation performance allowance.
-    timeout-minutes: 65
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -548,6 +548,20 @@ jobs:
           set -euo pipefail
           timeout 180s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_mesh --parallel 2 > ci-results/physical-preview/hybrid-mesh-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-mesh-build.log; exit 1; }
           timeout 660s python3 tools/labs/tournament/verify_hybrid_native.py ci-results/physical-preview mesh "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh"
+      - name: R2 exact arithmetic optimization and native pair parity
+        run: |
+          set -euo pipefail
+          timeout 240s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_arithmetic_r2 apex_hybrid_native_r2 apex_hybrid_mesh_r2 --parallel 2 > ci-results/physical-preview/hybrid-r2-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-r2-build.log; exit 1; }
+          timeout 60s "$RUNNER_TEMP/apex-hybrid/apex_hybrid_arithmetic_r2" | tee ci-results/physical-preview/hybrid-r2-arithmetic.log
+          cp ci-results/physical-preview/hybrid-native-pair-result.json ci-results/physical-preview/hybrid-r1-pair-result.json
+          cp ci-results/physical-preview/hybrid-native-pair.log ci-results/physical-preview/hybrid-r1-pair.log
+          timeout 240s python3 tools/labs/tournament/verify_hybrid_native.py ci-results/physical-preview pair "$RUNNER_TEMP/apex-hybrid/apex_hybrid_native_r2"
+          cp ci-results/physical-preview/hybrid-native-pair-result.json ci-results/physical-preview/hybrid-r2-pair-result.json
+          cp ci-results/physical-preview/hybrid-native-pair.log ci-results/physical-preview/hybrid-r2-pair.log
+      - name: Alternating same-run R1 R2 mesh benchmark and exact parity
+        run: |
+          set -euo pipefail
+          timeout 2400s python3 tools/labs/tournament/benchmark_hybrid_r2.py ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh" "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh_r2" | tee ci-results/physical-preview/hybrid-r2-benchmark.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

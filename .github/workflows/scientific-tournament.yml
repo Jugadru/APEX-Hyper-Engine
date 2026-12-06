@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 10
+          fetch-depth: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Continuous-Collision-Detection/Tight-Inclusion
@@ -53,7 +53,7 @@ jobs:
           cp "$logger/include/spdlog/fmt/bundled/format.h" tournament-results/fmt-license-header.txt
           cp /usr/share/doc/libeigen3-dev/copyright tournament-results/eigen-copyright.txt
           timeout 90s cmake -S tools/labs/tournament -B "$RUNNER_TEMP/tournament" -DCMAKE_BUILD_TYPE=Release -DTICCD_SOURCE="$ext" -DSPDLOG_SOURCE="$logger" -DFETCHCONTENT_FULLY_DISCONNECTED=ON 2>&1 | tee tournament-results/configure.log
-          timeout 120s cmake --build "$RUNNER_TEMP/tournament" --parallel 2 2>&1 | tee tournament-results/build.log
+          timeout 120s cmake --build "$RUNNER_TEMP/tournament" --target apex_tournament --parallel 2 2>&1 | tee tournament-results/build.log
       - name: Run candidate and exact independent oracle
         env:
           METHOD: ${{ matrix.method }}
