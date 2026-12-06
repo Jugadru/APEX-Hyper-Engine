@@ -1,0 +1,111 @@
+name: APEX Scientific Architecture Tournament R0
+on:
+  push:
+    branches: ['lab/scientific-architecture-tournament']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [baseline, bucket, bfs-adaptive, bucket-adaptive]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Continuous-Collision-Detection/Tight-Inclusion
+          ref: 6f84001a790a9d3362b7c13d410037140d83fa2c
+          path: .apex-external/tight-inclusion
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: gabime/spdlog
+          ref: ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36
+          path: .apex-external/spdlog
+          persist-credentials: false
+      - name: Verify pins and build isolated laboratory
+        run: |
+          set -euo pipefail
+          mkdir -p tournament-results
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code 87d7adf8c9ca5f4e51b6f74f65453b8924bc7b82 HEAD -- game tools/native_sat_30651 tools/labs/tight_inclusion
+          ext="$GITHUB_WORKSPACE/.apex-external/tight-inclusion"
+          logger="$GITHUB_WORKSPACE/.apex-external/spdlog"
+          test "$(git -C "$ext" rev-parse HEAD)" = "6f84001a790a9d3362b7c13d410037140d83fa2c"
+          test "$(git -C "$ext" rev-parse HEAD^{tree})" = "3e47c036427d342cc045df4ff18498b5af0d6f15"
+          test "$(git -C "$logger" rev-parse HEAD)" = "ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36"
+          test "$(git -C "$logger" rev-parse HEAD^{tree})" = "64a823f2b9c61b35897fb89f2a32844a24e87cb6"
+          test -z "$(git -C "$ext" status --porcelain)"
+          test -z "$(git -C "$logger" status --porcelain)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev
+          dpkg-query -W libeigen3-dev > tournament-results/packages.txt
+          c++ --version > tournament-results/compiler.txt
+          cp "$ext/LICENSE" tournament-results/tight-inclusion-LICENSE
+          cp "$logger/LICENSE" tournament-results/spdlog-LICENSE
+          cp "$logger/include/spdlog/fmt/bundled/format.h" tournament-results/fmt-license-header.txt
+          cp /usr/share/doc/libeigen3-dev/copyright tournament-results/eigen-copyright.txt
+          timeout 90s cmake -S tools/labs/tournament -B "$RUNNER_TEMP/tournament" -DCMAKE_BUILD_TYPE=Release -DTICCD_SOURCE="$ext" -DSPDLOG_SOURCE="$logger" -DFETCHCONTENT_FULLY_DISCONNECTED=ON 2>&1 | tee tournament-results/configure.log
+          timeout 120s cmake --build "$RUNNER_TEMP/tournament" --parallel 2 2>&1 | tee tournament-results/build.log
+      - name: Run candidate and exact independent oracle
+        env:
+          METHOD: ${{ matrix.method }}
+        run: |
+          set -uo pipefail
+          timeout 900s "$RUNNER_TEMP/tournament/apex_tournament" "$METHOD" 2>&1 | tee tournament-results/fixtures.log
+          rc=${PIPESTATUS[0]}
+          echo "$rc" > tournament-results/exit-code.txt
+          python3 tools/labs/tournament/oracle.py "$METHOD" tournament-results/fixtures.log tournament-results/result.json "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: tournament-native-${{ matrix.method }}
+          path: tournament-results/
+          if-no-files-found: error
+  ipc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [ipc-raw, ipc-additive]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - name: Isolate IPC dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p tournament-results/wheels
+          python -m venv "$RUNNER_TEMP/ipc-venv"
+          source "$RUNNER_TEMP/ipc-venv/bin/activate"
+          python -m pip download --only-binary=:all: --no-deps -d tournament-results/wheels ipctk==1.6.1 numpy==2.2.6
+          (cd tournament-results/wheels; sha256sum *.whl) > tournament-results/wheel-hashes.txt
+          echo 'f47fbd44c2acc720ef3ccf2ce15def0a887f7e2b92133fee08261b8658547071  ipctk-1.6.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl' > "$RUNNER_TEMP/ipc.sha256"
+          (cd tournament-results/wheels; sha256sum -c "$RUNNER_TEMP/ipc.sha256")
+          python -m pip install --no-index --no-deps tournament-results/wheels/*.whl
+          python -m pip freeze > tournament-results/packages.txt
+          python -c 'import ipctk,numpy; print(ipctk.__file__,numpy.__version__)'
+          rm -rf tournament-results/wheels
+      - name: Compare IPC against exact fixture oracle
+        env:
+          METHOD: ${{ matrix.method }}
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/ipc-venv/bin/activate"
+          timeout 600s python tools/labs/tournament/ipc_compare.py "$METHOD" tournament-results/result.json 2>&1 | tee tournament-results/fixtures.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: tournament-${{ matrix.method }}
+          path: tournament-results/
+          if-no-files-found: error
