@@ -513,7 +513,8 @@ jobs:
 
   native-sat-prototype:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Includes pinned external scientific lab configuration and build.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -548,6 +549,45 @@ jobs:
           r["scope"]="synthetic precomputed boxes; no real vehicle transforms or temporal CCD"
           r["status"]="PASS"
           (p/"multilevel-result.json").write_text(json.dumps(r,indent=2)+"\n")
+          PY
+      - name: Checkout pinned scientific reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Continuous-Collision-Detection/Tight-Inclusion
+          ref: 6f84001a790a9d3362b7c13d410037140d83fa2c
+          path: .apex-external/tight-inclusion
+          persist-credentials: false
+      - name: Independent Tight Inclusion linear CCD laboratory
+        run: |
+          set -euo pipefail
+          ext="$GITHUB_WORKSPACE/.apex-external/tight-inclusion"
+          test "$(git -C "$ext" rev-parse HEAD)" = "6f84001a790a9d3362b7c13d410037140d83fa2c"
+          test "$(git -C "$ext" rev-parse HEAD^{tree})" = "3e47c036427d342cc045df4ff18498b5af0d6f15"
+          test -z "$(git -C "$ext" status --porcelain)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev libspdlog-dev
+          dpkg-query -W libeigen3-dev libspdlog-dev 'libfmt*' > ci-results/native-sat/ticcd-packages.txt
+          cp "$ext/LICENSE" ci-results/native-sat/ticcd-LICENSE.txt
+          for package in libeigen3-dev libspdlog-dev; do
+            cp "/usr/share/doc/$package/copyright" "ci-results/native-sat/ticcd-$package-copyright.txt"
+          done
+          cp tools/labs/tight_inclusion/dependency-lock.json ci-results/native-sat/ticcd-dependency-lock.json
+          timeout 90s cmake -S tools/labs/tight_inclusion -B "$RUNNER_TEMP/apex-ticcd" -DCMAKE_BUILD_TYPE=Release -DTICCD_SOURCE="$ext" -DFETCHCONTENT_FULLY_DISCONNECTED=ON > ci-results/native-sat/ticcd-configure.log 2>&1 || { cat ci-results/native-sat/ticcd-configure.log; exit 1; }
+          timeout 120s cmake --build "$RUNNER_TEMP/apex-ticcd" --parallel 2 > ci-results/native-sat/ticcd-build.log 2>&1 || { cat ci-results/native-sat/ticcd-build.log; exit 1; }
+          timeout 120s "$RUNNER_TEMP/apex-ticcd/apex_ticcd_lab" | tee ci-results/native-sat/ticcd-lab.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/native-sat")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"ticcd-lab.log").read_text().splitlines() if x.startswith("APEX_TICCD_LINEAR_LAB ")]
+          assert len(rows)==1
+          r=rows[0]
+          assert r["status"]=="PASS" and r["primitive_fixtures"]==8 and r["triangle_cases"]==136 and r["primitive_queries"]==2040
+          assert r["false_negatives"]==0 and r["analytical_contacts"]+r["analytical_separations"]==136
+          assert r["apex_witnesses"]+r["apex_unresolved"]==r["analytical_contacts"]
+          assert r["analytical_contacts"]>0 and r["analytical_separations"]>0
+          assert 0<=r["external_max_early_normalized"]<=2e-5
+          (p/"ticcd-result.json").write_text(json.dumps(r,indent=2)+"\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

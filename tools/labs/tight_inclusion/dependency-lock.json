@@ -1,0 +1,29 @@
+{
+  "scope": "offline linear CCD laboratory only",
+  "repository": "https://github.com/Continuous-Collision-Detection/Tight-Inclusion",
+  "commit": "6f84001a790a9d3362b7c13d410037140d83fa2c",
+  "tree": "3e47c036427d342cc045df4ff18498b5af0d6f15",
+  "upstream_project_version": "1.0.4",
+  "license": "MIT",
+  "transitive_dependencies": [
+    {
+      "name": "Eigen",
+      "provider": "Ubuntu libeigen3-dev",
+      "license": "MPL-2.0 (review package notices)",
+      "version": "record installed version in CI"
+    },
+    {
+      "name": "spdlog",
+      "provider": "Ubuntu libspdlog-dev",
+      "license": "MIT (review package notices)",
+      "version": "record installed version in CI"
+    },
+    {
+      "name": "fmt",
+      "provider": "Ubuntu transitive package",
+      "license": "MIT (review package notices)",
+      "version": "record installed version in CI"
+    }
+  ],
+  "production_adoption": false
+}
