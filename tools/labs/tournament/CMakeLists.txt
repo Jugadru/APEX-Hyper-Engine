@@ -32,3 +32,8 @@ target_link_libraries(apex_tournament PRIVATE tight_inclusion::tight_inclusion)
 
 add_executable(apex_hybrid_proposal hybrid_proposal.cpp)
 target_link_libraries(apex_hybrid_proposal PRIVATE tight_inclusion::tight_inclusion)
+
+add_executable(apex_hybrid_native hybrid_native.cpp)
+target_link_libraries(apex_hybrid_native PRIVATE tight_inclusion::tight_inclusion)
+add_executable(apex_hybrid_mesh hybrid_mesh.cpp)
+target_link_libraries(apex_hybrid_mesh PRIVATE tight_inclusion::tight_inclusion)

@@ -51,6 +51,7 @@ function main(){
  }
  req(rows.length===58&&rows.filter(x=>x.kind==='historical').length===9&&rows.filter(x=>x.kind==='witness').length===37&&rows.filter(x=>x.kind==='refinement').length===7,'inventory');
  const input=rows.map((x,i)=>[i,x.h,...x.m.a.flat(),...x.m.b.flat(),...x.m.offset,...x.m.velocity,...x.m.wa,...x.m.wb].join(' ')).join('\n')+'\n';
+ fs.writeFileSync(path.join(p,'hybrid-input.txt'),input);
  const start=Date.now(),proc=spawnSync(exe,[],{input,encoding:'utf8',timeout:180000,maxBuffer:2**20});
  fs.writeFileSync(path.join(p,'hybrid-proposal.log'),(proc.stdout||'')+(proc.stderr||''));
  req(proc.status===0&&!proc.error,'proposal subprocess: '+(proc.error||proc.stderr));

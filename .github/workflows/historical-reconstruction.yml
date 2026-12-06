@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     # Six complete detector modes plus original graphical and rational audits.
     # This is a CI watchdog, not a live simulation performance allowance.
-    timeout-minutes: 48
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -532,12 +532,22 @@ jobs:
           test "$(git -C "$logger" rev-parse HEAD^{tree})" = "64a823f2b9c61b35897fb89f2a32844a24e87cb6"
           test -z "$(git -C "$ext" status --porcelain)"
           test -z "$(git -C "$logger" status --porcelain)"
-          sudo apt-get install -y --no-install-recommends libeigen3-dev
-          dpkg-query -W libeigen3-dev > ci-results/physical-preview/hybrid-packages.txt
+          sudo apt-get install -y --no-install-recommends libeigen3-dev libboost-dev
+          dpkg-query -W libeigen3-dev libboost-dev > ci-results/physical-preview/hybrid-packages.txt
           timeout 90s cmake -S tools/labs/tournament -B "$RUNNER_TEMP/apex-hybrid" -DCMAKE_BUILD_TYPE=Release -DTICCD_SOURCE="$ext" -DSPDLOG_SOURCE="$logger" -DFETCHCONTENT_FULLY_DISCONNECTED=ON > ci-results/physical-preview/hybrid-configure.log 2>&1 || { cat ci-results/physical-preview/hybrid-configure.log; exit 1; }
           timeout 120s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_proposal --parallel 2 > ci-results/physical-preview/hybrid-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-build.log; exit 1; }
           node --check tools/labs/tournament/hybrid_kernel.cjs
           timeout 300s node tools/labs/tournament/hybrid_kernel.cjs ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_proposal" | tee ci-results/physical-preview/hybrid-kernel.log
+      - name: Full native C++ interval parity on 58 original pair cases
+        run: |
+          set -euo pipefail
+          timeout 180s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_native --parallel 2 > ci-results/physical-preview/hybrid-native-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-native-build.log; exit 1; }
+          timeout 240s python3 tools/labs/tournament/verify_hybrid_native.py ci-results/physical-preview pair "$RUNNER_TEMP/apex-hybrid/apex_hybrid_native"
+      - name: Full component hierarchy with experimental native narrow phase
+        run: |
+          set -euo pipefail
+          timeout 180s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_mesh --parallel 2 > ci-results/physical-preview/hybrid-mesh-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-mesh-build.log; exit 1; }
+          timeout 660s python3 tools/labs/tournament/verify_hybrid_native.py ci-results/physical-preview mesh "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
