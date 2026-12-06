@@ -29,3 +29,6 @@ add_compile_options(-ffp-contract=off -fno-fast-math -fno-associative-math)
 add_subdirectory("${TICCD_SOURCE}" "${CMAKE_BINARY_DIR}/tight-inclusion")
 add_executable(apex_tournament native.cpp)
 target_link_libraries(apex_tournament PRIVATE tight_inclusion::tight_inclusion)
+
+add_executable(apex_hybrid_proposal hybrid_proposal.cpp)
+target_link_libraries(apex_hybrid_proposal PRIVATE tight_inclusion::tight_inclusion)

@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     # Six complete detector modes plus original graphical and rational audits.
     # This is a CI watchdog, not a live simulation performance allowance.
-    timeout-minutes: 40
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -507,6 +507,37 @@ jobs:
           node --version
           node --check tools/labs/tournament/historical_chord.cjs
           timeout 240s node tools/labs/tournament/historical_chord.cjs ci-results/physical-preview | tee ci-results/physical-preview/historical-chord.log
+      - name: Checkout pinned hybrid proposal engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Continuous-Collision-Detection/Tight-Inclusion
+          ref: 6f84001a790a9d3362b7c13d410037140d83fa2c
+          path: .apex-external/tight-inclusion
+          persist-credentials: false
+      - name: Checkout pinned hybrid logger
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: gabime/spdlog
+          ref: ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36
+          path: .apex-external/spdlog
+          persist-credentials: false
+      - name: Integrated hybrid pair kernel on original historical geometry
+        run: |
+          set -euo pipefail
+          ext="$GITHUB_WORKSPACE/.apex-external/tight-inclusion"
+          logger="$GITHUB_WORKSPACE/.apex-external/spdlog"
+          test "$(git -C "$ext" rev-parse HEAD)" = "6f84001a790a9d3362b7c13d410037140d83fa2c"
+          test "$(git -C "$ext" rev-parse HEAD^{tree})" = "3e47c036427d342cc045df4ff18498b5af0d6f15"
+          test "$(git -C "$logger" rev-parse HEAD)" = "ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36"
+          test "$(git -C "$logger" rev-parse HEAD^{tree})" = "64a823f2b9c61b35897fb89f2a32844a24e87cb6"
+          test -z "$(git -C "$ext" status --porcelain)"
+          test -z "$(git -C "$logger" status --porcelain)"
+          sudo apt-get install -y --no-install-recommends libeigen3-dev
+          dpkg-query -W libeigen3-dev > ci-results/physical-preview/hybrid-packages.txt
+          timeout 90s cmake -S tools/labs/tournament -B "$RUNNER_TEMP/apex-hybrid" -DCMAKE_BUILD_TYPE=Release -DTICCD_SOURCE="$ext" -DSPDLOG_SOURCE="$logger" -DFETCHCONTENT_FULLY_DISCONNECTED=ON > ci-results/physical-preview/hybrid-configure.log 2>&1 || { cat ci-results/physical-preview/hybrid-configure.log; exit 1; }
+          timeout 120s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_proposal --parallel 2 > ci-results/physical-preview/hybrid-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-build.log; exit 1; }
+          node --check tools/labs/tournament/hybrid_kernel.cjs
+          timeout 300s node tools/labs/tournament/hybrid_kernel.cjs ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_proposal" | tee ci-results/physical-preview/hybrid-kernel.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

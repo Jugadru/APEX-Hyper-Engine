@@ -28,7 +28,8 @@ function trig(x){
  // and 1/27! (sin). 1024 * 2^-80 exceeds both.
  const err=1n<<10n;return[add(s,[-err,err]),add(c,[-err,err])];
 }
-function prove(m,h,limit=65536){
+function prove(m,h,limit=65536,begin=0){
+ if(!Number.isFinite(begin)||begin<0||begin>h)throw Error('invalid begin');
  if(!Number.isFinite(h)||h<0||h>.2+1e-15)throw Error("unsupported interval");
  if(m.wa[0]||m.wa[2]||m.wb[0]||m.wb[2])throw Error("not yaw");
  if(m.a.length!==3||m.b.length!==3||[...m.a,...m.b,m.offset,m.velocity,m.wa,m.wb].some(v=>v.length!==3||!v.every(Number.isFinite)))throw Error("invalid motion");
@@ -43,7 +44,7 @@ function prove(m,h,limit=65536){
   return[mesh(A,wa),mesh(B,wb).map(p=>p.map((x,i)=>add(x,off[i])))];
  }
  const minus=(a,b)=>a.map((x,i)=>x-b[i]),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],midval=x=>Number(x[0]+x[1])/Number(2n*S);
- const stack=[[0,h]];let nodes=0,leaves=0,margin=null;
+ const stack=[[begin,h]];let nodes=0,leaves=0,margin=null;
  while(stack.length){
   if(nodes>=limit)return{status:"UNRESOLVED",nodes,reason:"BUDGET"};nodes++;
   const [l,r]=stack.pop(),mid=(l+r)/2,L=pose(l),R=pose(r),[a,b]=pose(mid).map(t=>t.map(p=>p.map(midval)));
@@ -111,4 +112,23 @@ function main(){
  req(report.status==="PASS","historical chord certificate not complete");
 }
 if(require.main===module){try{main()}catch(e){console.error(e);process.exitCode=1}}
-module.exports={prove,fixtures};
+// Strict transverse segment/face witness evaluated with outward-rounded intervals.
+// No division by an uncertain determinant; coplanar or boundary-only contact
+// is deliberately not certified by this witness.
+function strictWitness(m,t){
+ const tt=I(t),o=iv(m.offset),v=iv(m.velocity);
+ const mesh=(tri,w)=>{const [s,c]=trig(mul(I(w[1]),tt));return tri.map(iv).map(([x,y,z])=>[add(mul(c,x),mul(s,z)),y,sub(mul(c,z),mul(s,x))])};
+ const a=mesh(m.a,m.wa),b=mesh(m.b,m.wb).map(p=>p.map((x,i)=>add(x,add(o[i],mul(v[i],tt)))));
+ const minus=(a,b)=>a.map((x,i)=>sub(x,b[i])),times=(a,k)=>a.map(x=>mul(x,k));
+ const cross=(a,b)=>[sub(mul(a[1],b[2]),mul(a[2],b[1])),sub(mul(a[2],b[0]),mul(a[0],b[2])),sub(mul(a[0],b[1]),mul(a[1],b[0]))];
+ function segment(p,q,f){
+  const n=cross(minus(f[1],f[0]),minus(f[2],f[0]));
+  let dp=dot(n,minus(p,f[0])),dq=dot(n,minus(q,f[0]));
+  if(dp[1]<0n&&dq[0]>0n){[p,q]=[q,p];[dp,dq]=[dq,dp]}
+  if(!(dp[0]>0n&&dq[1]<0n))return false;
+  const den=sub(dp,dq),num=times(p,neg(dq)).map((x,i)=>add(x,mul(q[i],dp)));
+  return f.every((x,i)=>dot(cross(minus(f[(i+1)%3],x),minus(num,times(x,den))),n)[0]>0n);
+ }
+ return [ [a,b],[b,a] ].some(([x,y])=>x.some((p,i)=>segment(p,x[(i+1)%3],y)));
+}
+module.exports={prove,fixtures,strictWitness,readMotion};

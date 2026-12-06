@@ -81,6 +81,7 @@ bool expect(Answer h,bool possible,double t){
  if(!ok)++external_failures;
  return ok;
 }
+#ifndef APEX_TOURNAMENT_NO_MAIN
 int main(int argc,char** argv){try{
  check(argc==2,"method required");variant=argv[1];
  check(variant=="baseline"||variant=="bucket"||variant=="bfs-adaptive"||variant=="bucket-adaptive","unknown method");
@@ -135,3 +136,5 @@ int main(int argc,char** argv){try{
  std::cout<<"APEX_TICCD_LINEAR_LAB {\"status\":\"PASS\",\"primitive_fixtures\":8,\"triangle_cases\":136,\"primitive_queries\":"<<queries<<",\"analytical_contacts\":"<<contacts<<",\"analytical_separations\":"<<separated<<",\"apex_witnesses\":"<<apex_witness<<",\"apex_unresolved\":"<<apex_unresolved<<",\"external_max_early_normalized\":"<<max_early<<",\"false_negatives\":0}\n";
  return 0;
  }catch(const std::exception& e){std::cerr<<"Tight Inclusion lab failed: "<<e.what()<<"\n";return 1;}}
+
+#endif
