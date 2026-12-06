@@ -14,15 +14,18 @@
     },
     {
       "name": "spdlog",
-      "provider": "Ubuntu libspdlog-dev",
-      "license": "MIT (review package notices)",
-      "version": "record installed version in CI"
+      "provider": "verified upstream checkout, bundled fmt enabled",
+      "repository": "https://github.com/gabime/spdlog",
+      "version": "1.11.0",
+      "commit": "ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36",
+      "tree": "64a823f2b9c61b35897fb89f2a32844a24e87cb6",
+      "license": "MIT"
     },
     {
       "name": "fmt",
-      "provider": "Ubuntu transitive package",
-      "license": "MIT (review package notices)",
-      "version": "record installed version in CI"
+      "provider": "bundled in pinned spdlog tree",
+      "version": "9.1.0",
+      "license": "MIT with formatting exception (see bundled format.h)"
     }
   ],
   "production_adoption": false
