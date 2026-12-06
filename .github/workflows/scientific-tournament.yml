@@ -91,7 +91,7 @@ jobs:
           mkdir -p tournament-results/wheels
           python -m venv "$RUNNER_TEMP/ipc-venv"
           source "$RUNNER_TEMP/ipc-venv/bin/activate"
-          python -m pip download --only-binary=:all: --no-deps -d tournament-results/wheels ipctk==1.6.1 numpy==2.2.6
+          python -m pip download --only-binary=:all: --no-deps -d tournament-results/wheels ipctk==1.6.1 numpy==2.2.6 scipy==1.15.3
           (cd tournament-results/wheels; sha256sum *.whl) > tournament-results/wheel-hashes.txt
           echo 'f47fbd44c2acc720ef3ccf2ce15def0a887f7e2b92133fee08261b8658547071  ipctk-1.6.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl' > "$RUNNER_TEMP/ipc.sha256"
           (cd tournament-results/wheels; sha256sum -c "$RUNNER_TEMP/ipc.sha256")

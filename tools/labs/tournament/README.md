@@ -19,3 +19,5 @@ Next: examine per-fixture exact verdict, actual tolerances, query budgets, runti
 References: https://continuous-collision-detection.github.io/tight_inclusion/ ; https://continuous-collision-detection.github.io/scalable_ccd/ ; https://ipc-sim.github.io/rigid-ipc/ ; https://github.com/ipc-sim/ipc-toolkit/tree/19bcab7e1f5a0d2addfcd28513422ff248ea504e ; https://pypi.org/project/ipctk/1.6.1/ .
 
 CI harness hardening: checkout includes frozen parent for protected-path diff, captures expected failing baseline exit code without aborting, records elapsed time and peak RSS, and refuses adaptive approval on any unresolved leaf fallback. No acceptance relaxation.
+
+IPC smoke failed at import with missing scipy (job 146179912908), after successful wheel SHA-256 check. The pinned upstream pyproject explicitly requires numpy and scipy; add scipy==1.15.3 to isolated wheel download, record its hash, and rerun. No scientific result obtained from failed IPC imports.
