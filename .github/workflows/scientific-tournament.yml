@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Continuous-Collision-Detection/Tight-Inclusion
@@ -58,8 +59,10 @@ jobs:
           METHOD: ${{ matrix.method }}
         run: |
           set -uo pipefail
-          timeout 900s "$RUNNER_TEMP/tournament/apex_tournament" "$METHOD" 2>&1 | tee tournament-results/fixtures.log
+          set +e
+          /usr/bin/time -v -o tournament-results/resources.txt timeout 900s "$RUNNER_TEMP/tournament/apex_tournament" "$METHOD" 2>&1 | tee tournament-results/fixtures.log
           rc=${PIPESTATUS[0]}
+          set -e
           echo "$rc" > tournament-results/exit-code.txt
           python3 tools/labs/tournament/oracle.py "$METHOD" tournament-results/fixtures.log tournament-results/result.json "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -102,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/ipc-venv/bin/activate"
-          timeout 600s python tools/labs/tournament/ipc_compare.py "$METHOD" tournament-results/result.json 2>&1 | tee tournament-results/fixtures.log
+          /usr/bin/time -v -o tournament-results/resources.txt timeout 600s python tools/labs/tournament/ipc_compare.py "$METHOD" tournament-results/result.json 2>&1 | tee tournament-results/fixtures.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

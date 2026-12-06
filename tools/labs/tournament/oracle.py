@@ -44,6 +44,11 @@ if __name__=="__main__":
     method,path,output,rc=sys.argv[1:]
     rows=read_native(path)
     result=verdict(rows,method)
+    summary=[dict(re.findall(r"(\w+)=([^ ]+)",line)) for line in Path(path).read_text().splitlines() if line.startswith("APEX_TOURNAMENT_NATIVE method=")]
+    assert len(summary)==1 and summary[0]["method"]==method
+    result.update({k:int(summary[0][k]) for k in ("raw_calls","refined_calls","unresolved_queries","elapsed_ms")})
+    if result["unresolved_queries"]:
+        result["status"]="INCONCLUSIVE"
     print(json.dumps(result),flush=True)
     Path(output).write_text(json.dumps(result,indent=2)+"\n")
     # Baseline job verifies reproduction, not approval of the old solver.

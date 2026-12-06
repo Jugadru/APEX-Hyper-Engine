@@ -17,3 +17,5 @@ EXP-11 Chrono physical response: proposed, NOT_RUN.
 EXP-12 independent Hyper 4.0: proposed, NOT_RUN.
 Next: examine per-fixture exact verdict, actual tolerances, query budgets, runtime and peak RSS before choosing R1; add external NYU dataset and adversarial general geometry, then rotations. Preserve original 18 workflows/37 original mesh cases/292 degeneracies/703 fields as mandatory migration gates; experimental workflow cannot substitute for them.
 References: https://continuous-collision-detection.github.io/tight_inclusion/ ; https://continuous-collision-detection.github.io/scalable_ccd/ ; https://ipc-sim.github.io/rigid-ipc/ ; https://github.com/ipc-sim/ipc-toolkit/tree/19bcab7e1f5a0d2addfcd28513422ff248ea504e ; https://pypi.org/project/ipctk/1.6.1/ .
+
+CI harness hardening: checkout includes frozen parent for protected-path diff, captures expected failing baseline exit code without aborting, records elapsed time and peak RSS, and refuses adaptive approval on any unresolved leaf fallback. No acceptance relaxation.
