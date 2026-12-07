@@ -2,6 +2,7 @@
 #define APEX_TEMPORAL_NO_MAIN
 #include "hybrid_mesh_search.hpp"
 #include <functional>
+#include <cstdlib>
 #include <string>
 std::vector<Node> component_topology(const std::vector<Box>& boxes,const std::vector<int>& counts,int leaf){
  require(!boxes.empty()&&boxes.size()<=100000&&counts.size()<=4096&&!counts.empty(),"component topology size");
@@ -42,6 +43,14 @@ std::vector<int> read_counts(std::ifstream& f){
  return c;
 }
 int main(int argc,char** argv){try{
+#ifdef APEX_HYBRID_R4
+ const char* env=std::getenv("APEX_HYBRID_HINT");
+ std::string mode=env?env:"bucket";
+ if(mode=="bucket")temporal::hybrid_hint_mode=temporal::HintMode::Bucket;
+ else if(mode=="direct")temporal::hybrid_hint_mode=temporal::HintMode::Direct;
+ else if(mode=="legacy")temporal::hybrid_hint_mode=temporal::HintMode::Legacy;
+ else throw std::runtime_error("invalid proposal mode");
+#endif
  require(argc>=2&&argc<=38&&sizeof(double)==8&&std::numeric_limits<double>::is_iec559,"invocation");
  std::uint16_t endian=1;require(*reinterpret_cast<unsigned char*>(&endian)==1,"endian");
  std::vector<Node> previous_a,previous_b;std::vector<int> previous_ca,previous_cb;
@@ -68,6 +77,9 @@ int main(int argc,char** argv){try{
 #ifdef APEX_HYBRID_R3
   auto cc=temporal::hybrid_cache_stats;
   std::cout<<"APEX_HYBRID_CACHE {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"geometry_hits\":"<<cc.geometry_hits<<",\"geometry_misses\":"<<cc.geometry_misses<<",\"pose_hits\":"<<cc.pose_hits<<",\"pose_misses\":"<<cc.pose_misses<<",\"time_hits\":"<<cc.time_hits<<",\"time_misses\":"<<cc.time_misses<<"}\n";
+#endif
+#ifdef APEX_HYBRID_R4
+  std::cout<<"APEX_HYBRID_PROFILE {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"mode\":\""<<mode<<"\",\"calls\":"<<stats.calls<<",\"root_excluded\":"<<stats.root_excluded<<",\"hint_calls\":"<<stats.hint_calls<<",\"hint_used\":"<<stats.hint_used<<",\"legacy_calls\":"<<stats.legacy_calls<<",\"witness_calls\":"<<stats.witness_calls<<",\"prep_ns\":"<<stats.prep_ns<<",\"separator_ns\":"<<stats.separator_ns<<",\"proposal_ns\":"<<stats.proposal_ns<<",\"witness_ns\":"<<stats.witness_ns<<"}\n";
 #endif
   print_case(r,weather,index);
   std::cout<<"APEX_TEMPORAL_COMPONENT_META {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"reused\":"<<(reused?"true":"false")<<",\"topology_us\":"<<topology_us<<",\"nodes\":"<<previous_a.size()+previous_b.size()<<"}\n";

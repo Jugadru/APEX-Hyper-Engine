@@ -10,6 +10,10 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#ifdef APEX_HYBRID_R4
+#include <chrono>
+#include <functional>
+#endif
 #ifdef APEX_HYBRID_R3
 #include <memory>
 #endif
@@ -206,7 +210,20 @@ bool witness(const Prepared& p,double t){
 }
 using P=ticcd::Vector3;using Q=std::array<P,4>;
 P p(V a){return P(a[0],a[1],a[2]);}
-struct Stats{std::uint64_t raw=0,refined=0,unresolved=0,interval_nodes=0;};
+struct Stats{std::uint64_t raw=0,refined=0,unresolved=0,interval_nodes=0;
+#ifdef APEX_HYBRID_R4
+ std::uint64_t calls=0,root_excluded=0,hint_calls=0,hint_used=0,legacy_calls=0,witness_calls=0;
+ std::uint64_t prep_ns=0,separator_ns=0,proposal_ns=0,witness_ns=0;
+#endif
+};
+#ifdef APEX_HYBRID_R4
+using Clock=std::chrono::steady_clock;
+struct ScopedTimer{
+ std::uint64_t& total;Clock::time_point t=Clock::now();
+ explicit ScopedTimer(std::uint64_t& x):total(x){}
+ ~ScopedTimer(){total+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-t).count();}
+};
+#endif
 struct Candidate{bool hit;double t,actual;};
 Candidate raw(bool vf,const Q& a,const Q& b,double ms,Stats& s){
  ++s.raw;double t=std::numeric_limits<double>::infinity(),actual=1e-6;
@@ -244,15 +261,33 @@ Hit solve(const Motion& m,double begin,double h,Stats& stats,bool precheck=true,
 #ifdef APEX_HYBRID_R3
  ,SnapshotCache* cache=nullptr,std::size_t ia=0,std::size_t ib=0
 #endif
+#ifdef APEX_HYBRID_R4
+ ,const std::function<double()>& hint_provider={}
+#endif
  ){
  if(!std::isfinite(begin)||!std::isfinite(h)||begin<0||h<begin||h>.2+1e-15)throw std::runtime_error("unsupported time");
+#ifdef APEX_HYBRID_R4
+ ++stats.calls;auto prep_start=Clock::now();
+#endif
 #ifdef APEX_HYBRID_R3
  Prepared p=cache?Prepared(m,*cache,ia,ib):Prepared(m);
 #else
  Prepared p(m);
 #endif
- if(precheck){++stats.interval_nodes;if(separated(p,begin,h))return {NO_CONTACT,h,h,1,1,0};}
+#ifdef APEX_HYBRID_R4
+ stats.prep_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-prep_start).count();
+ auto sep=[&](double l,double u){ScopedTimer t(stats.separator_ns);return separated(p,l,u);};
+ auto wit=[&](double t){++stats.witness_calls;ScopedTimer timer(stats.witness_ns);return witness(p,t);};
+ if(precheck){++stats.interval_nodes;if(sep(begin,h)){++stats.root_excluded;return {NO_CONTACT,h,h,1,1,0};}}
+ double hint=supplied_hint;
+ if(supplied_hint==-2){++stats.hint_calls;ScopedTimer t(stats.proposal_ns);hint=hint_provider?hint_provider():proposal(m,begin,h,stats);}
+ if(hint>begin&&hint<h)++stats.hint_used;
+#else
+ auto sep=[&](double l,double u){return separated(p,l,u);};
+ auto wit=[&](double t){return witness(p,t);};
+ if(precheck){++stats.interval_nodes;if(sep(begin,h))return {NO_CONTACT,h,h,1,1,0};}
  double hint=supplied_hint==-2?proposal(m,begin,h,stats):supplied_hint;
+#endif
  std::vector<std::array<double,2>> stack;
  if(hint>begin&&hint<h)stack={{hint,h},{begin,hint}};else stack={{begin,h}};
  double earliest=std::numeric_limits<double>::infinity();int nodes=0,excluded=0,leafs=0;
@@ -260,10 +295,10 @@ Hit solve(const Motion& m,double begin,double h,Stats& stats,bool precheck=true,
   auto q=stack.back();stack.pop_back();double l=q[0],u=q[1],mid=(l+u)*.5;
   if(++nodes>65536||l-earliest>=2e-6)return {UNRESOLVED,std::min(l,earliest),h,nodes,excluded,leafs};
   ++stats.interval_nodes;
-  if(separated(p,l,u)){++excluded;continue;}
+  if(sep(l,u)){++excluded;continue;}
   if(u-l<=1e-7||mid<=l||mid>=u){
    ++leafs;earliest=std::min(earliest,l);
-   for(double t:{l,mid,u})if(t-earliest<2e-6&&witness(p,t))return {CONTACT_BRACKET,earliest,t,nodes,excluded,leafs};
+   for(double t:{l,mid,u})if(t-earliest<2e-6&&wit(t))return {CONTACT_BRACKET,earliest,t,nodes,excluded,leafs};
    continue;
   }
   stack.push_back({mid,u});stack.push_back({l,mid});

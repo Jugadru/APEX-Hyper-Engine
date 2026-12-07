@@ -13,6 +13,11 @@ namespace ccd {
 #include "hybrid_native.hpp"
 namespace temporal {
 hn::Stats hybrid_stats;
+#ifdef APEX_HYBRID_R4
+// The mode never decides contact or exclusion; it only selects a split point.
+enum class HintMode{Bucket,Direct,Legacy};
+HintMode hybrid_hint_mode=HintMode::Bucket;
+#endif
 #ifdef APEX_HYBRID_R3
 hn::CacheCounts hybrid_cache_stats;
 #endif
@@ -25,7 +30,23 @@ ccd::Hit hybrid_sweep(const ccd::SweepRow& in
  if(m.acc!=z)return {ccd::INVALID};
  auto x=hn::solve({m.a,m.b,m.o,m.v,m.wa,m.wb},in.begin,in.duration,hybrid_stats
 #ifdef APEX_HYBRID_R3
- ,true,-2,&cache,i,j
+ ,true,
+#ifdef APEX_HYBRID_R4
+ hybrid_hint_mode==HintMode::Direct?-1:-2,
+#else
+ -2,
+#endif
+ &cache,i,j
+#endif
+#ifdef APEX_HYBRID_R4
+ ,hybrid_hint_mode==HintMode::Legacy?std::function<double()>([&](){
+  ++hybrid_stats.legacy_calls;
+  auto proposal=ccd::sweep(in);
+  // Even legacy NO_CONTACT is only a missing hint, not proof.
+  if(proposal.status==ccd::CONTACT_BRACKET||proposal.status==ccd::UNRESOLVED)
+   return std::isfinite(proposal.lo)?proposal.lo:-1.;
+  return -1.;
+ }):std::function<double()>{}
 #endif
  );
  return {x.status==hn::NO_CONTACT?ccd::NO_CONTACT:x.status==hn::CONTACT_BRACKET?ccd::CONTACT_BRACKET:ccd::UNRESOLVED,x.lo,x.hi,0,x.nodes};

@@ -56,3 +56,11 @@ target_link_libraries(apex_hybrid_mesh_r3 PRIVATE tight_inclusion::tight_inclusi
 add_executable(apex_hybrid_cache_test hybrid_cache_test.cpp)
 target_compile_definitions(apex_hybrid_cache_test PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1)
 target_link_libraries(apex_hybrid_cache_test PRIVATE tight_inclusion::tight_inclusion)
+
+# R4 diagnostic candidates share one exact certificate and differ only by hint policy.
+add_executable(apex_hybrid_mesh_r4 hybrid_mesh.cpp)
+target_compile_definitions(apex_hybrid_mesh_r4 PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1 APEX_HYBRID_R4=1)
+target_link_libraries(apex_hybrid_mesh_r4 PRIVATE tight_inclusion::tight_inclusion)
+add_executable(apex_hybrid_hint_test hybrid_hint_test.cpp)
+target_compile_definitions(apex_hybrid_hint_test PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1 APEX_HYBRID_R4=1)
+target_link_libraries(apex_hybrid_hint_test PRIVATE tight_inclusion::tight_inclusion)
