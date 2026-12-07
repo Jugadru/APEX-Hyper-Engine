@@ -1,0 +1,424 @@
+{
+  "schema": "apex-hybrid-disposition-1",
+  "date": "2026-12-07",
+  "verified_head": "7ce1c0bd7b31939fe04b25d2e76c8620eb62212f",
+  "frozen_reference": "87d7adf8c9ca5f4e51b6f74f65453b8924bc7b82",
+  "scope": "37 original full-mesh historical confrontations; same CI runner; not a full race or current main audit",
+  "evidence": {
+    "historical_run": 47917881303,
+    "graphics_job": 146972664646,
+    "tournament_run": 47917881324,
+    "historical_jobs": [
+      {
+        "id": 146972664646,
+        "name": "physical-preview-graphics",
+        "conclusion": "success"
+      },
+      {
+        "id": 146972665413,
+        "name": "native-sat-prototype",
+        "conclusion": "success"
+      },
+      {
+        "id": 146972665432,
+        "name": "game-fast",
+        "conclusion": "success"
+      }
+    ],
+    "tournament_jobs": [
+      {
+        "id": 146972664483,
+        "name": "ipc (ipc-raw)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146972664974,
+        "name": "ipc (ipc-additive)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146972665078,
+        "name": "native (bucket)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146972665313,
+        "name": "native (bfs-adaptive)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146972665321,
+        "name": "native (baseline)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146972665423,
+        "name": "native (bucket-adaptive)",
+        "conclusion": "success"
+      }
+    ]
+  },
+  "measurements": {
+    "reference_query_us": 163011,
+    "reference_build_us": 70849,
+    "r1_median_query_us": 33713277.5,
+    "r2_median_query_us": 19113848,
+    "r3_median_query_us": 11966898.5,
+    "r5_median_query_us": 5558500,
+    "r6_serial_median_query_us": 5374348.5,
+    "r6_methods": [
+      {
+        "mode": "scalar",
+        "workers": 1,
+        "status": "PASS",
+        "median_wall_ms": 5854.141367000011,
+        "median_query_sum_us": 5374348.5,
+        "speedup": 1
+      },
+      {
+        "mode": "sse2",
+        "workers": 1,
+        "status": "PASS",
+        "median_wall_ms": 5853.59638400007,
+        "median_query_sum_us": 5382458,
+        "speedup": 1.0000931022510247
+      },
+      {
+        "mode": "avx2",
+        "workers": 1,
+        "status": "PASS",
+        "median_wall_ms": 5928.761051500032,
+        "median_query_sum_us": 5445686,
+        "speedup": 0.987413949752429
+      },
+      {
+        "mode": "scalar",
+        "workers": 2,
+        "status": "PASS",
+        "median_wall_ms": 3572.617336999997,
+        "median_query_sum_us": 5404403,
+        "speedup": 1.6386141628915283
+      },
+      {
+        "mode": "scalar",
+        "workers": 4,
+        "status": "PASS",
+        "median_wall_ms": 3201.4097179999226,
+        "median_query_sum_us": 8008398,
+        "speedup": 1.828613605464214
+      },
+      {
+        "mode": "avx2",
+        "workers": 4,
+        "status": "PASS",
+        "median_wall_ms": 3274.396840999998,
+        "median_query_sum_us": 7860902.5,
+        "speedup": 1.787853351706802
+      }
+    ],
+    "r6_trials": [
+      {
+        "mode": "scalar",
+        "workers": 1,
+        "trial": 0,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 37,
+        "duplicate": 0,
+        "query_sum_us": 5377824,
+        "wall_ms": 5879.535336000117,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "sse2",
+        "workers": 1,
+        "trial": 1,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 37,
+        "duplicate": 0,
+        "query_sum_us": 5401811,
+        "wall_ms": 5878.545107000036,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "avx2",
+        "workers": 1,
+        "trial": 2,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 37,
+        "duplicate": 0,
+        "query_sum_us": 5400233,
+        "wall_ms": 5878.544981000005,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "scalar",
+        "workers": 2,
+        "trial": 3,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 38,
+        "duplicate": 1,
+        "query_sum_us": 5395954,
+        "wall_ms": 3572.2729069998422,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "scalar",
+        "workers": 4,
+        "trial": 4,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 40,
+        "duplicate": 3,
+        "query_sum_us": 7988775,
+        "wall_ms": 3325.9923179998623,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "avx2",
+        "workers": 4,
+        "trial": 5,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 40,
+        "duplicate": 3,
+        "query_sum_us": 7578296,
+        "wall_ms": 3125.1876599999378,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "avx2",
+        "workers": 4,
+        "trial": 6,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 40,
+        "duplicate": 3,
+        "query_sum_us": 8143509,
+        "wall_ms": 3423.606022000058,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "scalar",
+        "workers": 4,
+        "trial": 7,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 40,
+        "duplicate": 3,
+        "query_sum_us": 8028021,
+        "wall_ms": 3076.827117999983,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "scalar",
+        "workers": 2,
+        "trial": 8,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 38,
+        "duplicate": 1,
+        "query_sum_us": 5412852,
+        "wall_ms": 3572.9617670001517,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "avx2",
+        "workers": 1,
+        "trial": 9,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 37,
+        "duplicate": 0,
+        "query_sum_us": 5491139,
+        "wall_ms": 5978.97712200006,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "sse2",
+        "workers": 1,
+        "trial": 10,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 37,
+        "duplicate": 0,
+        "query_sum_us": 5363105,
+        "wall_ms": 5828.647661000105,
+        "child_maxrss_kib": 33988
+      },
+      {
+        "mode": "scalar",
+        "workers": 1,
+        "trial": 11,
+        "status": "PASS",
+        "unique": 37,
+        "checked": 37,
+        "duplicate": 0,
+        "query_sum_us": 5370873,
+        "wall_ms": 5828.747397999905,
+        "child_maxrss_kib": 33988
+      }
+    ],
+    "r6_winner": {
+      "mode": "scalar",
+      "workers": 4,
+      "status": "PASS",
+      "median_wall_ms": 3201.4097179999226,
+      "median_query_sum_us": 8008398,
+      "speedup": 1.828613605464214
+    },
+    "serial_improvement_over_r1": 6.272998020132115,
+    "serial_reduction_fraction": 0.8405865908468851,
+    "serial_cost_relative_to_frozen_reference": 32.96923827226384
+  },
+  "correctness": {
+    "original": {
+      "status": "PASS",
+      "cases": 37,
+      "brackets_matched": 37,
+      "independent_witnesses": 37,
+      "refits": 36,
+      "same_witness": 35,
+      "exact_upper": 34,
+      "max_upper_delta_s": 3.0847692733537713e-9,
+      "max_width_s": 1.8296093332037522e-7,
+      "certified_refinements": 7,
+      "totals": {
+        "total": 30962679808,
+        "excluded": 30962504514,
+        "tested": 175294,
+        "unresolved": 0,
+        "legacy_unresolved": 7,
+        "refined_separated": 7,
+        "refinement_nodes": 249,
+        "witnesses": 268,
+        "seed_checks": 33,
+        "degenerate_tested": 0,
+        "build_us": 70849,
+        "query_us": 163011,
+        "topology_us": 34380
+      },
+      "flat_build_us": 71292,
+      "flat_query_us": 204720
+    },
+    "arithmetic": {
+      "status": "PASS",
+      "products": 24356,
+      "signed_floor_ceil": 20011,
+      "zero_trig": 1
+    },
+    "cache": {
+      "status": "PASS",
+      "samples": 20028,
+      "epochs": 2,
+      "invalid": 2,
+      "geometry_hits": 39800,
+      "pose_hits": 20028,
+      "pose_misses": 20028,
+      "time_hits": 10022,
+      "time_misses": 10006
+    },
+    "filter": {
+      "status": "PASS",
+      "adjacent_checks": 12020,
+      "rational_enclosures": 96160,
+      "geometric": 4028,
+      "fast_positive": 3738,
+      "inconclusive": 290,
+      "unsupported_checks": 4
+    },
+    "simd": [
+      {
+        "mode": "scalar",
+        "backend": "scalar",
+        "status": "PASS",
+        "products": 30010
+      },
+      {
+        "mode": "sse2",
+        "backend": "sse2",
+        "status": "PASS",
+        "products": 30010
+      },
+      {
+        "mode": "avx2",
+        "backend": "avx2",
+        "status": "PASS",
+        "products": 30010
+      },
+      {
+        "mode": "auto",
+        "backend": "avx2",
+        "status": "PASS",
+        "products": 30010
+      }
+    ],
+    "pair": [
+      {
+        "status": "PASS",
+        "cases": 58,
+        "parity": 58,
+        "integrated": 58,
+        "elapsed_ms": 1163.09306200003
+      },
+      {
+        "status": "PASS",
+        "cases": 37,
+        "passed": 37,
+        "independent_witnesses": 37,
+        "total": 30962679808,
+        "unresolved": 0,
+        "elapsed_ms": 33709.038847999975
+      },
+      {
+        "status": "PASS",
+        "cases": 58,
+        "parity": 58,
+        "integrated": 58,
+        "elapsed_ms": 686.6018999999142
+      }
+    ],
+    "hybrid": {
+      "status": "PASS",
+      "scope": "pair-level hybrid; selected historical witnesses, not full mesh authority",
+      "cases": 58,
+      "passed": 58,
+      "fixtures": 5,
+      "historical": 9,
+      "witnesses": 37,
+      "refinements": 7,
+      "raw_calls": 3504,
+      "proposal_unresolved": 0,
+      "nodes": 1751,
+      "elapsed_ms": 821
+    },
+    "chord": {
+      "historical_certified": 9,
+      "prefix_certified": 37,
+      "component_certified": 7
+    },
+    "r5_shadow": {
+      "attempts": 215824,
+      "hits": 191685,
+      "fallbacks": 24139,
+      "shadow_checks": 191685,
+      "shadow_mismatches": 0,
+      "unsupported": 0,
+      "fast_ns": 398264938,
+      "exact_ns": 11768724983
+    },
+    "r6_unique_case_executions": 444,
+    "r6_total_checked": 458
+  },
+  "decision": {
+    "historical_research": "PASS",
+    "production_replacement": "REJECTED_FOR_MEASURED_WORKLOAD",
+    "live_integration": "NOT_RUN",
+    "disposition": "retain offline diagnostic oracle; stop incremental optimization without new product-driven hypothesis",
+    "current_main_benchmark": "NOT_RUN",
+    "no_merge": true
+  }
+}
