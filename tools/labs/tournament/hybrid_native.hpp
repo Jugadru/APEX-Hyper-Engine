@@ -10,6 +10,9 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#ifdef APEX_HYBRID_R3
+#include <memory>
+#endif
 namespace hn {
 using Z=boost::multiprecision::number<boost::multiprecision::cpp_int_backend<>,boost::multiprecision::et_off>;
 using V=std::array<double,3>;using T=std::array<V,3>;
@@ -66,8 +69,68 @@ std::pair<I,I> trig(I x){
  const Z e=Z(1)<<10;return {add(s,{-e,e}),add(c,{-e,e})};
 }
 struct Motion{T a,b;V o,v,wa,wb;};
+#ifdef APEX_HYBRID_R3
+// Snapshot-owned cache. Geometry and motion are immutable for its lifetime.
+// Direct-mapped caches use full key equality: a hash collision is only a miss.
+struct CacheCounts{
+ std::uint64_t geometry_hits=0,geometry_misses=0,pose_hits=0,pose_misses=0,time_hits=0,time_misses=0;
+};
+struct Geometry {IT tri;I radius;};
+Geometry encode_geometry(const T& t){
+ Geometry g;Z r=0;for(int i=0;i<3;++i){g.tri[i]=iv(t[i]);r=std::max(r,add(abs(g.tri[i][0]),abs(g.tri[i][2])).hi);}g.radius={0,r};return g;
+}
+std::uint64_t time_bits(double t){std::uint64_t x;std::memcpy(&x,&t,8);return x;}
+std::uint64_t mix(std::uint64_t x){x^=x>>30;x*=0xbf58476d1ce4e5b9ULL;x^=x>>27;x*=0x94d049bb133111ebULL;return x^(x>>31);}
+struct SnapshotCache{
+ static constexpr std::size_t time_slots=2048,pose_slots=4096;
+ struct TimeEntry{bool valid=false;std::uint64_t bits=0;std::pair<I,I> a,b;IV shift;};
+ struct PoseEntry{bool valid=false;std::uint64_t bits=0;std::size_t id=0;IT tri;};
+ const std::vector<T>& a;const std::vector<T>& b;const V offset,velocity,angular_a,angular_b;
+ const IV o,v;const I wa,wb;
+ std::vector<std::unique_ptr<Geometry>> ga,gb;
+ std::vector<TimeEntry> times;
+ std::vector<PoseEntry> pa,pb;
+ CacheCounts counts;
+ SnapshotCache(const std::vector<T>& aa,const std::vector<T>& bb,V off,V vel,V w1,V w2):
+  a(aa),b(bb),offset(off),velocity(vel),angular_a(w1),angular_b(w2),o(iv(off)),v(iv(vel)),wa(enc(w1[1])),wb(enc(w2[1])),
+  ga(aa.size()),gb(bb.size()),times(time_slots),pa(pose_slots),pb(pose_slots){
+  if(w1[0]!=0||w1[2]!=0||w2[0]!=0||w2[2]!=0)throw std::runtime_error("unsupported cached rotation");
+ }
+ SnapshotCache(const SnapshotCache&)=delete;SnapshotCache& operator=(const SnapshotCache&)=delete;
+ const Geometry& geometry(bool side,std::size_t id){
+  auto& slots=side?gb:ga;const auto& source=side?b:a;
+  if(id>=slots.size())throw std::runtime_error("cache geometry id");
+  auto& g=slots[id];if(g){++counts.geometry_hits;return *g;}
+  ++counts.geometry_misses;g=std::make_unique<Geometry>(encode_geometry(source[id]));return *g;
+ }
+ const TimeEntry& time(double t){
+  auto bits=time_bits(t);auto& entry=times[mix(bits)&(time_slots-1)];
+  if(entry.valid&&entry.bits==bits){++counts.time_hits;return entry;}
+  ++counts.time_misses;I tt=enc(t);
+  TimeEntry next;next.bits=bits;next.a=trig(mul(wa,tt));next.b=trig(mul(wb,tt));next.shift=add(o,hn::times(v,tt));next.valid=true;
+  entry=std::move(next);return entry;
+ }
+ IT posed(bool side,std::size_t id,double t){
+  auto bits=time_bits(t);auto& slot=(side?pb:pa)[mix(bits^mix(id))&(pose_slots-1)];
+  if(slot.valid&&slot.bits==bits&&slot.id==id){++counts.pose_hits;return slot.tri;}
+  ++counts.pose_misses;const auto& g=geometry(side,id);const auto& e=time(t);
+  auto sc=side?e.b:e.a;auto [s,c]=sc;IT x=g.tri;
+  for(auto& p:x){I xx=p[0],z=p[2];p[0]=add(mul(c,xx),mul(s,z));p[2]=sub(mul(c,z),mul(s,xx));}
+  if(side)for(auto& p:x)p=add(p,e.shift);
+  slot.tri=x;slot.bits=bits;slot.id=id;slot.valid=true;return x;
+ }
+};
+#endif
 struct Prepared{
  IT a,b;IV o,v;I wa,wb,accel;
+#ifdef APEX_HYBRID_R3
+ SnapshotCache* cache=nullptr;std::size_t ia=0,ib=0;
+ Prepared(const Motion& m,SnapshotCache& c,std::size_t i,std::size_t j):o(c.o),v(c.v),wa(c.wa),wb(c.wb),cache(&c),ia(i),ib(j){
+  if(i>=c.a.size()||j>=c.b.size()||m.a!=c.a[i]||m.b!=c.b[j]||m.o!=c.offset||m.v!=c.velocity||m.wa!=c.angular_a||m.wb!=c.angular_b)throw std::runtime_error("cache snapshot mismatch");
+  auto& ga=c.geometry(false,i);auto& gb=c.geometry(true,j);a=ga.tri;b=gb.tri;
+  accel=add(mul(mul(abs(wa),abs(wa)),ga.radius),mul(mul(abs(wb),abs(wb)),gb.radius));
+ }
+#endif
  explicit Prepared(const Motion& m):o(iv(m.o)),v(iv(m.v)),wa(enc(m.wa[1])),wb(enc(m.wb[1])){
   if(m.wa[0]!=0||m.wa[2]!=0||m.wb[0]!=0||m.wb[2]!=0)throw std::runtime_error("unsupported rotation");
   for(int i=0;i<3;++i){a[i]=iv(m.a[i]);b[i]=iv(m.b[i]);}
@@ -75,6 +138,9 @@ struct Prepared{
   accel=add(mul(mul(abs(wa),abs(wa)),radius(a)),mul(mul(abs(wb),abs(wb)),radius(b)));
  }
  std::pair<IT,IT> pose(double t)const{
+#ifdef APEX_HYBRID_R3
+  if(cache)return {cache->posed(false,ia,t),cache->posed(true,ib,t)};
+#endif
   I tt=enc(t);auto mesh=[&](IT x,I w){auto [s,c]=trig(mul(w,tt));for(auto& p:x){I a=p[0],z=p[2];p[0]=add(mul(c,a),mul(s,z));p[2]=sub(mul(c,z),mul(s,a));}return x;};
   auto aa=mesh(a,wa),bb=mesh(b,wb);auto shift=add(o,times(v,tt));for(auto& p:bb)p=add(p,shift);return {aa,bb};
  }
@@ -174,9 +240,17 @@ double proposal(const Motion& m,double begin,double h,Stats& s){
 }
 enum Status {NO_CONTACT,CONTACT_BRACKET,UNRESOLVED};
 struct Hit{Status status;double lo,hi;int nodes,excluded,leafs;};
-Hit solve(const Motion& m,double begin,double h,Stats& stats,bool precheck=true,double supplied_hint=-2){
+Hit solve(const Motion& m,double begin,double h,Stats& stats,bool precheck=true,double supplied_hint=-2
+#ifdef APEX_HYBRID_R3
+ ,SnapshotCache* cache=nullptr,std::size_t ia=0,std::size_t ib=0
+#endif
+ ){
  if(!std::isfinite(begin)||!std::isfinite(h)||begin<0||h<begin||h>.2+1e-15)throw std::runtime_error("unsupported time");
+#ifdef APEX_HYBRID_R3
+ Prepared p=cache?Prepared(m,*cache,ia,ib):Prepared(m);
+#else
  Prepared p(m);
+#endif
  if(precheck){++stats.interval_nodes;if(separated(p,begin,h))return {NO_CONTACT,h,h,1,1,0};}
  double hint=supplied_hint==-2?proposal(m,begin,h,stats):supplied_hint;
  std::vector<std::array<double,2>> stack;

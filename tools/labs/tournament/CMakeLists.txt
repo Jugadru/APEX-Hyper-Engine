@@ -48,3 +48,11 @@ target_link_libraries(apex_hybrid_mesh_r2 PRIVATE tight_inclusion::tight_inclusi
 add_executable(apex_hybrid_arithmetic_r2 hybrid_arithmetic_test.cpp)
 target_compile_definitions(apex_hybrid_arithmetic_r2 PRIVATE APEX_HYBRID_R2=1)
 target_link_libraries(apex_hybrid_arithmetic_r2 PRIVATE tight_inclusion::tight_inclusion)
+
+# R3 snapshot-scoped cache; previous targets remain unchanged.
+add_executable(apex_hybrid_mesh_r3 hybrid_mesh.cpp)
+target_compile_definitions(apex_hybrid_mesh_r3 PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1)
+target_link_libraries(apex_hybrid_mesh_r3 PRIVATE tight_inclusion::tight_inclusion)
+add_executable(apex_hybrid_cache_test hybrid_cache_test.cpp)
+target_compile_definitions(apex_hybrid_cache_test PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1)
+target_link_libraries(apex_hybrid_cache_test PRIVATE tight_inclusion::tight_inclusion)

@@ -13,10 +13,21 @@ namespace ccd {
 #include "hybrid_native.hpp"
 namespace temporal {
 hn::Stats hybrid_stats;
-ccd::Hit hybrid_sweep(const ccd::SweepRow& in){
+#ifdef APEX_HYBRID_R3
+hn::CacheCounts hybrid_cache_stats;
+#endif
+ccd::Hit hybrid_sweep(const ccd::SweepRow& in
+#ifdef APEX_HYBRID_R3
+ ,hn::SnapshotCache& cache,std::size_t i,std::size_t j
+#endif
+ ){
  auto m=in.motion;V z{};
  if(m.acc!=z)return {ccd::INVALID};
- auto x=hn::solve({m.a,m.b,m.o,m.v,m.wa,m.wb},in.begin,in.duration,hybrid_stats);
+ auto x=hn::solve({m.a,m.b,m.o,m.v,m.wa,m.wb},in.begin,in.duration,hybrid_stats
+#ifdef APEX_HYBRID_R3
+ ,true,-2,&cache,i,j
+#endif
+ );
  return {x.status==hn::NO_CONTACT?ccd::NO_CONTACT:x.status==hn::CONTACT_BRACKET?ccd::CONTACT_BRACKET:ccd::UNRESOLVED,x.lo,x.hi,0,x.nodes};
 }
 constexpr double eps=1e-7;
@@ -100,13 +111,21 @@ Outcome search(const Input& q,const std::vector<Node>& topology_a,const std::vec
  std::vector<Node> a,b;
  if(!refit_tree(topology_a,aa,q.leaf,a)||!refit_tree(topology_b,bb,q.leaf,b)){r.status="INVALID_TOPOLOGY";return r;}
  std::vector<double> ar,br,al,bl;for(auto& n:a)ar.push_back(box_radius(n.box));for(auto& n:b)br.push_back(box_radius(n.box));for(auto& x:aa)al.push_back(box_radius(x));for(auto& x:bb)bl.push_back(box_radius(x));
+#ifdef APEX_HYBRID_R3
+ hn::SnapshotCache cache(q.a,q.b,q.o,q.v,q.wa,q.wb);
+ hybrid_cache_stats={};
+#endif
  r.build_us=std::chrono::duration_cast<std::chrono::microseconds>(now()-start).count();auto query_start=now();
  r.total=static_cast<std::uint64_t>(aa.size())*bb.size();double best=q.duration,earliest=inf,legacy=inf;
  auto motion=[&](int i,int j){return Row{q.a[i],q.b[j],q.o,q.v,q.acc,q.wa,q.wb,0,inf,0};};
  if(seed!=Pair{-1,-1}){
   if(seed.first<0||seed.second<0||static_cast<std::size_t>(seed.first)>=q.a.size()||static_cast<std::size_t>(seed.second)>=q.b.size()){r.status="INVALID_SEED";return r;}
   auto m=motion(seed.first,seed.second);
-  if(ccd::valid_triangle(m.a)&&ccd::valid_triangle(m.b)){r.seed_checks=1;auto hit=hybrid_sweep({m,q.duration,0});if(hit.status==ccd::CONTACT_BRACKET){best=hit.hi;earliest=legacy=hit.lo;r.witness=seed;r.seed_valid=true;}}
+  if(ccd::valid_triangle(m.a)&&ccd::valid_triangle(m.b)){r.seed_checks=1;auto hit=hybrid_sweep({m,q.duration,0}
+#ifdef APEX_HYBRID_R3
+ ,cache,seed.first,seed.second
+#endif
+ );if(hit.status==ccd::CONTACT_BRACKET){best=hit.hi;earliest=legacy=hit.lo;r.witness=seed;r.seed_valid=true;}}
  }
  auto node_bound=[&](int i,int j){return lower_bound(a[i].box,b[j].box,q.o,vlo,vhi,axa,axb,best,ar[i],br[j]);};
  std::vector<Item> heap;push(heap,{node_bound(0,0),0,0,r.total,false});
@@ -120,7 +139,11 @@ Outcome search(const Input& q,const std::vector<Node>& topology_a,const std::vec
    auto m=motion(i,j);
    bool bad=!ccd::valid_triangle(m.a)||!ccd::valid_triangle(m.b);
    if(bad)++r.degenerate_tested;
-   auto h=bad?ccd::sweep_degenerate({m,best,lower}):hybrid_sweep({m,best,lower});++r.tested;
+   auto h=bad?ccd::sweep_degenerate({m,best,lower}):hybrid_sweep({m,best,lower}
+#ifdef APEX_HYBRID_R3
+ ,cache,i,j
+#endif
+ );++r.tested;
    if(h.status==ccd::NO_CONTACT)++r.separated;
    else if(h.status==ccd::UNRESOLVED){legacy=std::min(legacy,h.lo);Refinement re;bool applied=false;r.refinement_nodes+=re.nodes;r.raw.push_back({i,j,lower,best,h,re,bad,applied});
     if(applied){++r.separated;++r.refined;}else{++r.unresolved;earliest=std::min(earliest,h.lo);}}
@@ -139,6 +162,9 @@ Outcome search(const Input& q,const std::vector<Node>& topology_a,const std::vec
  r.status="NO_CONTACT";r.lo=r.hi=q.duration;r.legacy=std::isfinite(legacy)?std::min(legacy,best):q.duration;
  if(r.witness.first>=0){r.lo=std::min(earliest,best);r.hi=best;r.status=best-r.lo<bracket_limit?"CONTACT_BRACKET":"UNRESOLVED";auto m=motion(r.witness.first,r.witness.second);m.t=best;r.gap=sample(m);if(!hn::witness(hn::Prepared({m.a,m.b,m.o,m.v,m.wa,m.wb}),best)||!std::isfinite(r.gap)||r.gap>0){r.status="WITNESS_INVALID";return r;}}
  else if(std::isfinite(earliest)){r.status="UNRESOLVED";r.lo=earliest;}
+#ifdef APEX_HYBRID_R3
+ hybrid_cache_stats=cache.counts;
+#endif
  r.query_us=std::chrono::duration_cast<std::chrono::microseconds>(now()-query_start).count();return r;
 }
 }

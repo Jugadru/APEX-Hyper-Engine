@@ -65,6 +65,10 @@ int main(int argc,char** argv){try{
   temporal::hybrid_stats={};auto r=temporal::search(q,previous_a,previous_b,seed);
   auto stats=temporal::hybrid_stats;
   std::cout<<"APEX_HYBRID_MESH_STATS {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"raw\":"<<stats.raw<<",\"refined\":"<<stats.refined<<",\"proposal_unresolved\":"<<stats.unresolved<<",\"interval_nodes\":"<<stats.interval_nodes<<"}\n";
+#ifdef APEX_HYBRID_R3
+  auto cc=temporal::hybrid_cache_stats;
+  std::cout<<"APEX_HYBRID_CACHE {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"geometry_hits\":"<<cc.geometry_hits<<",\"geometry_misses\":"<<cc.geometry_misses<<",\"pose_hits\":"<<cc.pose_hits<<",\"pose_misses\":"<<cc.pose_misses<<",\"time_hits\":"<<cc.time_hits<<",\"time_misses\":"<<cc.time_misses<<"}\n";
+#endif
   print_case(r,weather,index);
   std::cout<<"APEX_TEMPORAL_COMPONENT_META {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"reused\":"<<(reused?"true":"false")<<",\"topology_us\":"<<topology_us<<",\"nodes\":"<<previous_a.size()+previous_b.size()<<"}\n";
   // Keep all outcomes, including failures; independent verifier gates acceptance.
