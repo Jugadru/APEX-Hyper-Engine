@@ -1,0 +1,74 @@
+name: Hyper IPC Toolkit - directed nonlinear CCD
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/labs/ipc_toolkit/**'
+      - '.github/workflows/hyper-ipc-toolkit.yml'
+permissions:
+  contents: read
+jobs:
+  ipc-nonlinear:
+    if: github.head_ref == 'hyper/3.0.6.6-ipc-toolkit' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and mathematical oracle
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          mkdir -p ci-results/ipc
+          /usr/bin/python3 --version
+          /usr/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3,12)'
+          /usr/bin/python3 -m py_compile tools/labs/ipc_toolkit/nonlinear_lab.py
+          /usr/bin/python3 tools/labs/ipc_toolkit/nonlinear_lab.py --oracle-only | tee ci-results/ipc/oracle.log
+      - name: Install hash-locked native wheels
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/apex-ipc-env"
+          cat > ci-results/ipc/requirements.lock <<'EOF'
+          ipctk==1.6.1 --hash=sha256:f47fbd44c2acc720ef3ccf2ce15def0a887f7e2b92133fee08261b8658547071
+          numpy==2.2.6 --hash=sha256:fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249
+          scipy==1.15.3 --hash=sha256:271e3713e645149ea5ea3e97b57fdab61ce61333f97cfae392c28ba786f9bb49
+          EOF
+          # Only published Linux x86-64 CPython 3.12 wheels, no source build.
+          py="$RUNNER_TEMP/apex-ipc-env/bin/python"
+          timeout 120s "$py" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r ci-results/ipc/requirements.lock
+          "$py" -m pip check
+          "$py" -m pip freeze > ci-results/ipc/packages.txt
+          "$py" - <<'PY'
+          from importlib.metadata import distribution
+          from pathlib import Path
+          import platform, sys, subprocess
+          p = Path("ci-results/ipc")
+          (p/"environment.txt").write_text(str(sys.version)+"\n"+platform.platform()+"\n"+subprocess.check_output(["g++","--version"],text=True))
+          for name in ("ipctk","numpy","scipy"):
+              d=distribution(name)
+              (p/(name+"-METADATA.txt")).write_text(d.read_text("METADATA") or "")
+              for f in d.files or ():
+                  if ".dist-info/" in str(f) and ("license" in str(f).lower() or "notice" in str(f).lower()):
+                      dest=p/"licenses"/name/str(f).split(".dist-info/",1)[1]
+                      dest.parent.mkdir(parents=True,exist_ok=True)
+                      dest.write_bytes(f.locate().read_bytes())
+          PY
+      - name: Execute native IPC and APEX differential tests
+        run: |
+          set -euo pipefail
+          timeout 180s "$RUNNER_TEMP/apex-ipc-env/bin/python" tools/labs/ipc_toolkit/nonlinear_lab.py ci-results/ipc/result.json | tee ci-results/ipc/nonlinear.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ipc-toolkit-directed
+          path: ci-results/ipc/
+          if-no-files-found: error
+          retention-days: 7
