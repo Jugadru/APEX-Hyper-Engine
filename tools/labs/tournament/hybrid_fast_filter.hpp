@@ -19,12 +19,51 @@ D pt(double x){return {x,x};}
 D add(D a,D b){return {down(a.lo+b.lo),up(a.hi+b.hi)};}
 D neg(D a){return {-a.hi,-a.lo};}
 D sub(D a,D b){return add(a,neg(b));}
-D mul(D a,D b){
+D mul_scalar(D a,D b){
  if((a.lo==0&&a.hi==0)||(b.lo==0&&b.hi==0))return pt(0);
  if(a.lo==1&&a.hi==1)return b;if(b.lo==1&&b.hi==1)return a;
  std::array<double,4> q{a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi};
  return {down(*std::min_element(q.begin(),q.end())),up(*std::max_element(q.begin(),q.end()))};
 }
+#ifdef APEX_HYBRID_R6
+// SIMD computes the same four rounded products. Scalar widening and min/max
+// preserve the exact endpoint bit pattern and shortcut semantics of R5.
+using MulFn=D(*)(D,D);
+inline MulFn mul_backend=mul_scalar;
+inline const char* backend_name="scalar";
+#ifdef APEX_HYBRID_X86_SIMD
+__attribute__((target("sse2"))) D mul_sse2(D a,D b){
+ if((a.lo==0&&a.hi==0)||(b.lo==0&&b.hi==0))return pt(0);
+ if(a.lo==1&&a.hi==1)return b;if(b.lo==1&&b.hi==1)return a;
+ std::array<double,4> q;
+ __m128d bv=_mm_setr_pd(b.lo,b.hi);
+ _mm_storeu_pd(q.data(),_mm_mul_pd(_mm_set1_pd(a.lo),bv));
+ _mm_storeu_pd(q.data()+2,_mm_mul_pd(_mm_set1_pd(a.hi),bv));
+ return {down(*std::min_element(q.begin(),q.end())),up(*std::max_element(q.begin(),q.end()))};
+}
+__attribute__((target("avx2"))) D mul_avx2(D a,D b){
+ if((a.lo==0&&a.hi==0)||(b.lo==0&&b.hi==0))return pt(0);
+ if(a.lo==1&&a.hi==1)return b;if(b.lo==1&&b.hi==1)return a;
+ std::array<double,4> q;
+ auto av=_mm256_setr_pd(a.lo,a.lo,a.hi,a.hi),bv=_mm256_setr_pd(b.lo,b.hi,b.lo,b.hi);
+ _mm256_storeu_pd(q.data(),_mm256_mul_pd(av,bv));
+ return {down(*std::min_element(q.begin(),q.end())),up(*std::max_element(q.begin(),q.end()))};
+}
+#endif
+bool configure_backend(const std::string& wanted){
+ mul_backend=mul_scalar;backend_name="scalar";
+ if(wanted=="scalar")return true;
+#ifdef APEX_HYBRID_X86_SIMD
+ __builtin_cpu_init();
+ if((wanted=="avx2"||wanted=="auto")&&__builtin_cpu_supports("avx2")){mul_backend=mul_avx2;backend_name="avx2";return true;}
+ if((wanted=="sse2"||wanted=="auto")&&__builtin_cpu_supports("sse2")){mul_backend=mul_sse2;backend_name="sse2";return true;}
+#endif
+ return wanted=="auto"; // forced unavailable backend is explicitly SKIPPED by harness
+}
+D mul(D a,D b){return mul_backend(a,b);}
+#else
+D mul(D a,D b){return mul_scalar(a,b);}
+#endif
 D div(D a,int n){return {down(a.lo/double(n)),up(a.hi/double(n))};}
 D abs(D a){return {a.lo>0?a.lo:a.hi<0?-a.hi:0.,std::max(-a.lo,a.hi)};}
 bool bounded(double x){return std::isfinite(x)&&std::abs(x)<=10000.;}

@@ -586,6 +586,12 @@ jobs:
         run: |
           set -euo pipefail
           timeout 3100s python3 tools/labs/tournament/benchmark_hybrid_r5.py ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh_r5" | tee ci-results/physical-preview/hybrid-r5-benchmark.log
+      - name: R6 runtime SIMD differential and bounded parallel replay
+        run: |
+          set -euo pipefail
+          timeout 240s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_simd_test apex_hybrid_mesh_r6 --parallel 2 > ci-results/physical-preview/hybrid-r6-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-r6-build.log; exit 1; }
+          timeout 120s "$RUNNER_TEMP/apex-hybrid/apex_hybrid_simd_test" | tee ci-results/physical-preview/hybrid-r6-simd-test.log
+          timeout 1800s python3 tools/labs/tournament/benchmark_hybrid_r6.py ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh_r6" | tee ci-results/physical-preview/hybrid-r6-benchmark.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

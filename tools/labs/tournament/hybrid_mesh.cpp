@@ -59,6 +59,13 @@ int main(int argc,char** argv){try{
  else if(filter_mode=="shadow")hn::fast::mode=hn::fast::Mode::Shadow;
  else throw std::runtime_error("invalid filter mode");
 #endif
+#ifdef APEX_HYBRID_R6
+ const char* simd_env=std::getenv("APEX_HYBRID_SIMD");
+ std::string simd_mode=simd_env?simd_env:"scalar";
+ if(!hn::fast::configure_backend(simd_mode)){std::cerr<<"APEX_SIMD_UNSUPPORTED "<<simd_mode<<"\n";return 77;}
+ std::cout<<"APEX_HYBRID_SIMD {\"requested\":\""<<simd_mode<<"\",\"actual\":\""<<hn::fast::backend_name<<"\"}\n";
+ if(argc==2&&std::string(argv[1])=="--capability")return 0;
+#endif
  require(argc>=2&&argc<=38&&sizeof(double)==8&&std::numeric_limits<double>::is_iec559,"invocation");
  std::uint16_t endian=1;require(*reinterpret_cast<unsigned char*>(&endian)==1,"endian");
  std::vector<Node> previous_a,previous_b;std::vector<int> previous_ca,previous_cb;

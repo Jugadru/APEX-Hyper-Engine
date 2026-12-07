@@ -17,6 +17,12 @@
 #ifdef APEX_HYBRID_R5
 #include <cfenv>
 #endif
+#ifdef APEX_HYBRID_R6
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define APEX_HYBRID_X86_SIMD 1
+#endif
+#endif
 #ifdef APEX_HYBRID_R3
 #include <memory>
 #endif
