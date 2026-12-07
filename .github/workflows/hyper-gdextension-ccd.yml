@@ -1,0 +1,186 @@
+name: Hyper GDExtension - binary64 CCD bridge
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/labs/gdextension_ccd/**'
+      - '.github/workflows/hyper-gdextension-ccd.yml'
+permissions:
+  contents: read
+jobs:
+  bridge-linux:
+    if: github.head_ref == 'hyper/3.0.6.6-ipc-toolkit' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: godotengine/godot-cpp
+          ref: 5ffd70e34d0ab87009a9f0ffa3361bc8f4b09731
+          path: .apex-external/godot-cpp
+          persist-credentials: false
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Verify source identities and API
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results/gde
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          ext="$GITHUB_WORKSPACE/.apex-external/godot-cpp"
+          test "$(git -C "$ext" rev-parse HEAD)" = 5ffd70e34d0ab87009a9f0ffa3361bc8f4b09731
+          test -z "$(git -C "$ext" status --porcelain)"
+          git -C "$ext" rev-parse HEAD HEAD^{tree} > ci-results/gde/godot-cpp-revision.txt
+          cp "$ext/LICENSE.md" ci-results/gde/godot-cpp-LICENSE.md
+          python3 - <<'PY'
+          import json
+          h=json.load(open(".apex-external/godot-cpp/gdextension/extension_api.json"))["header"]
+          assert (h["version_major"],h["version_minor"],h["precision"])==(4,7,"single"),h
+          print(h)
+          PY
+          godot --version | tee ci-results/gde/godot-version.txt
+          grep -q '^4\.7\.2\.stable' ci-results/gde/godot-version.txt
+      - name: Construct isolated Godot fixture and native reference
+        run: |
+          set -euo pipefail
+          export PROBE="$RUNNER_TEMP/apex-gde-project"
+          mkdir -p "$PROBE"
+          python3 - <<'PY'
+          import os, struct, random
+          from pathlib import Path
+          p=Path(os.environ["PROBE"])
+          tri=[0.,0.,0.,2.,0.,0.,0.,0.,2.]
+          z=[0.,0.,0.]
+          rows=[]
+          def row(a,b,c,wa=z,wb=z,d=1.,begin=0.,shape=tri):
+              return tri+shape+[0.,c,0.,0.,b,0.,0.,2*a,0.]+wa+wb+[d,begin]
+          for a,b,c in [(0,-2,1),(0,-1,1),(0,-1,2),(16,-16,3),(4,-4,1),(4,-4,2),(-1,0,1),(-4,0,1)]:
+              for k in (.5,1,2):
+                  rows.append(row(k*a,k*b,k*c))
+          rng=random.Random(3066)
+          for i in range(64):
+              rows.append(row(rng.uniform(-2,2),rng.uniform(-3,3),rng.uniform(.1,3),
+                  [rng.uniform(-1,1) for _ in range(3)],[rng.uniform(-1,1) for _ in range(3)],
+                  d=rng.uniform(.25,1),begin=0.))
+          rows.extend([row(0,0,1,d=-1),row(0,0,1,begin=2),row(0,0,1,shape=[0.]*9),
+                       row(0,0,float("nan")),row(0,0,1,d=0),row(0,0,0)])
+          assert len(rows)==94 and all(len(x)==35 for x in rows)
+          (p/"input.bin").write_bytes(b"".join(struct.pack("<35d",*x) for x in rows))
+          PY
+          g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math -DAPEX_BRIDGE_STANDALONE tools/labs/gdextension_ccd/bridge.cpp -o "$RUNNER_TEMP/apex-bridge-reference"
+          timeout 90s "$RUNNER_TEMP/apex-bridge-reference" "$PROBE/input.bin" "$PROBE/reference.bin"
+          cat > "$PROBE/project.godot" <<'EOF'
+          config_version=5
+          [application]
+          config/name="APEX isolated CCD bridge"
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          EOF
+          cat > "$PROBE/apex.gdextension" <<'EOF'
+          [configuration]
+          entry_symbol = "apex_ccd_init"
+          compatibility_minimum = "4.7"
+          [libraries]
+          linux.debug.x86_64 = "res://libapex_ccd.so"
+          linux.release.x86_64 = "res://libapex_ccd.so"
+          EOF
+          cat > "$PROBE/test.gd" <<'EOF'
+          extends SceneTree
+          func fail(message: String) -> void:
+              push_error(message)
+              quit(1)
+          func _initialize() -> void:
+              if not ClassDB.class_exists("ApexCcdBridge"):
+                  fail("native extension not registered")
+                  return
+              var bridge: Object = ClassDB.instantiate("ApexCcdBridge")
+              if bridge == null or bridge.call("contract_version") != 1:
+                  fail("contract")
+                  return
+              var input := FileAccess.get_file_as_bytes("res://input.bin").to_float64_array()
+              var reference := FileAccess.get_file_as_bytes("res://reference.bin").to_float64_array()
+              var values := PackedFloat64Array([1.0 + pow(2.0,-40), 0.5 + pow(2.0,-45), -0.125, 1.0e-100])
+              if bridge.call("binary64_roundtrip",values) != values:
+                  fail("binary64 roundtrip")
+                  return
+              var start := Time.get_ticks_usec()
+              var result: PackedFloat64Array = bridge.call("sweep_batch",input)
+              var elapsed := Time.get_ticks_usec() - start
+              if input.size() != 94*35 or result.size() != 94*5 or reference.size() != result.size():
+                  fail("row accounting")
+                  return
+              for i in range(result.size()):
+                  if result[i] != reference[i]:
+                      fail("field mismatch %d: %s vs %s" % [i,result[i],reference[i]])
+                      return
+              if result[0] != 4 or abs(result[2] - 0.5) > 2e-6 or result[6*5] != 3:
+                  fail("analytic directed checks")
+                  return
+              var oversized := PackedFloat64Array()
+              oversized.resize(4097*35)
+              for malformed in [PackedFloat64Array(),PackedFloat64Array([1.0]),oversized]:
+                  if not bridge.call("sweep_batch",malformed).is_empty():
+                      fail("malformed batch accepted")
+                      return
+              if bridge.call("sweep_batch",input) != result:
+                  fail("repeat determinism")
+                  return
+              print("APEX_GDE_BRIDGE " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"binary64":4,"malformed_batches":3,"repeat":true,"batch_us":elapsed,"scope":"isolated read-only Linux native bridge"}))
+              quit(0)
+          EOF
+          cp "$PROBE/input.bin" "$PROBE/reference.bin" ci-results/gde/
+      - name: Build native GDExtension using pinned godot-cpp
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/apex-gde-build-source"
+          mkdir -p "$src"
+          printf '%s\n' '{"enabled_classes":["RefCounted"]}' > "$src/profile.json"
+          cat > "$src/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(ApexCcdBridge LANGUAGES CXX)
+          set(GODOTCPP_TARGET template_debug CACHE STRING "" FORCE)
+          set(GODOTCPP_PRECISION single CACHE STRING "" FORCE)
+          set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/profile.json" CACHE PATH "" FORCE)
+          add_subdirectory("${GODOT_CPP}" godot-cpp)
+          add_library(apex_ccd SHARED "${APEX_BRIDGE}")
+          target_compile_features(apex_ccd PRIVATE cxx_std_17)
+          target_compile_options(apex_ccd PRIVATE -O3 -ffp-contract=off -fno-fast-math -fno-associative-math)
+          target_link_libraries(apex_ccd PRIVATE godot-cpp)
+          set_target_properties(apex_ccd PROPERTIES CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${PROBE}")
+          EOF
+          build="$RUNNER_TEMP/apex-gde-build"
+          timeout 180s cmake -G Ninja -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            -DGODOT_CPP="$GITHUB_WORKSPACE/.apex-external/godot-cpp" \
+            -DAPEX_BRIDGE="$GITHUB_WORKSPACE/tools/labs/gdextension_ccd/bridge.cpp" \
+            -DPROBE="$RUNNER_TEMP/apex-gde-project" > ci-results/gde/configure.log 2>&1 || { tail -100 ci-results/gde/configure.log; exit 1; }
+          timeout 600s cmake --build "$build" --target apex_ccd --parallel 2 > ci-results/gde/build.log 2>&1 || { tail -100 ci-results/gde/build.log; exit 1; }
+          test -f "$RUNNER_TEMP/apex-gde-project/libapex_ccd.so"
+      - name: Load actual Godot and verify binary64 batch
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/apex-gde-project"
+          mkdir -p "$p/.godot"
+          printf '%s\n' 'res://apex.gdextension' > "$p/.godot/extension_list.cfg"
+          timeout 90s godot --headless --path "$p" --script res://test.gd 2>&1 | tee ci-results/gde/run.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GDE_BRIDGE ")]
+          assert len(rows)==1 and all(rows[0][k]==v for k,v in dict(status="PASS",rows=94,fields=470,binary64=4,malformed_batches=3,repeat=True).items())
+          (p/"result.json").write_text(json.dumps(rows[0],indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gdextension-ccd-linux
+          path: ci-results/gde/
+          if-no-files-found: error
+          retention-days: 7
