@@ -64,3 +64,15 @@ target_link_libraries(apex_hybrid_mesh_r4 PRIVATE tight_inclusion::tight_inclusi
 add_executable(apex_hybrid_hint_test hybrid_hint_test.cpp)
 target_compile_definitions(apex_hybrid_hint_test PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1 APEX_HYBRID_R4=1)
 target_link_libraries(apex_hybrid_hint_test PRIVATE tight_inclusion::tight_inclusion)
+
+# R5 retains exact R4 and adds a strictly rounded scalar filter.
+foreach(target apex_hybrid_mesh_r5 apex_hybrid_filter_test)
+  if(target STREQUAL "apex_hybrid_mesh_r5")
+    add_executable(${target} hybrid_mesh.cpp)
+  else()
+    add_executable(${target} hybrid_filter_test.cpp)
+  endif()
+  target_compile_definitions(${target} PRIVATE APEX_HYBRID_R2=1 APEX_HYBRID_R3=1 APEX_HYBRID_R4=1 APEX_HYBRID_R5=1)
+  target_compile_options(${target} PRIVATE -frounding-math -ffp-contract=off -fno-fast-math -fno-associative-math)
+  target_link_libraries(${target} PRIVATE tight_inclusion::tight_inclusion)
+endforeach()

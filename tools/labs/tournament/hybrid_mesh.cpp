@@ -51,6 +51,14 @@ int main(int argc,char** argv){try{
  else if(mode=="legacy")temporal::hybrid_hint_mode=temporal::HintMode::Legacy;
  else throw std::runtime_error("invalid proposal mode");
 #endif
+#ifdef APEX_HYBRID_R5
+ const char* filter_env=std::getenv("APEX_HYBRID_FILTER");
+ std::string filter_mode=filter_env?filter_env:"fast";
+ if(filter_mode=="off")hn::fast::mode=hn::fast::Mode::Off;
+ else if(filter_mode=="fast")hn::fast::mode=hn::fast::Mode::Fast;
+ else if(filter_mode=="shadow")hn::fast::mode=hn::fast::Mode::Shadow;
+ else throw std::runtime_error("invalid filter mode");
+#endif
  require(argc>=2&&argc<=38&&sizeof(double)==8&&std::numeric_limits<double>::is_iec559,"invocation");
  std::uint16_t endian=1;require(*reinterpret_cast<unsigned char*>(&endian)==1,"endian");
  std::vector<Node> previous_a,previous_b;std::vector<int> previous_ca,previous_cb;
@@ -80,6 +88,9 @@ int main(int argc,char** argv){try{
 #endif
 #ifdef APEX_HYBRID_R4
   std::cout<<"APEX_HYBRID_PROFILE {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"mode\":\""<<mode<<"\",\"calls\":"<<stats.calls<<",\"root_excluded\":"<<stats.root_excluded<<",\"hint_calls\":"<<stats.hint_calls<<",\"hint_used\":"<<stats.hint_used<<",\"legacy_calls\":"<<stats.legacy_calls<<",\"witness_calls\":"<<stats.witness_calls<<",\"prep_ns\":"<<stats.prep_ns<<",\"separator_ns\":"<<stats.separator_ns<<",\"proposal_ns\":"<<stats.proposal_ns<<",\"witness_ns\":"<<stats.witness_ns<<"}\n";
+#endif
+#ifdef APEX_HYBRID_R5
+  std::cout<<"APEX_HYBRID_FILTER {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"filter\":\""<<filter_mode<<"\",\"attempts\":"<<stats.fast_attempts<<",\"hits\":"<<stats.fast_hits<<",\"fallbacks\":"<<stats.exact_fallbacks<<",\"shadow_checks\":"<<stats.shadow_checks<<",\"shadow_mismatches\":"<<stats.shadow_mismatches<<",\"unsupported\":"<<stats.unsupported<<",\"fast_ns\":"<<stats.fast_ns<<",\"exact_ns\":"<<stats.exact_ns<<"}\n";
 #endif
   print_case(r,weather,index);
   std::cout<<"APEX_TEMPORAL_COMPONENT_META {\"weather\":\""<<(weather?"wet":"dry")<<"\",\"index\":"<<index<<",\"reused\":"<<(reused?"true":"false")<<",\"topology_us\":"<<topology_us<<",\"nodes\":"<<previous_a.size()+previous_b.size()<<"}\n";

@@ -577,6 +577,15 @@ jobs:
           timeout 180s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_hint_test apex_hybrid_mesh_r4 --parallel 2 > ci-results/physical-preview/hybrid-r4-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-r4-build.log; exit 1; }
           timeout 120s "$RUNNER_TEMP/apex-hybrid/apex_hybrid_hint_test" | tee ci-results/physical-preview/hybrid-r4-hint-test.log
           timeout 3600s python3 tools/labs/tournament/benchmark_hybrid_r4.py ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh_r4" | tee ci-results/physical-preview/hybrid-r4-benchmark.log
+      - name: R5 conservative binary64 filter and rational differential tests
+        run: |
+          set -euo pipefail
+          timeout 240s cmake --build "$RUNNER_TEMP/apex-hybrid" --target apex_hybrid_filter_test apex_hybrid_mesh_r5 --parallel 2 > ci-results/physical-preview/hybrid-r5-build.log 2>&1 || { cat ci-results/physical-preview/hybrid-r5-build.log; exit 1; }
+          timeout 180s "$RUNNER_TEMP/apex-hybrid/apex_hybrid_filter_test" | tee ci-results/physical-preview/hybrid-r5-filter-test.log
+      - name: R5 alternating benchmark and mandatory exact shadow verification
+        run: |
+          set -euo pipefail
+          timeout 3100s python3 tools/labs/tournament/benchmark_hybrid_r5.py ci-results/physical-preview "$RUNNER_TEMP/apex-hybrid/apex_hybrid_mesh_r5" | tee ci-results/physical-preview/hybrid-r5-benchmark.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

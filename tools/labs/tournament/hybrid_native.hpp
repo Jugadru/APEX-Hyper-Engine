@@ -14,6 +14,9 @@
 #include <chrono>
 #include <functional>
 #endif
+#ifdef APEX_HYBRID_R5
+#include <cfenv>
+#endif
 #ifdef APEX_HYBRID_R3
 #include <memory>
 #endif
@@ -73,6 +76,9 @@ std::pair<I,I> trig(I x){
  const Z e=Z(1)<<10;return {add(s,{-e,e}),add(c,{-e,e})};
 }
 struct Motion{T a,b;V o,v,wa,wb;};
+#ifdef APEX_HYBRID_R5
+#include "hybrid_fast_filter.hpp"
+#endif
 #ifdef APEX_HYBRID_R3
 // Snapshot-owned cache. Geometry and motion are immutable for its lifetime.
 // Direct-mapped caches use full key equality: a hash collision is only a miss.
@@ -214,6 +220,9 @@ struct Stats{std::uint64_t raw=0,refined=0,unresolved=0,interval_nodes=0;
 #ifdef APEX_HYBRID_R4
  std::uint64_t calls=0,root_excluded=0,hint_calls=0,hint_used=0,legacy_calls=0,witness_calls=0;
  std::uint64_t prep_ns=0,separator_ns=0,proposal_ns=0,witness_ns=0;
+#ifdef APEX_HYBRID_R5
+ std::uint64_t fast_attempts=0,fast_hits=0,exact_fallbacks=0,shadow_checks=0,shadow_mismatches=0,unsupported=0,fast_ns=0,exact_ns=0;
+#endif
 #endif
 };
 #ifdef APEX_HYBRID_R4
@@ -276,7 +285,29 @@ Hit solve(const Motion& m,double begin,double h,Stats& stats,bool precheck=true,
 #endif
 #ifdef APEX_HYBRID_R4
  stats.prep_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-prep_start).count();
+#ifdef APEX_HYBRID_R5
+ bool use_fast=fast::mode!=fast::Mode::Off&&fast::environment()&&fast::valid(m,begin,h);
+ if(fast::mode!=fast::Mode::Off&&!use_fast)++stats.unsupported;
+ fast::Filter filter(m);
+ auto sep=[&](double l,double u){
+  ScopedTimer t(stats.separator_ns);
+  if(use_fast){
+   ++stats.fast_attempts;bool result;
+   {ScopedTimer f(stats.fast_ns);result=filter.separated(l,u);}
+   if(result){
+    ++stats.fast_hits;
+    if(fast::mode==fast::Mode::Shadow){
+     ++stats.shadow_checks;ScopedTimer e(stats.exact_ns);
+     if(!separated(p,l,u)){++stats.shadow_mismatches;return false;}
+    }
+    return true;
+   }
+  }
+  ++stats.exact_fallbacks;ScopedTimer e(stats.exact_ns);return separated(p,l,u);
+ };
+#else
  auto sep=[&](double l,double u){ScopedTimer t(stats.separator_ns);return separated(p,l,u);};
+#endif
  auto wit=[&](double t){++stats.witness_calls;ScopedTimer timer(stats.witness_ns);return witness(p,t);};
  if(precheck){++stats.interval_nodes;if(sep(begin,h)){++stats.root_excluded;return {NO_CONTACT,h,h,1,1,0};}}
  double hint=supplied_hint;
