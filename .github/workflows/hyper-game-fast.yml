@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for item in test_evolution test_calendar test_replay_quality test_manual_wet test_workshop test_menu test_ui test_hyper22 test_hyper23 test_hyper30 test_energy301 test_geometry302 test_wet303 test_tyres304 test_racecraft305 test_control306 test_strategy3061 test_sector3062 test_stewards3063 test_wet_racecraft3064 test_contact3065 test_pit_topology3065 test_pit_route_live3065 test_contact_response30651 test_contact_toi30651 test_contact_quantized30651 test_contact_multi30651 test_contact_forced30651 test_contact_restitution30651 test_contact_multibody_quantized30651 test_contact_convergence30651 test_contact_persistent30651; do
+          for item in test_evolution test_calendar test_replay_quality test_manual_wet test_workshop test_menu test_ui test_hyper22 test_hyper23 test_hyper30 test_energy301 test_geometry302 test_wet303 test_tyres304 test_racecraft305 test_control306 test_strategy3061 test_sector3062 test_stewards3063 test_wet_racecraft3064 test_contact3065 test_pit_topology3065 test_pit_route_live3065 test_contact_response30651 test_contact_toi30651 test_contact_quantized30651 test_contact_multi30651 test_contact_forced30651 test_contact_restitution30651 test_contact_multibody_quantized30651 test_contact_convergence30651 test_contact_persistent30651 test_contact_motion_boundary30651 test_live_contact30651 test_contact_planar30651 test_contact_planar_multi30651 test_contact_planar_forced30651 test_live_planar30651 test_triangle_angular30651 test_triangle_bvh30651 test_triangle_refine30651 test_physical_preview30651; do
             echo "HYPER_FIXTURE $item"
             timeout 240s godot --headless --path game --rendering-method gl_compatibility --script "res://tests/hyper2/$item.gd" > "/tmp/$item.log" 2>&1 || { cat "/tmp/$item.log"; exit 1; }
             cat "/tmp/$item.log"
@@ -110,3 +110,503 @@ jobs:
           grep -q '"status":"PASS"' /tmp/hyper3064-wet.log
           if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' /tmp/hyper3064-wet.log; then exit 1; fi
           echo HYPER_GAME_FAST_PASS
+
+  physical-preview-graphics:
+    runs-on: ubuntu-latest
+    # Six complete detector modes plus original graphical and rational audits.
+    # This is a CI watchdog, not a live simulation performance allowance.
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and original inventory
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 tools/verify_evolution_inventory.py
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Prepare graphical runner and isolate user data
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          mkdir -p "$RUNNER_TEMP/hyper-preview-graphics" "$GITHUB_WORKSPACE/ci-results/physical-preview"
+          echo "XDG_DATA_HOME=$RUNNER_TEMP/hyper-preview-graphics" >> "$GITHUB_ENV"
+          echo "APEX_PREVIEW_CAPTURE_DIR=$GITHUB_WORKSPACE/ci-results/physical-preview" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/apex-component-exports"
+          echo "APEX_COMPONENT_EXPORT_DIR=$RUNNER_TEMP/apex-component-exports" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/apex-temporal-exports"
+          echo "APEX_TEMPORAL_EXPORT_DIR=$RUNNER_TEMP/apex-temporal-exports" >> "$GITHUB_ENV"
+      - name: Import game
+        run: |
+          godot --version
+          timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > /tmp/hyper-preview-import.log 2>&1 || { tail -150 /tmp/hyper-preview-import.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' /tmp/hyper-preview-import.log; then exit 1; fi
+      - name: Real graphical preview and frame readback
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          # Keep a bounded watchdog and preserve the actual exit status.
+          # A timeout or incomplete audit must never be treated as a PASS.
+          preview_rc=0
+          timeout --kill-after=30s 1500s xvfb-run -a -s "-screen 0 1600x1000x24" godot --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/test_physical_preview30651.gd -- --require-graphical > ci-results/physical-preview/run.log 2>&1 || preview_rc=$?
+          if [ "$preview_rc" -ne 0 ]; then
+            cat ci-results/physical-preview/run.log
+            completed=$(grep -c '^HYPER30651_FULL_INTERVAL_PROBE ' ci-results/physical-preview/run.log || true)
+            if [ "$preview_rc" -eq 124 ] || [ "$preview_rc" -eq 137 ]; then
+              echo "::error::Graphical audit watchdog expired or process killed (exit $preview_rc); completed temporal probes: $completed/37"
+            else
+              echo "::error::Graphical audit failed (exit $preview_rc); completed temporal probes: $completed/37"
+            fi
+            exit "$preview_rc"
+          fi
+          cat ci-results/physical-preview/run.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^FAIL ' ci-results/physical-preview/run.log; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("ci-results/physical-preview")
+          records = [json.loads(s.split("HYPER30651_PHYSICAL_PREVIEW ",1)[1]) for s in (p/"run.log").read_text().splitlines() if s.startswith("HYPER30651_PHYSICAL_PREVIEW ")]
+          assert len(records) == 1
+          r = records[0]
+          assert r["status"] == "PASS" and r["graphical"] is True
+          assert r["synchronized_samples"] == 10 and r["captures"] == 6
+          assert r["max_world_error"] < 0.0002
+          assert r["wheel_samples"] == 240 and r["max_wheel_error_rad"] < 0.000002
+          assert r["wheel_cases"] == r["wheel_pass"] == 7 and r["wheel_stopped"] is True and r["wheel_direction"] is True
+          assert r["attitude_cases"] == r["attitude_pass"] == 7 and r["attitude_invalid"] is True
+          assert r["attitude_samples"] == 240 and r["max_attitude_error_rad"] < 0.0000001
+          assert r["linkage_cases"] == r["linkage_pass"] == 27 and r["linkage_analytic_links"] == 216
+          assert r["linkage_restored"] is True and r["linkage_rejected"] is True
+          assert r["linkage_neutral_ok"] is True and r["linkage_neutral_links"] == 8
+          assert r["linkage_upper_count"] == r["linkage_lower_count"] == 4
+          assert r["linkage_samples"] == 1920 and r["max_linkage_error"] < 0.000002 and r["max_linkage_analytic_error"] < 0.000002
+          assert r["geometry_ok"] is True and r["geometry_cases"] == r["geometry_pass"] == 54
+          assert r["envelope_samples"] == 240 and r["route_segments"] >= 8
+          assert r["metric_ok"] is True and abs(r["metric_mean"] - 0.6) < 0.000002
+          assert abs(r["metric_min"] - 0.6) < 0.0003 and abs(r["metric_max"] - 0.6) < 0.0003
+          assert r["envelope_overflow"] == 0 and 0 < r["max_envelope_ratio"] <= 1
+          assert r["calibrated_cases"] == r["calibrated_fit"] == 54 and 0 < r["calibrated_ratio"] <= 1
+          assert r["dimensions_restored"] is True and r["dimension_wheel_samples"] == 240
+          assert r["ground_phase_cases"] == r["ground_phase_pass"] == 97 and r["ground_phase_seek"] is True
+          assert r["max_ground_phase_error"] < 0.0000001
+          assert r["ground_wheels"] == 960 and r["ground_outside"] == 0 and r["max_ground_error"] < 0.000002
+          assert r["sat_pass"] == 9 and r["route_pair_cases"] == r["route_segments"] * 18
+          assert r["projection_candidate_pass"] == 3
+          assert r["curved_footprint_ok"] is True and r["curved_cases"] == r["route_pair_cases"]
+          assert r["curved_live_cases"] == r["live_event_impulses"]
+          assert r["strip_pairs"] == r["route_segments"] * (r["route_segments"] - 1) // 2
+          assert r["live_event_valid"] is True and r["live_event_ticks"] == 60 and r["live_event_impulses"] > 0
+          assert r["rendered_pair_cases"] == 2760
+          assert r["mesh_event_valid"] is True and r["mesh_event_ticks"] == 60
+          assert r["mesh_event_impulses"] == r["live_event_impulses"] == 37
+          assert r["mesh_event_rear"] == 6 and r["mesh_event_side"] == 31
+          assert r["mesh_event_vertices"] == 37 * 37976 and r["mesh_event_seek"] > 0
+          assert r["rigid_sweep_cases"] == r["rigid_sweep_pass"] == 12 and r["rigid_sweep_invalid"] == 4
+          assert r["rigid_sweep_max_time_error"] < 0.00000001
+          assert r["rigid_event_pass"] == 37 and r["rigid_event_error_s"] < 0.000002
+          assert r["compound_cases"] == r["compound_case_pass"] == 7 and r["compound_invalid"] == 3
+          assert r["compound_pass"] == 37 and r["compound_hits"] > 0
+          assert r["compound_checked"] + r["compound_culled"] == 37 * 9604
+          assert r["compound_vertices"] == 37 * 37976 and r["compound_error_s"] < 0.000002
+          assert r["rotation_cases"] == r["rotation_case_pass"] == 8 and r["rotation_invalid"] == 3
+          assert r["rotation_pass"] == 74 and r["rotation_width_s"] < 0.000002 and r["rotation_error_s"] < 0.000002 and r["rotation_nodes"] > 0
+          assert r["rotating_component_cases"] == r["rotating_component_case_pass"] == 7 and r["rotating_component_invalid"] == 3
+          assert r["rotating_component_pass"] == 37 and r["rotating_component_width_s"] < 0.000002 and r["rotating_component_error_s"] < 0.000002
+          assert r["rotating_component_checked"] + r["rotating_component_culled"] == 37 * 9604
+          assert r["rotating_component_nodes"] > 0 and r["rotating_component_possible_pairs"] >= 37
+          assert r["prism_cases"] == r["prism_case_pass"] == 7 and r["prism_invalid"] == 3
+          assert r["prism_pass"] == r["prism_lifted"] == 37 and r["prism_width_s"] < 0.000002 and r["prism_error_s"] < 0.000002
+          assert r["prism_vertical_culled"] > 0 and r["prism_checked"] + r["prism_culled"] == 37 * 9604
+          assert r["triangle_cases"] == r["triangle_case_pass"] == 9 and r["triangle_invalid"] == 3 and r["triangle_max_time_error"] < 0.0000001
+          full = [json.loads(line.split("HYPER30651_FULL_MESH_WINDOW ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_MESH_WINDOW ")]
+          assert len(full) == 1
+          f = full[0]
+          assert f["pass"] == f["cases"] == 37 and f["parts"] == 37 * 196 and f["vertices"] == 37 * 37976
+          assert f["triangles"] == 37 * 57856 and f["pairs"] == 37 * 836829184
+          assert f["degenerate_unresolved"] == f["native_contradictions"] == 0
+          assert f["degenerate_pairs"] == f["degenerate_culled"] + f["degenerate_candidates"]
+          assert f["degenerate_candidates"] == f["degenerate_separated"]
+          assert f["pairs"] > 0 and f["pairs"] == f["culled"] + f["candidates"]
+          assert f["candidates"] == f["separated"] + f["witnesses"] + f["unresolved"]
+          assert f["reused"] == f["matched"] == 36
+          assert f["candidates"] == 50954 and f["witnesses"] == 305 and f["legacy_unresolved"] == f["refined_separated"] == 2
+          assert f["unresolved"] == 0 and f["separated"] == 50649
+          probes = [json.loads(line.split("HYPER30651_FULL_INTERVAL_PROBE ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
+          assert len(probes) == 37
+          # Freeze per-event contact results, not only aggregate counts.
+          frozen = json.loads(Path("tools/native_sat_30651/frozen_contacts.json").read_text())
+          observed = sorted([{"weather":q["weather"], **{k:q["report"][k] for k in frozen["fields"]}} for q in probes], key=lambda x:(x["weather"],x["index"]))
+          assert observed == frozen["rows"], "Frozen per-event contact reference mismatch"
+          print("HYPER30651_FROZEN_CONTACTS " + json.dumps({"cases":37,"matched":37,"source_commit":frozen["source_commit"]}))
+          assert sorted(q["report"]["index"] for q in probes if q["weather"] == "dry") == list(range(1,20))
+          assert sorted(q["report"]["index"] for q in probes if q["weather"] == "wet") == list(range(1,19))
+          assert sum(q["report"]["axis"] == "vx_mm_s" for q in probes) == 6
+          assert sum(q["report"]["axis"] == "vy_mm_s" for q in probes) == 31
+          assert all(0 <= q["report"]["tick"] < 30 and q["report"]["a_id"] != q["report"]["b_id"] for q in probes)
+          first = {q["weather"]: q["report"] for q in probes if q["report"]["index"] == 1}
+          for weather, lo, hi, tested in [("dry", 0.0365360260009766, 0.036536169052124, 3442), ("wet", 0.036534309387207, 0.0365344086757036, 3353)]:
+              old = first[weather]
+              assert abs(old["lower_s"] - lo) < 1e-12 and abs(old["upper_s"] - hi) < 1e-12
+              assert old["tested"] == tested and old["witness_pair"] == [11850,16614] and old["native_witness"] is True
+          summary = [json.loads(line.split("HYPER30651_FULL_INTERVAL_TOTALS ", 1)[1]) for line in (p / "run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_TOTALS ")]
+          assert len(summary) == 1
+          total = summary[0]
+          assert total["pass"] == total["cases"] == 37
+          assert total["total"] == 37 * 836829184 == total["tested"] + total["excluded"]
+          assert total["max_evaluations"] <= 100000 and total["max_width_s"] < 0.000002
+          assert total["rear"] == 6 and total["side"] == 31
+          assert total["legacy_unresolved"] == total["refined_separated"] == 7 and total["unresolved"] == 0
+          assert total["tested"] == 175294 and total["witnesses"] == 249 and total["native_witnesses"] == 32
+          for q in probes:
+              q = q["report"]
+              assert q["valid"] is True and q["status"] == "CONTACT_BRACKET" and q["horizon_s"] == 0.2
+              assert q["total"] == 836829184 and q["tested"] + q["excluded"] == q["total"]
+              assert 0 <= q["lower_s"] <= q["upper_s"] <= 0.2 and q["upper_s"] - q["lower_s"] < 0.000002
+              assert q["witness_gap"] <= 0
+              assert q["tested"] + q["seed_checks"] <= 100000
+              assert q["tested"] == q["separated"] + q["witnesses"] + q["unresolved"]
+              assert q["upper_s"] >= q["prism_lower_s"] - 0.000002
+          # Independent Decimal segment/plane witnesses, not SAT.
+          from decimal import Decimal as D, localcontext
+          def sub(a,b): return tuple(x-y for x,y in zip(a,b))
+          def add(a,b): return tuple(x+y for x,y in zip(a,b))
+          def mul(a,k): return tuple(x*k for x in a)
+          def dot(a,b): return sum(x*y for x,y in zip(a,b))
+          def cross(a,b): return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+          def sincos(x):
+              ss,cc=x,D(1)
+              st,ct=x,D(1)
+              for k in range(1,30):
+                  st *= -x*x/D((2*k)*(2*k+1))
+                  ct *= -x*x/D((2*k-1)*(2*k))
+                  ss+=st; cc+=ct
+              return ss,cc
+          def pose(m,t):
+              a,b=[],[]
+              for key,w,out in (("a","wa",a),("b","wb",b)):
+                  assert m[w][0] == m[w][2] == 0 and abs(m[w][1]*t) < 1
+                  sn,cs=sincos(m[w][1]*t)
+                  for x,y,z in m[key]:
+                      out.append((cs*x+sn*z,y,-sn*x+cs*z))
+              shift=add(m["offset"],mul(m["velocity"],t))
+              return a,[add(x,shift) for x in b]
+          def inside(p,t,n):
+              scale=dot(n,n)
+              if scale == 0: return False
+              return all(dot(cross(sub(t[(i+1)%3],t[i]),sub(p,t[i])),n)>scale*D("1e-16") for i in range(3))
+          def segment_face(a,b,t):
+              n=cross(sub(t[1],t[0]),sub(t[2],t[0]))
+              n2=dot(n,n)
+              if not n2: return False
+              d0,d1=dot(n,sub(a,t[0])),dot(n,sub(b,t[0]))
+              guard=n2.sqrt()*D("1e-14")
+              if not ((d0>guard and d1<-guard) or (d1>guard and d0<-guard)):
+                  return False
+              return inside(add(a,mul(sub(b,a),d0/(d0-d1))),t,n)
+          def intersection(a,b):
+              return any(segment_face(x[i],x[(i+1)%3],y) for x,y in ((a,b),(b,a)) for i in range(3))
+          def independent(m,t):
+              a,b=pose(m,t)
+              return intersection(a,b)
+          with localcontext() as ctx:
+              ctx.prec=60
+              flat=[(D(0),D(0),D(0)),(D(2),D(0),D(0)),(D(0),D(2),D(0))]
+              crossing=[(D("0.5"),D("0.5"),D(-1)),(D("0.5"),D("0.5"),D(1)),(D("1"),D("0.5"),D(1))]
+              assert intersection(flat,crossing) and intersection(crossing,flat)
+              assert not intersection(flat,[add(v,(D(3),D(0),D(0))) for v in crossing])
+              assert not intersection(flat,flat) # coplanar unknown, not separation
+              precise=[json.loads(line.split("HYPER30651_FULL_INTERVAL_PROBE ",1)[1],parse_float=D,parse_int=D) for line in (p/"run.log").read_text().splitlines() if line.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
+              short=[json.loads(line.split("HYPER30651_SHORT_UNCERTAINTY ",1)[1],parse_float=D,parse_int=D) for line in (p/"run.log").read_text().splitlines() if line.startswith("HYPER30651_SHORT_UNCERTAINTY ")]
+              independent_rows=[]
+              uncertainty=[]
+              for q in precise:
+                  h=q["report"]; lo=h["lower_s"]; hi=h["upper_s"]
+                  assert len(h["uncertain_pairs"]) == h["legacy_unresolved"] == h["refined_separated"] + h["unresolved"]
+                  assert h["refinement_active"] and h["lower_s"] >= h["legacy_lower_s"] and h["unresolved"] == 0
+                  deadline=min(D("0.2"),lo+D("0.000001999"))
+                  times=[hi]+[hi+(deadline-hi)*D(k)/D(32) for k in range(1,33)]
+                  found=next((t for t in times if independent(h["witness_motion"],t)),None)
+                  independent_rows.append({"weather":q["weather"],"index":int(h["index"]),"at_original_upper":found==hi,"independent_time_s":str(found) if found is not None else None,"original_upper_s":str(hi),"delay_s":str(found-hi) if found is not None else None,"native":h["native_witness"]})
+                  for u in h["uncertain_pairs"]:
+                      assert u["begin_s"]<=u["lower_s"]<=u["upper_s"]<=u["end_s"]
+                      samples=[u["lower_s"]+(u["upper_s"]-u["lower_s"])*D(k)/D(16) for k in range(17)]
+                      hits=[str(t) for t in samples if independent(u["motion"],t)]
+                      uncertainty.append({"scope":"full","weather":q["weather"],"index":int(h["index"]),"pair":[int(i) for i in u["pair"]],"nodes":int(u["nodes"]),"lower_s":str(u["lower_s"]),"upper_s":str(u["upper_s"]),"sampled_witnesses":hits})
+              for q in short:
+                  for u in q["pairs"]:
+                      samples=[u["lower_s"]+(u["upper_s"]-u["lower_s"])*D(k)/D(16) for k in range(17)]
+                      hits=[str(t) for t in samples if independent(u["motion"],t)]
+                      uncertainty.append({"scope":"short","weather":q["weather"],"index":int(q["index"]),"pair":[int(i) for i in u["pair"]],"nodes":int(u["nodes"]),"lower_s":str(u["lower_s"]),"upper_s":str(u["upper_s"]),"sampled_witnesses":hits})
+              report={"cases":len(independent_rows),"confirmed":sum(x["independent_time_s"] is not None for x in independent_rows),"exact_upper":sum(x["at_original_upper"] for x in independent_rows),"rows":independent_rows,"uncertainties":uncertainty}
+              (p/"decimal-forensics.json").write_text(json.dumps(report,indent=2)+"\n")
+              print("HYPER30651_DECIMAL_FORENSICS "+json.dumps(report))
+              assert len(independent_rows)==37
+              assert sum(u["scope"]=="full" for u in uncertainty)==7
+              assert sum(u["scope"]=="short" for u in uncertainty)==2
+              assert report["confirmed"]==report["exact_upper"]==37, "independent witness not reproduced at original upper"
+          # Same-run comparison of every original/optimized result.
+          perf = [q["report"] for q in probes]
+          assert len(perf)==37 and all(x["perf_matched"] and x["angular_matched"] and x["static_matched"] and x["cutoff_matched"] and x["lazy_matched"] and x["static_optimized"] and x["bound_optimized"] for x in perf)
+          assert all(x["radius_computations"]>0 and x["radius_cache_hits"]>0 for x in perf)
+          from statistics import median
+          result={"cases":37,"matched":sum(x["perf_matched"] for x in perf),"radius_computations":sum(x["radius_computations"] for x in perf),"radius_cache_hits":sum(x["radius_cache_hits"] for x in perf),"baseline_build_us":sum(x["reference_build_us"] for x in perf),"optimized_build_us":sum(x["build_us"] for x in perf),"baseline_query_us":sum(x["reference_query_us"] for x in perf),"optimized_query_us":sum(x["query_us"] for x in perf),"median_paired_query_speedup":median(x["reference_query_us"]/max(1,x["query_us"]) for x in perf)}
+          result["angular_matched"]=sum(x["angular_matched"] for x in perf)
+          result["cached_build_us"]=sum(x["cached_build_us"] for x in perf)
+          result["cached_query_us"]=sum(x["cached_query_us"] for x in perf)
+          result["median_paired_angular_speedup"]=median(x["cached_query_us"]/max(1,x["angular_query_us"]) for x in perf)
+          result["angular_query_us"]=sum(x["angular_query_us"] for x in perf)
+          result["angular_build_us"]=sum(x["angular_build_us"] for x in perf)
+          from math import ceil
+          latencies=[{"weather":q["weather"],"index":q["report"]["index"],"tested":q["report"]["tested"],"prepare_us":q["report"]["prepare_us"],"static_us":q["report"]["static_us"],"tree_us":q["report"]["tree_us"],"build_us":q["report"]["build_us"],"query_us":q["report"]["query_us"],"total_us":q["report"]["build_us"]+q["report"]["query_us"]} for q in probes]
+          assert all(0<=x["prepare_us"]+x["static_us"]+x["tree_us"]<=x["build_us"] for x in latencies)
+          ordered=sorted(x["total_us"] for x in latencies)
+          result.update(static_matched=sum(x["static_matched"] for x in perf),reference_static_us=sum(x["angular_static_us"] for x in perf),optimized_static_us=sum(x["static_reference_static_us"] for x in perf),median_paired_static_speedup=median(x["angular_static_us"]/max(1,x["static_reference_static_us"]) for x in perf),total_latency_us=sum(ordered),median_latency_us=median(ordered),p95_latency_us=ordered[ceil(.95*len(ordered))-1],max_latency_us=ordered[-1],worst=max(latencies,key=lambda x:x["total_us"]),latencies=latencies)
+          result.update(cutoff_matched=sum(x["cutoff_matched"] for x in perf),cutoff_reference_query_us=sum(x["static_reference_query_us"] for x in perf),cutoff_reference_build_us=sum(x["static_reference_build_us"] for x in perf),median_paired_cutoff_speedup=median(x["static_reference_query_us"]/max(1,x["lazy_reference_query_us"]) for x in perf))
+          result.update(lazy_matched=sum(x["lazy_matched"] for x in perf),lazy_reference_query_us=sum(x["lazy_reference_query_us"] for x in perf),lazy_reference_build_us=sum(x["lazy_reference_build_us"] for x in perf),median_paired_lazy_speedup=median(x["lazy_reference_query_us"]/max(1,x["query_us"]) for x in perf),cutoff_optimized_query_us=sum(x["lazy_reference_query_us"] for x in perf))
+          (p/"temporal-performance.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("HYPER30651_TEMPORAL_PERFORMANCE "+json.dumps(result))
+          t = r["triangle_totals"]
+          assert t["pass"] == 37 and t["component_pairs"] >= 37 and t["pairs"] > 0
+          assert t["pairs"] == t["culled"] + t["tested"]
+          assert t["tested"] == t["separated"] + t["candidate"] + t["uncertain"] + t["degenerate"]
+          assert t["component_pairs"] == t["surface_separated_pairs"] + t["surface_candidate_pairs"] + t["surface_uncertain_pairs"]
+          assert {f.name for f in p.glob("*.png")} == {f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}
+          print("HYPER30651_GRAPHICAL_GATE_PASS",r)
+          PY
+          python3 tools/verify_rational_contact_30651.py ci-results/physical-preview/run.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("ci-results/physical-preview")
+          oracle = json.loads((p/"rational-forensics.json").read_text())
+          proofs = {(r["scope"],r["weather"],r["index"],*r["pair"]):r for r in oracle["rows"]}
+          rows = []
+          for line in (p/"run.log").read_text().splitlines():
+              if line.startswith("HYPER30651_FULL_INTERVAL_PROBE "):
+                  q=json.loads(line.split(" ",1)[1])
+                  rows.extend(("full",q["weather"],q["report"]["index"],u) for u in q["report"]["uncertain_pairs"])
+              elif line.startswith("HYPER30651_SHORT_UNCERTAINTY "):
+                  q=json.loads(line.split(" ",1)[1])
+                  rows.extend(("short",q["weather"],q["index"],u) for u in q["pairs"])
+          results=[]
+          for scope,weather,index,u in rows:
+              proof=proofs[(scope,weather,index,*u["pair"])]
+              r=u["refinement"]
+              valid=(u["applied"] is True and proof["status"]=="CERTIFIED_SEPARATED" and r["status"]=="NO_CONTACT" and r["legacy_status"]=="UNRESOLVED" and r["upper_s"]==u["upper_s"] and r["lower_s"]==u["upper_s"] and 0<r["nodes"]<=4096 and r["margin"]>0)
+              results.append(dict(scope=scope,weather=weather,index=index,pair=u["pair"],valid=valid,refinement=r))
+          summary={"cases":len(results),"resolved":sum(r["valid"] for r in results),"rows":results}
+          (p/"refinement-forensics.json").write_text(json.dumps(summary,indent=2)+"\n")
+          print("HYPER30651_REFINEMENT_FORENSICS "+json.dumps(summary))
+          assert len(results)==len(proofs)==9 and summary["resolved"]==9
+          PY
+      - name: Native component mapping on all original short-window meshes
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/real_components.cpp -o "$RUNNER_TEMP/apex-real-components" > ci-results/physical-preview/component-compile.log 2>&1 || { cat ci-results/physical-preview/component-compile.log; exit 1; }
+          python3 - <<'PY'
+          import hashlib, json, os, statistics, subprocess
+          from pathlib import Path
+          p=Path("ci-results/physical-preview")
+          d=Path(os.environ["APEX_COMPONENT_EXPORT_DIR"])
+          expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          files=sorted(d.glob("*.bin"))
+          assert {f.name for f in files}=={f"{w}_{i:02d}.bin" for w,i in expected}
+          exports=[json.loads(s.split(" ",1)[1]) for s in (p/"run.log").read_text().splitlines() if s.startswith("HYPER30651_COMPONENT_EXPORT ")]
+          assert len(exports)==37 and {(x["weather"],x["index"]) for x in exports}==expected
+          by_key={(x["weather"],x["index"]):x for x in exports}
+          assert all(x["parts"]==196 and x["triangles"]==57856 and x["degenerate"]==576 for x in exports)
+          corpus=[]
+          for f in files:
+              w,i=f.stem.split("_");r=by_key[(w,int(i))]
+              assert f.stat().st_size==(19+2*(4+98+28928*15)+1+2*r["candidates"])*8
+              with f.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              corpus.append({"name":f.name,"bytes":f.stat().st_size,"sha256":digest})
+          (p/"component-corpus.json").write_text(json.dumps(corpus,indent=2)+"\n")
+          with (p/"component-native.log").open("w") as log:
+              proc=subprocess.run([str(Path(os.environ["RUNNER_TEMP"])/"apex-real-components"),*map(str,files)],stdout=log,stderr=subprocess.STDOUT,timeout=120)
+          text=(p/"component-native.log").read_text()
+          print(text,end="")
+          proc.check_returncode()
+          rows=[json.loads(s.split(" ",1)[1]) for s in text.splitlines() if s.startswith("APEX_REAL_COMPONENT_CASE ")]
+          totals=[json.loads(s.split(" ",1)[1]) for s in text.splitlines() if s.startswith("APEX_REAL_COMPONENT_TOTALS ")]
+          assert len(rows)==37 and {(x["weather"],x["index"]) for x in rows}==expected and len(totals)==1
+          t=totals[0]
+          assert t==dict(cases=37,refits=36,bounds_equal=2140672,total=30962679808,culled=30962628854,candidates=50954,degenerate_candidates=0)
+          assert sum(x["refit"] for x in rows)==36
+          for r in rows:
+              e=by_key[(r["weather"],r["index"])]
+              assert all(r[k]==e[k] for k in ("parts","triangles","degenerate","candidates"))
+              assert r["bounds_equal"]==57856 and r["total"]==836829184 and r["culled"]+r["candidates"]==r["total"]
+              assert r["degenerate_candidates"]==0 and r["changed"]+r["reused"]==(196 if r["refit"] else 0)
+          report=dict(status="PASS",scope="original rendered mesh snapshots and existing counterfactual short window, not live race motion or native full temporal search",totals=t,rows=rows,corpus=corpus)
+          report["timings_us"]={k:sum(x[k] for x in rows) for k in ("flat_build_us","flat_query_us","multi_build_us","multi_query_us","refit_us")}
+          (p/"component-native.json").write_text(json.dumps(report,indent=2)+"\n")
+          print("APEX_REAL_COMPONENT_PARITY "+json.dumps(dict(status="PASS",**t,timings_us=report["timings_us"])))
+          PY
+      - name: Native flat temporal CCD parity on all original full intervals
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/temporal.cpp -o "$RUNNER_TEMP/apex-temporal" > ci-results/physical-preview/temporal-native-compile.log 2>&1 || { cat ci-results/physical-preview/temporal-native-compile.log; exit 1; }
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          p=Path("ci-results/physical-preview")
+          d=Path(os.environ["APEX_TEMPORAL_EXPORT_DIR"])
+          expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          files=sorted(d.glob("*.bin"))
+          assert {f.name for f in files}=={f"{w}_{i:02d}.bin" for w,i in expected}
+          lines=(p/"run.log").read_text().splitlines()
+          exports=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("HYPER30651_TEMPORAL_EXPORT ")]
+          assert len(exports)==37 and {(x["weather"],x["index"]) for x in exports}==expected and all(x["triangles"]==57856 for x in exports)
+          refs=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("HYPER30651_FULL_INTERVAL_PROBE ")]
+          assert len(refs)==37
+          by_key={(x["weather"],x["report"]["index"]):x["report"] for x in refs}
+          assert set(by_key)==expected
+          corpus=[]
+          for f in files:
+              with f.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              corpus.append(dict(name=f.name,bytes=f.stat().st_size,sha256=digest))
+          (p/"temporal-native-corpus.json").write_text(json.dumps(corpus,indent=2)+"\n")
+          with (p/"temporal-native.log").open("w") as log:
+              proc=subprocess.run([str(Path(os.environ["RUNNER_TEMP"])/"apex-temporal"),*map(str,files)],stdout=log,stderr=subprocess.STDOUT,timeout=180)
+          text=(p/"temporal-native.log").read_text()
+          print(text,end="")
+          proc.check_returncode()
+          rows=[json.loads(x.split(" ",1)[1]) for x in text.splitlines() if x.startswith("APEX_NATIVE_TEMPORAL_CASE ")]
+          assert len(rows)==37 and {(x["weather"],x["index"]) for x in rows}==expected
+          fields=("status","lower_s","upper_s","legacy_lower_s","witness_pair","witness_gap","total","excluded","tested","separated","unresolved","legacy_unresolved","refined_separated","refinement_nodes","witnesses","node_visits","seed_checks","seed_valid","degenerate_tested")
+          raw_fields=("pair","begin_s","end_s","lower_s","upper_s","nodes","applied")
+          for x in rows:
+              r=by_key[(x["weather"],x["index"])]
+              assert r["valid"] and x["status"]=="CONTACT_BRACKET"
+              for key in fields:
+                  assert x[key]==r[key],(x["weather"],x["index"],key,x[key],r[key])
+              assert len(x["uncertain_pairs"])==len(r["uncertain_pairs"])
+              for u,v in zip(x["uncertain_pairs"],r["uncertain_pairs"]):
+                  assert all(u[k]==v[k] for k in raw_fields),(x["weather"],x["index"],u,v)
+                  assert u["refinement_nodes"]==v["refinement"].get("nodes",0) and u["applied"]
+          totals={k:sum(x[k] for x in rows) for k in ("total","excluded","tested","unresolved","legacy_unresolved","refined_separated","refinement_nodes","witnesses","seed_checks","degenerate_tested","build_us","query_us")}
+          assert all(totals[k]==v for k,v in dict(total=30962679808,excluded=30962504514,tested=175294,unresolved=0,legacy_unresolved=7,refined_separated=7,refinement_nodes=249,witnesses=249,seed_checks=33,degenerate_tested=0).items())
+          result=dict(status="PASS",cases=37,matched=37,fields=len(fields),scope="original full counterfactual interval, flat partition, no live authority",totals=totals,rows=rows,corpus=corpus)
+          (p/"temporal-native-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          print("APEX_NATIVE_TEMPORAL_PARITY "+json.dumps(dict(status="PASS",cases=37,matched=37,fields=len(fields),**totals)))
+          PY
+      - name: Native component temporal search and independent witness certification
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/temporal_components.cpp -o "$RUNNER_TEMP/apex-temporal-components" > ci-results/physical-preview/temporal-component-compile.log 2>&1 || { cat ci-results/physical-preview/temporal-component-compile.log; exit 1; }
+          timeout 240s python3 tools/native_sat_30651/verify_temporal_components.py "$RUNNER_TEMP/apex-temporal-components"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: physical-preview-30651
+          path: ci-results/physical-preview/
+          if-no-files-found: error
+          retention-days: 7
+
+  native-sat-prototype:
+    runs-on: ubuntu-latest
+    # Includes pinned external scientific lab configuration and build.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and original inventory
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 tools/verify_evolution_inventory.py
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Standalone C++17 SAT parity against actual Godot module
+        run: python3 tools/native_sat_30651/run.py --output ci-results/native-sat --ccd --bvh --refit-bvh --degenerate
+      - name: Native component hierarchy and selective refit parity
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/native_sat_30651/multilevel_test.cpp -o "$RUNNER_TEMP/apex-multilevel" > ci-results/native-sat/multilevel-compile.log 2>&1 || { cat ci-results/native-sat/multilevel-compile.log; exit 1; }
+          timeout 60s "$RUNNER_TEMP/apex-multilevel" | tee ci-results/native-sat/multilevel.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("ci-results/native-sat")
+          rows = [json.loads(line.split(" ", 1)[1]) for line in (p/"multilevel.log").read_text().splitlines() if line.startswith("APEX_NATIVE_MULTILEVEL ")]
+          assert len(rows) == 1
+          r = rows[0]
+          assert all(r[k] == v for k,v in dict(cases=7,exhaustive=5,updates=21,invalid=9,budgets=3,targeted=2,pairs=29616,total=837100545,checksum=143788).items())
+          assert all(r[k]>0 for k in ("flat_refit_us","multi_refit_us","flat_query_us","multi_query_us"))
+          r["scope"]="synthetic precomputed boxes; no real vehicle transforms or temporal CCD"
+          r["status"]="PASS"
+          (p/"multilevel-result.json").write_text(json.dumps(r,indent=2)+"\n")
+          PY
+      - name: Checkout pinned scientific reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Continuous-Collision-Detection/Tight-Inclusion
+          ref: 6f84001a790a9d3362b7c13d410037140d83fa2c
+          path: .apex-external/tight-inclusion
+          persist-credentials: false
+      - name: Checkout pinned scientific logger dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: gabime/spdlog
+          ref: ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36
+          path: .apex-external/spdlog
+          persist-credentials: false
+      - name: Independent Tight Inclusion linear CCD laboratory
+        run: |
+          set -euo pipefail
+          ext="$GITHUB_WORKSPACE/.apex-external/tight-inclusion"
+          test "$(git -C "$ext" rev-parse HEAD)" = "6f84001a790a9d3362b7c13d410037140d83fa2c"
+          test "$(git -C "$ext" rev-parse HEAD^{tree})" = "3e47c036427d342cc045df4ff18498b5af0d6f15"
+          test -z "$(git -C "$ext" status --porcelain)"
+          logger="$GITHUB_WORKSPACE/.apex-external/spdlog"
+          test "$(git -C "$logger" rev-parse HEAD)" = "ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36"
+          test "$(git -C "$logger" rev-parse HEAD^{tree})" = "64a823f2b9c61b35897fb89f2a32844a24e87cb6"
+          test -z "$(git -C "$logger" status --porcelain)"
+          test -f "$logger/include/spdlog/fmt/bundled/ranges.h"
+          grep -q '^#define FMT_VERSION 90100$' "$logger/include/spdlog/fmt/bundled/core.h"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libeigen3-dev
+          dpkg-query -W libeigen3-dev > ci-results/native-sat/ticcd-packages.txt
+          printf 'spdlog %s %s\nfmt bundled 9.1.0\n' "$(git -C "$logger" rev-parse HEAD)" "$(git -C "$logger" rev-parse HEAD^{tree})" >> ci-results/native-sat/ticcd-packages.txt
+          cp "$ext/LICENSE" ci-results/native-sat/ticcd-LICENSE.txt
+          cp "$logger/LICENSE" ci-results/native-sat/ticcd-spdlog-LICENSE.txt
+          cp "$logger/include/spdlog/fmt/bundled/format.h" ci-results/native-sat/ticcd-fmt-format-license-header.txt
+          cp /usr/share/doc/libeigen3-dev/copyright ci-results/native-sat/ticcd-libeigen3-dev-copyright.txt
+          cp tools/labs/tight_inclusion/dependency-lock.json ci-results/native-sat/ticcd-dependency-lock.json
+          timeout 90s cmake -S tools/labs/tight_inclusion -B "$RUNNER_TEMP/apex-ticcd" -DCMAKE_BUILD_TYPE=Release -DTICCD_SOURCE="$ext" -DSPDLOG_SOURCE="$logger" -DFETCHCONTENT_FULLY_DISCONNECTED=ON > ci-results/native-sat/ticcd-configure.log 2>&1 || { cat ci-results/native-sat/ticcd-configure.log; exit 1; }
+          timeout 120s cmake --build "$RUNNER_TEMP/apex-ticcd" --parallel 2 > ci-results/native-sat/ticcd-build.log 2>&1 || { cat ci-results/native-sat/ticcd-build.log; exit 1; }
+          timeout 120s "$RUNNER_TEMP/apex-ticcd/apex_ticcd_lab" | tee ci-results/native-sat/ticcd-lab.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/native-sat")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"ticcd-lab.log").read_text().splitlines() if x.startswith("APEX_TICCD_LINEAR_LAB ")]
+          assert len(rows)==1
+          r=rows[0]
+          assert r["status"]=="PASS" and r["primitive_fixtures"]==8 and r["triangle_cases"]==136 and r["primitive_queries"]==2040
+          assert r["false_negatives"]==0 and r["analytical_contacts"]+r["analytical_separations"]==136
+          assert r["apex_witnesses"]+r["apex_unresolved"]==r["analytical_contacts"]
+          assert r["analytical_contacts"]>0 and r["analytical_separations"]>0
+          assert 0<=r["external_max_early_normalized"]<=2e-5
+          (p/"ticcd-result.json").write_text(json.dumps(r,indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-sat-prototype-30651
+          path: ci-results/native-sat/
+          if-no-files-found: error
+          retention-days: 7

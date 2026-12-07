@@ -116,6 +116,8 @@ func step_tick() -> bool:
 		queue.settle(int(command.id), bool(result.ok), str(result.reason))
 		_event("command_applied" if bool(result.ok) else "command_rejected", int(command.car_id), {"command_id": int(command.id), "reason": str(result.reason)})
 	state.clock_ms = int(state.clock_ms) + STEP_MS
+	if not _prepare_motion_batch():
+		return false
 	var all_finished: bool = true
 	# Cars are advanced in stable id order, not in rendering/classification order.
 	for car in state.cars:
@@ -142,6 +144,11 @@ func step_tick() -> bool:
 	if all_finished:
 		state.finished = true
 		_event("race_finished", -1)
+	return true
+
+## Optional joint motion preparation after commands, before any car moves.
+## Default is inert; experimental overrides must provide rollback on failure.
+func _prepare_motion_batch() -> bool:
 	return true
 
 ## Vehicle Dynamics 1.1 overrides only this motion hook. The 1.0 default

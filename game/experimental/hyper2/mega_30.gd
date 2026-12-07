@@ -25,6 +25,8 @@ static func lane(x:Dictionary,desired:String,accel:int,lateral:int,grip:int,step
 	var step:int=clampi(target-int(x.lateral_mm),-280,280)
 	if step_override==0:step=0
 	x.lateral_mm=int(x.lateral_mm)+step;x.lateral_velocity_mm_s=step*5
+	attitude(x,accel,lateral,grip)
+static func attitude(x:Dictionary,accel:int,lateral:int,grip:int)->void:
 	x.pitch_millirad=clampi(-accel/1000,-60,60)
 	x.roll_load_permille=clampi(lateral*1000/maxi(1,grip),0,1000)
 static func condition_tick(x:Dictionary,distance:int,attacking:bool)->void:

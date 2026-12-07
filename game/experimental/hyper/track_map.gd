@@ -16,6 +16,7 @@ var total: float = 0.0
 var rows: Array = []
 var colors: Dictionary = {}
 var selected_id: int = -1
+var physical_positions:Dictionary={}
 func configure(raw: Array, team_colors: Dictionary) -> void:
 	points.clear(); lengths.clear(); total = 0.0; colors = team_colors.duplicate()
 	for p in raw:
@@ -32,8 +33,37 @@ func configure_profile(profile:Array,lap:int,team_colors:Dictionary)->void:
 	for sample in profile:
 		points.append(Vector2(float(sample.x)/1000000.0,float(sample.y)/1000000.0));lengths.append(float(sample.start_mm))
 	queue_redraw()
+## Only the isolated metric preview uses this route. Both the map
+## polyline and physical row positions come from the same 3D metres.
+func configure_metric_route(route:PackedVector2Array,starts:PackedFloat64Array,lap:float,team_colors:Dictionary)->bool:
+	if route.size()<3 or route.size()!=starts.size() or lap<=0.0:return false
+	var converted:PackedVector2Array=[]
+	var offsets:PackedFloat32Array=[]
+	for i in range(route.size()):
+		if not route[i].is_finite() or not is_finite(starts[i]):return false
+		converted.append(route[i]/1000.0);offsets.append(starts[i])
+	points=converted;lengths=offsets;total=lap;colors=team_colors.duplicate()
+	pit_net={};pit_cars.clear();physical_positions.clear();rows=[]
+	queue_redraw()
+	return true
+
 func update_rows(data: Array, id: int) -> void:
+	physical_positions.clear()
 	rows = data; selected_id = id; queue_redraw()
+
+## The preview receives the exact same sampled rows as the 3D view.
+## Map coordinates are kilometres, whereas the 3D route uses metres.
+## Do not infer a second trajectory from quantized race progress.
+func update_physical_rows(data:Array,id:int)->bool:
+	var positions:Dictionary={};var field:Array=[]
+	if data.is_empty():return false
+	for row in data:
+		if not bool(row.get("physical_motion",false)) or typeof(row.get("route_point"))!=TYPE_VECTOR2 or not Vector2(row.route_point).is_finite() or positions.has(int(row.id)):return false
+		positions[int(row.id)]=Vector2(row.route_point)/1000.0
+		field.append({"id":int(row.id),"team":str(row.team),"progress":float(row.progress)*1000000.0,"retired":false})
+	physical_positions=positions
+	rows=field;selected_id=id;queue_redraw()
+	return true
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size),Color("11161c"))
 	if points.size() < 2 or total <= 0.0: return
@@ -64,7 +94,8 @@ func _draw() -> void:
 		var end: int = (idx+1)%points.size()
 		var segment: float = (total if end==0 else float(lengths[end]))-float(lengths[idx])
 		var v: Vector2 = screen_points[idx].lerp(screen_points[end],clampf((target-lengths[idx])/maxf(0.00001,segment),0.0,1.0))
-		if pit_cars.has(int(row.id)):v=pit_cars[int(row.id)]*scale_value+offset
+		if physical_positions.has(int(row.id)):v=Vector2(physical_positions[int(row.id)])*scale_value+offset
+		elif pit_cars.has(int(row.id)):v=pit_cars[int(row.id)]*scale_value+offset
 		var color: Color = Color(str(colors.get(row.team,"#b1b8c2")))
 		if bool(row.retired): color = Color("686868")
 		draw_circle(v,7,color)

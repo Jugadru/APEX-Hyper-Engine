@@ -1,0 +1,32 @@
+{
+  "scope": "offline linear CCD laboratory only",
+  "repository": "https://github.com/Continuous-Collision-Detection/Tight-Inclusion",
+  "commit": "6f84001a790a9d3362b7c13d410037140d83fa2c",
+  "tree": "3e47c036427d342cc045df4ff18498b5af0d6f15",
+  "upstream_project_version": "1.0.4",
+  "license": "MIT",
+  "transitive_dependencies": [
+    {
+      "name": "Eigen",
+      "provider": "Ubuntu libeigen3-dev",
+      "license": "MPL-2.0 (review package notices)",
+      "version": "record installed version in CI"
+    },
+    {
+      "name": "spdlog",
+      "provider": "verified upstream checkout, bundled fmt enabled",
+      "repository": "https://github.com/gabime/spdlog",
+      "version": "1.11.0",
+      "commit": "ad0e89cbfb4d0c1ce4d097e134eb7be67baebb36",
+      "tree": "64a823f2b9c61b35897fb89f2a32844a24e87cb6",
+      "license": "MIT"
+    },
+    {
+      "name": "fmt",
+      "provider": "bundled in pinned spdlog tree",
+      "version": "9.1.0",
+      "license": "MIT with formatting exception (see bundled format.h)"
+    }
+  ],
+  "production_adoption": false
+}
