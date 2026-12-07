@@ -11,7 +11,7 @@ jobs:
   ipc-nonlinear:
     if: github.head_ref == 'hyper/3.0.6.6-ipc-toolkit' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     env:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
@@ -61,10 +61,78 @@ jobs:
                       dest.parent.mkdir(parents=True,exist_ok=True)
                       dest.write_bytes(f.locate().read_bytes())
           PY
-      - name: Execute native IPC and APEX differential tests
+      - name: Diagnose wheel and execute differential tests
+        id: wheel
         run: |
           set -euo pipefail
-          timeout 180s "$RUNNER_TEMP/apex-ipc-env/bin/python" tools/labs/ipc_toolkit/nonlinear_lab.py ci-results/ipc/result.json | tee ci-results/ipc/nonlinear.log
+          ulimit -c 0
+          lscpu > ci-results/ipc/cpu.txt
+          py="$RUNNER_TEMP/apex-ipc-env/bin/python"
+          set +e
+          timeout 180s "$py" -X faulthandler -u tools/labs/ipc_toolkit/nonlinear_lab.py ci-results/ipc/result.json 2>&1 | tee ci-results/ipc/wheel.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > ci-results/ipc/wheel-exit.txt
+          if [ "$rc" = 132 ]; then
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "Wheel SIGILL; portable source build is required, no test waiver."
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          else
+            echo "fallback=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout exact upstream IPC source for portable build
+        if: steps.wheel.outputs.fallback == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ipc-sim/ipc-toolkit
+          ref: 19bcab7e1f5a0d2addfcd28513422ff248ea504e
+          path: .apex-external/ipc-toolkit
+          persist-credentials: false
+      - name: Build portable IPC reference with SIMD disabled
+        if: steps.wheel.outputs.fallback == 'true'
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/.apex-external/ipc-toolkit"
+          test "$(git -C "$src" rev-parse HEAD)" = 19bcab7e1f5a0d2addfcd28513422ff248ea504e
+          test -z "$(git -C "$src" status --porcelain)"
+          cp "$src/LICENSE" ci-results/ipc/source-LICENSE.txt
+          cp "$src/pyproject.toml" ci-results/ipc/source-pyproject.toml
+          build="$RUNNER_TEMP/ipc-portable"
+          out="$RUNNER_TEMP/ipc-module"
+          mkdir -p "$out"
+          py="$RUNNER_TEMP/apex-ipc-env/bin/python"
+          timeout 240s cmake -S "$src" -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$out" \
+            -DPYTHON_EXECUTABLE="$py" -DPython_EXECUTABLE="$py" \
+            -DIPC_TOOLKIT_BUILD_TESTS=OFF -DIPC_TOOLKIT_BUILD_PYTHON=ON \
+            -DIPC_TOOLKIT_WITH_SIMD=OFF -DEIGEN_DONT_VECTORIZE=ON \
+            -DIPC_TOOLKIT_WITH_FILIB=OFF -DIPC_TOOLKIT_WITH_ABSEIL=OFF \
+            -DIPC_TOOLKIT_WITH_ROBIN_MAP=OFF -DIPC_TOOLKIT_WITH_CCACHE=OFF \
+            -DCMAKE_CXX_FLAGS="-march=x86-64 -ffp-contract=off -fno-fast-math" \
+            > ci-results/ipc/portable-configure.log 2>&1 || { tail -100 ci-results/ipc/portable-configure.log; exit 1; }
+          cp "$build/CMakeCache.txt" ci-results/ipc/portable-CMakeCache.txt
+          # Keep actual fetched dependency identities and notices; this is a
+          # scientific build only, not an approval to redistribute the binary.
+          for d in "$build"/_deps/*-src; do
+            [ -d "$d" ] || continue
+            name="$(basename "$d")"
+            git -C "$d" rev-parse HEAD >> ci-results/ipc/portable-dependencies.txt 2>/dev/null || true
+            printf '%s\n' "$name" >> ci-results/ipc/portable-dependencies.txt
+            mkdir -p "ci-results/ipc/portable-licenses/$name"
+            find "$d" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' \) -exec cp {} "ci-results/ipc/portable-licenses/$name/" \;
+          done
+          timeout 1000s cmake --build "$build" --target ipctk --parallel 2 > ci-results/ipc/portable-build.log 2>&1 || { tail -100 ci-results/ipc/portable-build.log; exit 1; }
+          test -n "$(find "$out" -maxdepth 1 -name 'ipctk*.so' -print -quit)"
+      - name: Execute identical tests against portable source build
+        if: steps.wheel.outputs.fallback == 'true'
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          export PYTHONPATH="$RUNNER_TEMP/ipc-module"
+          py="$RUNNER_TEMP/apex-ipc-env/bin/python"
+          "$py" -X faulthandler -c 'import ipctk, os; print(ipctk.__file__); assert os.path.realpath(ipctk.__file__).startswith(os.path.realpath(os.environ["PYTHONPATH"])+"/")' | tee ci-results/ipc/portable-module.txt
+          timeout 180s "$py" -X faulthandler -u tools/labs/ipc_toolkit/nonlinear_lab.py ci-results/ipc/result.json 2>&1 | tee ci-results/ipc/portable.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
