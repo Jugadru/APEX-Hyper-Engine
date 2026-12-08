@@ -425,11 +425,15 @@ jobs:
           set -euo pipefail
           export XDG_DATA_HOME="$RUNNER_TEMP/apex-gde-original-user"
           export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
-          mkdir -p "$XDG_DATA_HOME" "$APEX_COMPONENT_EXPORT_DIR"
+          export APEX_PREVIEW_CAPTURE_DIR="$RUNNER_TEMP/apex-gde-original-captures"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          mkdir -p "$XDG_DATA_HOME" "$APEX_COMPONENT_EXPORT_DIR" "$APEX_PREVIEW_CAPTURE_DIR"
           python3 tools/verify_evolution_inventory.py
           timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > ci-results/gde/original-import.log 2>&1 || { tail -150 ci-results/gde/original-import.log; exit 1; }
           if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' ci-results/gde/original-import.log; then exit 1; fi
-          timeout --kill-after=30s 1500s godot --headless --path game --rendering-method gl_compatibility --script res://tests/hyper2/test_physical_preview30651.gd > ci-results/gde/original-export.log 2>&1 || { tail -100 ci-results/gde/original-export.log; exit 1; }
+          timeout --kill-after=30s 1500s xvfb-run -a -s "-screen 0 1600x1000x24" godot --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/test_physical_preview30651.gd -- --require-graphical > ci-results/gde/original-export.log 2>&1 || { tail -100 ci-results/gde/original-export.log; exit 1; }
           if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^FAIL ' ci-results/gde/original-export.log; then exit 1; fi
           python3 - <<'PY'
           import hashlib,json,os
@@ -437,8 +441,15 @@ jobs:
           p=Path("ci-results/gde")
           d=Path(os.environ["APEX_COMPONENT_EXPORT_DIR"])
           expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          logs=(p/"original-export.log").read_text().splitlines()
+          preview=[json.loads(s.split(" ",1)[1]) for s in logs if s.startswith("HYPER30651_PHYSICAL_PREVIEW ")]
+          assert len(preview)==1 and preview[0]["status"]=="PASS" and preview[0]["graphical"] is True and preview[0]["captures"]==6, "graphical audit incomplete"
+          captures=Path(os.environ["APEX_PREVIEW_CAPTURE_DIR"])
+          assert {f.name for f in captures.glob("*.png")}=={f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}, "graphical captures incomplete"
           files=sorted(d.glob("*.bin"))
-          assert {f.name for f in files}=={f"{w}_{i:02d}.bin" for w,i in expected}
+          wanted={f"{w}_{i:02d}.bin" for w,i in expected}
+          actual={f.name for f in files}
+          assert actual==wanted, f"missing={sorted(wanted-actual)} unexpected={sorted(actual-wanted)}"
           rows=[json.loads(s.split(" ",1)[1]) for s in (p/"original-export.log").read_text().splitlines() if s.startswith("HYPER30651_COMPONENT_EXPORT ")]
           assert len(rows)==37 and {(r["weather"],r["index"]) for r in rows}==expected
           assert all(r["parts"]==196 and r["triangles"]==57856 and r["degenerate"]==576 for r in rows)
