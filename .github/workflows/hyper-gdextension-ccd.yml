@@ -607,6 +607,35 @@ jobs:
           assert 0<=bridge[0]["max_refined_excess"]<=bridge[0]["max_coarse_excess"]+1e-9
           (p/"quadratic-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
           PY
+      - name: Independent rational wheel roll envelope and actual model sample comparison
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_WHEEL_FIXTURE="$RUNNER_TEMP/apex-wheel-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/wheel_oracle.py
+          timeout 180s python3 tools/labs/gdextension_ccd/wheel_oracle.py | tee ci-results/gde/wheel-oracle.log
+      - name: Verify conservative continuous nominal wheel roll bounds through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_WHEEL_FIXTURE="$RUNNER_TEMP/apex-wheel-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/wheel_replay.gd "$p/wheel_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://wheel_replay.gd 2>&1 | tee ci-results/gde/wheel-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"wheel-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_WHEEL_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"wheel-oracle.log").read_text().splitlines() if x.startswith("APEX_WHEEL_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_WHEEL_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=10208,adversarial_rows=6,rows=10214,fields=61284,parts=48,axes=4,sampled_vertices=153120).items())
+          assert 0<=oracle[0]["max_sample_error"]<=2e-6
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=10214,fields=61284,invalid_ordinals=5,invalid_coefficients=4,invalid_angles=5,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"wheel-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
