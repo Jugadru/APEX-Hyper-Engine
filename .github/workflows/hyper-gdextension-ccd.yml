@@ -11,7 +11,7 @@ jobs:
   bridge-linux:
     if: github.head_ref == 'hyper/3.0.6.6-ipc-toolkit' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -419,6 +419,60 @@ jobs:
           cache=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_CACHE ")]
           assert len(cache)==1 and all(cache[0][k]==v for k,v in dict(status="PASS",triangles=57856,components=196,static_pairs=28928,moved_pairs=28632,computed_triangles_one_change=296,reused_triangles_one_change=57560,computed_triangles_repeat=0,atomic_reject=True,duration_key=True,invalidation=True).items())
           (p/"cache-result.json").write_text(json.dumps(cache[0],indent=2)+"\n")
+          PY
+      - name: Export original 37 short-window meshes using existing Godot audit
+        run: |
+          set -euo pipefail
+          export XDG_DATA_HOME="$RUNNER_TEMP/apex-gde-original-user"
+          export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
+          mkdir -p "$XDG_DATA_HOME" "$APEX_COMPONENT_EXPORT_DIR"
+          python3 tools/verify_evolution_inventory.py
+          timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > ci-results/gde/original-import.log 2>&1 || { tail -150 ci-results/gde/original-import.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' ci-results/gde/original-import.log; then exit 1; fi
+          timeout --kill-after=30s 1500s godot --headless --path game --rendering-method gl_compatibility --script res://tests/hyper2/test_physical_preview30651.gd > ci-results/gde/original-export.log 2>&1 || { tail -100 ci-results/gde/original-export.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^FAIL ' ci-results/gde/original-export.log; then exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          d=Path(os.environ["APEX_COMPONENT_EXPORT_DIR"])
+          expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          files=sorted(d.glob("*.bin"))
+          assert {f.name for f in files}=={f"{w}_{i:02d}.bin" for w,i in expected}
+          rows=[json.loads(s.split(" ",1)[1]) for s in (p/"original-export.log").read_text().splitlines() if s.startswith("HYPER30651_COMPONENT_EXPORT ")]
+          assert len(rows)==37 and {(r["weather"],r["index"]) for r in rows}==expected
+          assert all(r["parts"]==196 and r["triangles"]==57856 and r["degenerate"]==576 for r in rows)
+          assert sum(r["candidates"] for r in rows)==50954
+          by_key={(r["weather"],r["index"]):r for r in rows}
+          corpus=[]
+          for f in files:
+              w,i=f.stem.split("_");r=by_key[(w,int(i))]
+              assert f.stat().st_size==(19+2*(4+98+28928*15)+1+2*r["candidates"])*8
+              with f.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              corpus.append(dict(name=f.name,bytes=f.stat().st_size,sha256=digest,candidates=r["candidates"]))
+          (p/"original-corpus.json").write_text(json.dumps(corpus,indent=2)+"\n")
+          PY
+      - name: Replay original geometry through actual GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/real_mesh_replay.gd "$p/real_mesh_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://real_mesh_replay.gd 2>&1 | tee ci-results/gde/original-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"original-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_GEO_REAL_FAIL" in x for x in lines)
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GEO_REAL_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GEO_REAL ")]
+          corpus=json.loads((p/"original-corpus.json").read_text())
+          expected={r["name"]:r["candidates"] for r in corpus}
+          assert len(rows)==37 and {f'{r["weather"]}_{r["index"]:02d}.bin':r["candidates"] for r in rows}==expected
+          assert all(r["triangles"]==57856 and r["components"]==196 and r["repeat_reused"]==57856 and r["total"]==836829184 and r["culled"]+r["candidates"]==r["total"] for r in rows)
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=37,total=30962679808,culled=30962628854,candidates=50954,repeat_reused=2140672).items())
+          (p/"original-bridge-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
