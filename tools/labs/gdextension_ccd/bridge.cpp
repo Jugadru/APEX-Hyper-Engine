@@ -5,6 +5,7 @@
 #define APEX_BVH_NO_MAIN
 #include "../../native_sat_30651/bvh.cpp"
 #include "../../native_sat_30651/multilevel.hpp"
+#include "affine_bounds.hpp"
 #include <map>
 #define APEX_CCD_USE_EXISTING_KERNEL
 #define APEX_CCD_NO_MAIN
@@ -162,6 +163,8 @@ protected:
         ClassDB::bind_method(D_METHOD("geometry_count","epoch"),&ApexCcdBridge::geometry_count);
         ClassDB::bind_method(D_METHOD("sweep_indexed","epoch","rows"),&ApexCcdBridge::sweep_indexed);
         ClassDB::bind_method(D_METHOD("forest_contract_version"),&ApexCcdBridge::forest_contract_version);
+        ClassDB::bind_method(D_METHOD("affine_contract_version"),&ApexCcdBridge::affine_contract_version);
+        ClassDB::bind_method(D_METHOD("affine_bounds_indexed","epoch","rows"),&ApexCcdBridge::affine_bounds_indexed);
         ClassDB::bind_method(D_METHOD("forest_cache_stats","epoch"),&ApexCcdBridge::forest_cache_stats);
         ClassDB::bind_method(D_METHOD("configure_forest","epoch","counts_a","counts_b"),&ApexCcdBridge::configure_forest);
         ClassDB::bind_method(D_METHOD("forest_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::forest_candidates);
@@ -210,6 +213,26 @@ public:
         return out;
     }
     int64_t forest_contract_version() const {return 1;}
+    int64_t affine_contract_version() const {return 1;}
+    // Row: triangle ordinal + two column-major affine transforms (24 doubles).
+    // Result: six conservative bounds per triangle. Empty means rejected,
+    // never a certificate of separation. No mutation of rigid cache/forest.
+    PackedFloat64Array affine_bounds_indexed(int64_t epoch,const PackedFloat64Array& rows) const {
+        constexpr int stride=25;
+        const int64_t n=rows.size();
+        if(epoch!=generation||geometry.empty()||n<=0||n%stride||n/stride>max_rows)return {};
+        const double* src=rows.ptr();
+        PackedFloat64Array out;
+        if(out.resize(n/stride*6)!=OK)return {};
+        double* dst=out.ptrw();
+        for(int64_t i=0,j=0;i<n;i+=stride,j+=6){
+            if(!valid_index(src[i]))return {};
+            Box box{};
+            if(!apex_affine::bounds(geometry[static_cast<size_t>(src[i])],src+i+1,box))return {};
+            std::copy(box.begin(),box.end(),dst+j);
+        }
+        return out;
+    }
     // Last accepted query: computed components, reused components,
     // computed triangles, reused triangles. No change on invalid input.
     PackedFloat64Array forest_cache_stats(int64_t epoch) const {
