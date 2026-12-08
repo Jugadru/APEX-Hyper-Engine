@@ -132,8 +132,93 @@ jobs:
               if bridge.call("sweep_batch",input) != result:
                   fail("repeat determinism")
                   return
+              if not test_geometry(bridge,input,reference):
+                  fail("persistent geometry contract")
+                  return
               print("APEX_GDE_BRIDGE " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"binary64":4,"malformed_batches":3,"repeat":true,"batch_us":elapsed,"scope":"isolated read-only Linux native bridge"}))
               quit(0)
+          func test_geometry(bridge: Object, input: PackedFloat64Array, reference: PackedFloat64Array) -> bool:
+              if bridge.call("geometry_contract_version") != 1:
+                  return false
+              var triangles := PackedFloat64Array()
+              var indexed := PackedFloat64Array()
+              for i in range(94):
+                  var offset: int = i*35
+                  # Keep both original triangle ordinals per fixture; no welding.
+                  triangles.append_array(input.slice(offset,offset+18))
+                  indexed.append(float(2*i))
+                  indexed.append(float(2*i+1))
+                  indexed.append_array(input.slice(offset+18,offset+35))
+              if triangles.size()!=188*9 or indexed.size()!=94*19:
+                  return false
+              if not bridge.call("sweep_indexed",0,indexed).is_empty():
+                  return false
+              var upload_start := Time.get_ticks_usec()
+              var epoch: int = bridge.call("upload_geometry",triangles)
+              var upload_us := Time.get_ticks_usec()-upload_start
+              if epoch<=0 or bridge.call("geometry_count",epoch)!=188:
+                  return false
+              var original := triangles.duplicate()
+              triangles[0]=123.0
+              var start := Time.get_ticks_usec()
+              var actual: PackedFloat64Array = bridge.call("sweep_indexed",epoch,indexed)
+              var batch_us := Time.get_ticks_usec()-start
+              if actual.size()!=470 or actual!=reference:
+                  return false
+              # Upload rejection is transactional; preserve previous snapshot.
+              var too_many := PackedFloat64Array()
+              too_many.resize(65537*9)
+              var invalid_uploads: Array = [PackedFloat64Array(),PackedFloat64Array([1.0]),too_many]
+              for x in [NAN,INF,-INF]:
+                  var bad := original.duplicate()
+                  bad[0]=x
+                  invalid_uploads.append(bad)
+              for malformed in invalid_uploads:
+                  if bridge.call("upload_geometry",malformed)!=-1:
+                      return false
+                  if bridge.call("geometry_count",epoch)!=188:
+                      return false
+              # Bad ordinal in the last row must invalidate the entire batch.
+              var invalid_indices: Array = [-1.0,188.0,0.5,NAN,INF,-INF,1.0e100]
+              for x in invalid_indices:
+                  var bad := indexed.duplicate()
+                  bad[bad.size()-18]=x
+                  if not bridge.call("sweep_indexed",epoch,bad).is_empty():
+                      return false
+              var oversized := PackedFloat64Array()
+              oversized.resize(4097*19)
+              for malformed in [PackedFloat64Array(),PackedFloat64Array([1.0]),oversized]:
+                  if not bridge.call("sweep_indexed",epoch,malformed).is_empty():
+                      return false
+              if bridge.call("sweep_indexed",epoch,indexed)!=reference:
+                  return false
+              # Replacing a snapshot invalidates its generation, even with same data.
+              var next: int = bridge.call("upload_geometry",original)
+              if next<=epoch or bridge.call("geometry_count",epoch)!=-1:
+                  return false
+              if not bridge.call("sweep_indexed",epoch,indexed).is_empty() or bridge.call("clear_geometry",epoch):
+                  return false
+              if bridge.call("sweep_indexed",next,indexed)!=reference:
+                  return false
+              var other: Object = ClassDB.instantiate("ApexCcdBridge")
+              if other==null or not other.call("sweep_indexed",next,indexed).is_empty():
+                  return false
+              var other_epoch: int = other.call("upload_geometry",original.slice(0,9))
+              if other_epoch<=0 or other.call("geometry_count",other_epoch)!=1 or bridge.call("geometry_count",next)!=188:
+                  return false
+              if not bridge.call("clear_geometry",next) or bridge.call("clear_geometry",next):
+                  return false
+              if bridge.call("geometry_count",next)!=-1 or not bridge.call("sweep_indexed",next,indexed).is_empty():
+                  return false
+              if other.call("geometry_count",other_epoch)!=1:
+                  return false
+              var final_epoch: int = bridge.call("upload_geometry",original)
+              if final_epoch<=next or bridge.call("sweep_indexed",final_epoch,indexed)!=reference:
+                  return false
+              if not bridge.call("clear_geometry",final_epoch):
+                  return false
+              print("APEX_GEO_PERSIST " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"triangles":188,"invalid_uploads":6,"invalid_indices":7,"malformed_batches":3,"snapshot_lifecycle":true,"instance_isolation":true,"repeat":true,"stateless_bytes":94*35*8,"indexed_bytes":94*19*8,"upload_bytes":188*9*8,"upload_us":upload_us,"batch_us":batch_us}))
+              return true
           EOF
           cp "$PROBE/input.bin" "$PROBE/reference.bin" ci-results/gde/
       - name: Build native GDExtension using pinned godot-cpp
@@ -176,6 +261,9 @@ jobs:
           rows=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GDE_BRIDGE ")]
           assert len(rows)==1 and all(rows[0][k]==v for k,v in dict(status="PASS",rows=94,fields=470,binary64=4,malformed_batches=3,repeat=True).items())
           (p/"result.json").write_text(json.dumps(rows[0],indent=2)+"\n")
+          geo=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_PERSIST ")]
+          assert len(geo)==1 and all(geo[0][k]==v for k,v in dict(status="PASS",rows=94,fields=470,triangles=188,invalid_uploads=6,invalid_indices=7,malformed_batches=3,snapshot_lifecycle=True,instance_isolation=True,repeat=True,stateless_bytes=26320,indexed_bytes=14288,upload_bytes=13536).items())
+          (p/"geometry-result.json").write_text(json.dumps(geo[0],indent=2)+"\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
