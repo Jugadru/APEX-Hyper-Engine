@@ -1,0 +1,44 @@
+name: APEX Directed Coplanar Contact Oracle
+on:
+  push:
+    branches: ['lab/contact-oracle-coplanar']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coplanar-oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify pinned source and isolated scope
+        env:
+          BASE: bbc4a3fd19f5ec4702029472a93de9a4f8b24b16
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git diff --exit-code "$BASE" HEAD -- game tools/native_sat_30651 tools/labs/tight_inclusion
+          mkdir -p ci-results/coplanar-oracle
+          g++ --version > ci-results/coplanar-oracle/compiler.txt
+          git rev-parse HEAD > ci-results/coplanar-oracle/head.txt
+      - name: Build and execute unchanged native CCD
+        run: |
+          set -euo pipefail
+          timeout 60s g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math tools/labs/contact_oracle/parallel_translation_probe.cpp -o "$RUNNER_TEMP/apex-contact-oracle"
+          timeout 60s "$RUNNER_TEMP/apex-contact-oracle" | tee ci-results/coplanar-oracle/native.log
+      - name: Independent rational proof and historical counts
+        run: |
+          set -euo pipefail
+          timeout 60s python3 tools/labs/contact_oracle/verify_parallel.py ci-results/coplanar-oracle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: coplanar-oracle
+          path: ci-results/coplanar-oracle/
+          if-no-files-found: error
+          retention-days: 7
