@@ -485,6 +485,44 @@ jobs:
           assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=37,total=30962679808,culled=30962628854,candidates=50954,repeat_reused=2140672).items())
           (p/"original-bridge-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
           PY
+      - name: Independent articulated oracle on two original full mesh exports
+        run: |
+          set -euo pipefail
+          export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
+          export APEX_ARTICULATED_FIXTURE_DIR="$RUNNER_TEMP/apex-gde-articulated"
+          mkdir -p "$APEX_ARTICULATED_FIXTURE_DIR"
+          python3 -m py_compile tools/labs/gdextension_ccd/articulated_oracle.py
+          timeout 600s python3 tools/labs/gdextension_ccd/articulated_oracle.py | tee ci-results/gde/articulated-oracle.log
+          cp "$APEX_ARTICULATED_FIXTURE_DIR/oracle.json" ci-results/gde/articulated-oracle.json
+      - name: Compare articulated candidates and cache against independent oracle
+        run: |
+          set -euo pipefail
+          export APEX_ARTICULATED_FIXTURE_DIR="$RUNNER_TEMP/apex-gde-articulated"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/articulated_replay.gd "$p/articulated_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://articulated_replay.gd 2>&1 | tee ci-results/gde/articulated-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"articulated-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_ARTICULATED_FAIL" in x for x in lines)
+          oracle=json.loads((p/"articulated-oracle.json").read_text())
+          original={r["name"]:r["sha256"] for r in json.loads((p/"original-corpus.json").read_text())}
+          assert oracle["status"]=="PASS" and oracle["cases"]==6 and oracle["sampled_vertices"]==9372672
+          assert len(oracle["reports"])==2 and {r["name"] for r in oracle["reports"]}=={"dry_01","wet_01"}
+          assert all(r["source_sha256"]==original[r["name"]+".bin"] for r in oracle["reports"])
+          expected={(r["name"],x["state"]):x for r in oracle["reports"] for x in r["rows"]}
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_ARTICULATED_BRIDGE_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_ARTICULATED_BRIDGE ")]
+          assert len(rows)==len(expected)==6 and {(r["name"],r["state"]) for r in rows}==set(expected)
+          for r in rows:
+              e=expected[(r["name"],r["state"])]
+              assert all(r[k]==e[k] for k in ("pairs","computed_components","computed_triangles"))
+              assert r["reused_triangles"]+r["computed_triangles"]==57856 and r["repeat_computed"]==0
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=6,pairs=sum(r["pairs"] for r in rows),computed_triangles=sum(r["computed_triangles"] for r in rows),reused_triangles=sum(r["reused_triangles"] for r in rows),repeat_computed=0).items())
+          (p/"articulated-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
