@@ -20,3 +20,8 @@ target_compile_features(gal_layouts PRIVATE cxx_std_17)
 get_target_property(GAL_SCALAR_FLAGS gal_scalar COMPILE_OPTIONS)
 target_compile_options(gal_layouts PRIVATE ${GAL_SCALAR_FLAGS})
 add_test(NAME gal_layout_directed COMMAND gal_layouts --directed)
+
+add_executable(gal_simd simd.cpp)
+target_compile_features(gal_simd PRIVATE cxx_std_17)
+target_compile_options(gal_simd PRIVATE ${GAL_SCALAR_FLAGS})
+add_test(NAME gal_simd_directed COMMAND gal_simd --directed)
