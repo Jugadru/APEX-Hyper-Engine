@@ -7,14 +7,20 @@
 static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559,
               "binary64 required");
 constexpr int input_stride=35,output_stride=5,max_rows=4096;
-static Hit solve(const double* a) {
-    SweepRow q{}; int k=0;
-    auto fill=[&](V& v){for(double& x:v)x=a[k++];};
-    for(V& v:q.motion.a)fill(v);
-    for(V& v:q.motion.b)fill(v);
-    for(V* v:{&q.motion.o,&q.motion.v,&q.motion.acc,&q.motion.wa,&q.motion.wb})fill(*v);
-    q.duration=a[k++]; q.begin=a[k++];
+static T decode_triangle(const double* a) {
+    T t{};int k=0;
+    for(V& v:t)for(double& x:v)x=a[k++];
+    return t;
+}
+static Hit solve_motion(const T& a,const T& b,const double* m) {
+    SweepRow q{};q.motion.a=a;q.motion.b=b;int k=0;
+    for(V* v:{&q.motion.o,&q.motion.v,&q.motion.acc,&q.motion.wa,&q.motion.wb})
+        for(double& x:*v)x=m[k++];
+    q.duration=m[k++];q.begin=m[k++];
     return sweep(q);
+}
+static Hit solve(const double* a) {
+    return solve_motion(decode_triangle(a),decode_triangle(a+9),a+18);
 }
 static void encode(const Hit& h,double* d) {
     d[0]=static_cast<int>(h.status);d[1]=h.lo;d[2]=h.hi;d[3]=h.witness;d[4]=h.nodes;
@@ -42,16 +48,70 @@ int main(int argc,char** argv) {
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
 using namespace godot;
+// GEO-01: per-instance immutable snapshot, explicit generation, original
+// coordinates and ordinal triangle identities. No deduplication or LOD.
+// This is triangle storage, not yet a persistent BVH or vehicle pose store.
+constexpr int indexed_stride=19,max_triangles=65536;
 class ApexCcdBridge : public RefCounted {
     GDCLASS(ApexCcdBridge,RefCounted)
+    std::vector<T> geometry;
+    int64_t generation=0;
+    bool can_advance() const {return generation<std::numeric_limits<int64_t>::max();}
+    bool valid_index(double x) const {
+        return std::isfinite(x)&&x>=0&&x<static_cast<double>(geometry.size())&&std::floor(x)==x;
+    }
 protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("sweep_batch","rows"),&ApexCcdBridge::sweep_batch);
         ClassDB::bind_method(D_METHOD("binary64_roundtrip","values"),&ApexCcdBridge::binary64_roundtrip);
         ClassDB::bind_method(D_METHOD("contract_version"),&ApexCcdBridge::contract_version);
+        ClassDB::bind_method(D_METHOD("geometry_contract_version"),&ApexCcdBridge::geometry_contract_version);
+        ClassDB::bind_method(D_METHOD("upload_geometry","triangles"),&ApexCcdBridge::upload_geometry);
+        ClassDB::bind_method(D_METHOD("clear_geometry","epoch"),&ApexCcdBridge::clear_geometry);
+        ClassDB::bind_method(D_METHOD("geometry_count","epoch"),&ApexCcdBridge::geometry_count);
+        ClassDB::bind_method(D_METHOD("sweep_indexed","epoch","rows"),&ApexCcdBridge::sweep_indexed);
     }
 public:
     int64_t contract_version() const {return 1;}
+    int64_t geometry_contract_version() const {return 1;}
+    // -1 means rejected, without mutating the existing snapshot. Finite
+    // degenerate triangles are retained for the kernel's existing status.
+    int64_t upload_geometry(const PackedFloat64Array& x) {
+        const int64_t n=x.size();
+        if(n<=0||n%9||n/9>max_triangles||!can_advance())return -1;
+        const double* src=x.ptr();
+        for(int64_t i=0;i<n;++i)if(!std::isfinite(src[i]))return -1;
+        std::vector<T> next;next.reserve(n/9);
+        for(int64_t i=0;i<n;i+=9)next.push_back(decode_triangle(src+i));
+        geometry.swap(next);
+        return ++generation;
+    }
+    bool clear_geometry(int64_t epoch) {
+        if(epoch!=generation||geometry.empty()||!can_advance())return false;
+        std::vector<T>().swap(geometry);
+        ++generation;
+        return true;
+    }
+    int64_t geometry_count(int64_t epoch) const {
+        return epoch==generation&&!geometry.empty()?static_cast<int64_t>(geometry.size()):-1;
+    }
+    // Row: two exact integral triangle ordinals followed by 17 motion values.
+    // Invalid snapshot/index rejects the entire batch; invalid motion is
+    // handled by the unchanged kernel. Caller must serialize instance access.
+    PackedFloat64Array sweep_indexed(int64_t epoch,const PackedFloat64Array& rows) const {
+        const int64_t n=rows.size();
+        if(epoch!=generation||geometry.empty()||n<=0||n%indexed_stride||n/indexed_stride>max_rows)return {};
+        const double* data=rows.ptr();
+        for(int64_t i=0;i<n;i+=indexed_stride)
+            if(!valid_index(data[i])||!valid_index(data[i+1]))return {};
+        PackedFloat64Array out;
+        if(out.resize(n/indexed_stride*output_stride)!=OK)return {};
+        double* dest=out.ptrw();
+        for(int64_t i=0,j=0;i<n;i+=indexed_stride,j+=output_stride)
+            encode(solve_motion(geometry[static_cast<size_t>(data[i])],
+                                geometry[static_cast<size_t>(data[i+1])],data+i+2),dest+j);
+        return out;
+    }
     PackedFloat64Array binary64_roundtrip(const PackedFloat64Array& x) const {
         if(x.size()>max_rows)return {};
         PackedFloat64Array out;
