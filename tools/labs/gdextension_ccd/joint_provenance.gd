@@ -31,6 +31,26 @@ func kind(model:Node3D,node:Node3D,links:Array)->Dictionary:
     if model.chassis.is_ancestor_of(node):
         return {"kind":"chassis","index":0}
     return {}
+# Mesh-to-spin transform from the actual node chain, excluding spin itself.
+func wheel_local(node:Node3D,spin:Node3D)->Transform3D:
+    var t:=Transform3D.IDENTITY
+    var cursor:Node3D=node
+    while cursor!=spin:
+        t=cursor.transform*t
+        cursor=cursor.get_parent()
+    return t
+func wheel_sample(model:Node3D,parts:Array,inventory:Array,distance:float)->Dictionary:
+    Track.apply_physical_wheels(model,distance)
+    var rows:Array=[]
+    for i in range(parts.size()):
+        if inventory[i].kind!="wheel":continue
+        var node:Node3D=parts[i]
+        var values:=PackedFloat64Array()
+        for v in node.mesh.get_faces():
+            var world:Vector3=node.global_transform*v
+            values.append(world.x);values.append(world.y);values.append(world.z)
+        rows.append({"part":i,"world":Array(values)})
+    return {"distance_mm":distance,"parts":rows}
 func frame(model:Node3D,parts:Array,links:Array)->Dictionary:
     var rows:Array=[]
     for node in parts:
@@ -89,7 +109,16 @@ func run()->void:
         var local:=PackedFloat64Array()
         for v in faces:
             local.append(v.x);local.append(v.y);local.append(v.z)
-        inventory.append({"path":label,"kind":k.kind,"index":k.index,"faces":int(faces.size()/3),"local":Array(local)})
+        var entry:Dictionary={"path":label,"kind":k.kind,"index":k.index,"faces":int(faces.size()/3),"local":Array(local)}
+        if k.kind=="wheel":
+            var spin:Node3D=model.wheel_spins[int(k.index)]
+            var t:Transform3D=wheel_local(node,spin)
+            var spin_coords:=PackedFloat64Array()
+            for v in faces:
+                var q:Vector3=t*v
+                spin_coords.append(q.x);spin_coords.append(q.y);spin_coords.append(q.z)
+            entry["spin_local"]=Array(spin_coords)
+        inventory.append(entry)
         triangles+=int(faces.size()/3)
     if triangles!=28928:
         fail("face inventory");return
@@ -99,6 +128,9 @@ func run()->void:
     if not Track.apply_physical_linkage(model):
         fail("wheel linkage");return
     states.append(frame(model,parts,links))
+    var wheel_samples:Array=[]
+    for d in [0.0,46.25,92.5,138.75,185.0]:
+        wheel_samples.append(wheel_sample(model,parts,inventory,d))
     Track.apply_physical_attitude(model,{"pitch_rad":-0.014,"roll_rad":0.018,"heave_m":0.012})
     if not Track.apply_physical_linkage(model):
         fail("loaded linkage");return
@@ -111,7 +143,7 @@ func run()->void:
     if out==null:
         fail("write");return
     # Preserve enough decimal digits for binary64 reconstruction of source floats.
-    out.store_string(JSON.stringify({"schema":3065106,"parts":inventory,"states":states,"distance_mm":185.0,"wheel_radius":Car.WHEEL_RADIUS}, "", false, true))
+    out.store_string(JSON.stringify({"schema":3065106,"parts":inventory,"states":states,"distance_mm":185.0,"wheel_radius":Car.WHEEL_RADIUS,"wheel_samples":wheel_samples}, "", false, true))
     out.flush()
     var error:int=out.get_error()
     out.close()
