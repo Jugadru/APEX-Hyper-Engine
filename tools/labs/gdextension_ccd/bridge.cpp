@@ -66,53 +66,80 @@ constexpr int indexed_stride=19,max_triangles=65536;
 namespace bridge_forest {
 using apex_multi::Forest;
 constexpr int motion_stride=13,header_size=9,max_groups=4096;
+using Motion=std::array<double,motion_stride>;
 struct Component {
-    std::vector<T> triangles;
+    size_t offset=0,count=0,local=0;
     double radius=0;
+    Motion previous{};
 };
 struct Side {
     std::vector<Component> components;
     std::optional<Forest> forest;
+    std::vector<Box> bounds;
     size_t count=0;
 };
-struct PairState {Side a,b;};
+struct PairState {
+    Side a,b;
+    std::array<int64_t,4> stats{};
+    bool has_stats=false;
+};
+struct Change {size_t component;Motion motion;std::vector<Box> bounds;};
+struct Stage {std::vector<Change> changes;int64_t computed=0,reused=0;};
 static bool build_side(const std::vector<T>& geometry,size_t& offset,
                        const PackedFloat64Array& counts,Side& side) {
     if(counts.size()<1||counts.size()>max_groups)return false;
-    std::vector<Box> boxes;std::vector<int> ids;
-    V zero{0,0,0};
+    std::vector<int> ids;V zero{0,0,0};
     for(int64_t g=0;g<counts.size();++g) {
         double n=counts[g];
         if(!std::isfinite(n)||n<1||n>static_cast<double>(geometry.size()-offset)||std::floor(n)!=n)return false;
         size_t size=static_cast<size_t>(n);
-        Component part;
-        part.triangles.assign(geometry.begin()+offset,geometry.begin()+offset+size);
-        if(!prepare_mesh(part.triangles,true,part.radius)||!std::isfinite(part.radius)||part.radius>10000)return false;
-        auto bounds=swept(part.triangles,zero,zero,zero,zero,0);
-        boxes.insert(boxes.end(),bounds.begin(),bounds.end());
+        Component part;part.offset=offset;part.count=size;part.local=side.count;
+        for(size_t i=0;i<size;++i)part.radius=std::max(part.radius,radius_t(geometry[offset+i]));
+        if(!std::isfinite(part.radius)||part.radius>10000)return false;
+        auto bounds=swept_range(geometry.data()+offset,size,zero,zero,zero,zero,0);
+        side.bounds.insert(side.bounds.end(),bounds.begin(),bounds.end());
         ids.insert(ids.end(),size,static_cast<int>(g));
-        offset+=size;side.count+=size;side.components.push_back(std::move(part));
+        offset+=size;side.count+=size;side.components.push_back(part);
     }
-    side.forest=Forest::build(boxes,ids,static_cast<int>(counts.size()));
+    side.forest=Forest::build(side.bounds,ids,static_cast<int>(counts.size()));
     return side.forest.has_value();
 }
-static bool make_bounds(const Side& side,const PackedFloat64Array& motion,std::vector<Box>& out) {
+// Stage changed components only, without touching either persistent side.
+// Exact binary64 equality (including numeric equivalence of signed zero)
+// is the cache key, not an approximate pose comparison.
+static bool stage_bounds(const std::vector<T>& geometry,const Side& side,
+                         const PackedFloat64Array& motion,Stage& stage) {
     if(motion.size()!=static_cast<int64_t>(side.components.size())*motion_stride)return false;
-    const double* data=motion.ptr();out.reserve(side.count);
+    const double* data=motion.ptr();
     for(size_t g=0;g<side.components.size();++g) {
-        const double* d=data+g*motion_stride;
+        const auto& part=side.components[g];const double* d=data+g*motion_stride;
+        Motion key{};std::copy_n(d,motion_stride,key.begin());
+        if(key==part.previous){stage.reused+=part.count;continue;}
         V o{d[0],d[1],d[2]},v{d[3],d[4],d[5]},acc{d[6],d[7],d[8]},w{d[9],d[10],d[11]};
-        double duration=d[12],radius=side.components[g].radius;
+        double duration=d[12],radius=part.radius;
         if(!finite_v(o)||!finite_v(v)||!finite_v(acc)||!finite_v(w)||!std::isfinite(duration)||duration<0||duration>2)return false;
         double rate=norm(w),speed=std::max(norm(v),norm(add(v,mul(acc,duration))))+rate*radius;
         double scale=radius+norm(o)+speed*duration;
         if(!std::isfinite(scale)||scale>10000||rate*duration>10000)return false;
-        auto b=swept(side.components[g].triangles,o,v,acc,w,duration);
+        auto b=swept_range(geometry.data()+part.offset,part.count,o,v,acc,w,duration);
         for(const Box& x:b)for(int i=0;i<3;++i)
             if(!std::isfinite(x[i])||!std::isfinite(x[i+3])||x[i]>x[i+3]||std::abs(x[i])>20000||std::abs(x[i+3])>20000)return false;
-        out.insert(out.end(),b.begin(),b.end());
+        stage.computed+=part.count;
+        stage.changes.push_back(Change{g,key,std::move(b)});
     }
-    return out.size()==side.count;
+    return true;
+}
+static bool publish(Side& side,const Stage& stage,Forest::Update& report) {
+    if(stage.changes.empty()){
+        report={0,side.components.size(),false};return true;
+    }
+    for(const auto& change:stage.changes){
+        const auto& part=side.components[change.component];
+        std::copy(change.bounds.begin(),change.bounds.end(),side.bounds.begin()+part.local);
+    }
+    if(!side.forest->update(side.bounds,report))return false;
+    for(const auto& change:stage.changes)side.components[change.component].previous=change.motion;
+    return true;
 }
 }
 class ApexCcdBridge : public RefCounted {
@@ -135,6 +162,7 @@ protected:
         ClassDB::bind_method(D_METHOD("geometry_count","epoch"),&ApexCcdBridge::geometry_count);
         ClassDB::bind_method(D_METHOD("sweep_indexed","epoch","rows"),&ApexCcdBridge::sweep_indexed);
         ClassDB::bind_method(D_METHOD("forest_contract_version"),&ApexCcdBridge::forest_contract_version);
+        ClassDB::bind_method(D_METHOD("forest_cache_stats","epoch"),&ApexCcdBridge::forest_cache_stats);
         ClassDB::bind_method(D_METHOD("configure_forest","epoch","counts_a","counts_b"),&ApexCcdBridge::configure_forest);
         ClassDB::bind_method(D_METHOD("forest_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::forest_candidates);
     }
@@ -182,6 +210,15 @@ public:
         return out;
     }
     int64_t forest_contract_version() const {return 1;}
+    // Last accepted query: computed components, reused components,
+    // computed triangles, reused triangles. No change on invalid input.
+    PackedFloat64Array forest_cache_stats(int64_t epoch) const {
+        if(epoch!=generation||!hierarchy||!hierarchy->has_stats)return {};
+        PackedFloat64Array out;
+        if(out.resize(4)!=OK)return {};
+        for(int i=0;i<4;++i)out.set(i,static_cast<double>(hierarchy->stats[i]));
+        return out;
+    }
     // Partition the snapshot into two sides, each with contiguous component
     // ranges. Failed configuration leaves the previous hierarchy untouched.
     bool configure_forest(int64_t epoch,const PackedFloat64Array& a,const PackedFloat64Array& b) {
@@ -199,10 +236,14 @@ public:
         const PackedFloat64Array& b,int64_t pair_limit,int64_t visit_limit) {
         if(epoch!=generation||!hierarchy||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
         auto& h=*hierarchy;
-        std::vector<Box> aa,bb;
-        if(!bridge_forest::make_bounds(h.a,a,aa)||!bridge_forest::make_bounds(h.b,b,bb))return {};
+        bridge_forest::Stage aa,bb;
+        if(!bridge_forest::stage_bounds(geometry,h.a,a,aa)||!bridge_forest::stage_bounds(geometry,h.b,b,bb))return {};
         apex_multi::Forest::Update sa,sb;
-        if(!h.a.forest->update(aa,sa)||!h.b.forest->update(bb,sb)){hierarchy.reset();return {};}
+        if(!bridge_forest::publish(h.a,aa,sa)||!bridge_forest::publish(h.b,bb,sb)){hierarchy.reset();return {};}
+        h.stats={static_cast<int64_t>(aa.changes.size()+bb.changes.size()),
+                 static_cast<int64_t>(h.a.components.size()+h.b.components.size()-aa.changes.size()-bb.changes.size()),
+                 aa.computed+bb.computed,aa.reused+bb.reused};
+        h.has_stats=true;
         auto r=h.a.forest->candidates(*h.b.forest,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
         if(r.status!=::COMPLETE&& !r.pairs.empty()){hierarchy.reset();return {};}
         PackedFloat64Array out;
