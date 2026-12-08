@@ -523,6 +523,32 @@ jobs:
           assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=6,pairs=sum(r["pairs"] for r in rows),computed_triangles=sum(r["computed_triangles"] for r in rows),reused_triangles=sum(r["reused_triangles"] for r in rows),repeat_computed=0).items())
           (p/"articulated-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
           PY
+      - name: Audit real joint pivots and affine transformations independently
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_JOINT_REPORT="$GITHUB_WORKSPACE/ci-results/gde/joint-result.json"
+          export XDG_DATA_HOME="$RUNNER_TEMP/apex-joint-audit-user"
+          mkdir -p "$XDG_DATA_HOME"
+          fixture=game/tests/hyper2/apex_joint_provenance_ci.gd
+          test ! -e "$fixture"
+          cp tools/labs/gdextension_ccd/joint_provenance.gd "$fixture"
+          trap 'rm -f "$fixture"' EXIT
+          timeout 90s godot --headless --path game --rendering-method gl_compatibility --script res://tests/hyper2/apex_joint_provenance_ci.gd 2>&1 | tee ci-results/gde/joint-export.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^APEX_JOINT_FAIL' ci-results/gde/joint-export.log; then exit 1; fi
+          python3 -m py_compile tools/labs/gdextension_ccd/joint_oracle.py
+          timeout 90s python3 tools/labs/gdextension_ccd/joint_oracle.py | tee ci-results/gde/joint-oracle.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"joint-export.log").read_text().splitlines() if x.startswith("APEX_JOINT_EXPORT ")]
+          assert len(rows)==1 and all(rows[0][k]==v for k,v in dict(status="PASS",components=98,triangles=28928,wheel_axes=4,steering_pivots=2,links=8,states=3).items())
+          r=json.loads((p/"joint-result.json").read_text())
+          assert all(r[k]==v for k,v in dict(status="PASS",components=98,triangles=28928,states=3,vertices=260352,wheel_axes=4,links=8).items())
+          assert r["wheel_vertices"]>0 and r["nonrigid_count"]>0
+          assert all(0<=r[k]<=2e-6 for k in ("max_reconstruction_error","max_wheel_error","max_anchor_error"))
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
