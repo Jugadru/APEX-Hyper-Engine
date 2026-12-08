@@ -128,6 +128,7 @@ void bench(int n,bool counters){
   <<",\"process_peak_rss_kib\":"<<usage.ru_maxrss<<",\"warmups_per_arm\":"<<warmups<<",\"repetitions_per_arm\":"<<repeats<<"}\n";
 }
 }
+#ifndef GAL_SCALAR_NO_MAIN
 int main(int argc,char** argv){try{
  std::cout<<std::setprecision(17);
  gal::require(std::fegetround()==FE_TONEAREST,"rounding mode");
@@ -138,3 +139,4 @@ int main(int argc,char** argv){try{
  gal::require(n==2||n==8||n==16||n==24||n==40||n==64,"grid");
  gal::bench(n,counters);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_SCALAR_NO_MAIN

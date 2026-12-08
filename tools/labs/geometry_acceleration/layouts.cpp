@@ -1,7 +1,7 @@
 // GAL-02: data layout only, same original scalar arithmetic and ordinals.
-#define main gal_01_main
+#define GAL_SCALAR_NO_MAIN
 #include "scalar.cpp"
-#undef main
+#undef GAL_SCALAR_NO_MAIN
 #include <memory>
 void* operator new(std::size_t n,std::align_val_t alignment){
  void* p=nullptr;if(posix_memalign(&p,static_cast<size_t>(alignment),n?n:1)!=0)throw std::bad_alloc();
