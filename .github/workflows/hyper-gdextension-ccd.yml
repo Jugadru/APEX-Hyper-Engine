@@ -302,15 +302,16 @@ jobs:
           func cache_equals(bridge: Object, epoch: int, expected: Array) -> bool:
               return bridge.call("forest_cache_stats",epoch)==PackedFloat64Array(expected)
           func test_cache(bridge: Object) -> bool:
-              # 98 components per side, 296 triangles per component: same
-              # inventory size as the original APEX vehicle corpus, synthetic.
+              # 98 components per side, 80 with 295 and 18 with 296 faces:
+              # same aggregate inventory as the original corpus, synthetic.
               var coords := PackedFloat64Array()
               var counts := PackedFloat64Array()
               for side in range(2):
                   for g in range(98):
+                      var faces: int = 295 if g<80 else 296
                       if side==0:
-                          counts.append(296)
-                      for k in range(296):
+                          counts.append(faces)
+                      for k in range(faces):
                           var x: float = float(g*60+(k%20)*2)
                           var z: float = float((k/20)*2)
                           coords.append_array(PackedFloat64Array([x,0,z,x+0.5,0,z,x,0,z+0.5]))
@@ -359,7 +360,7 @@ jobs:
               if restored.slice(9)!=first.slice(9) or not cache_equals(bridge,epoch,[1,195,296,57560]):
                   return false
               # Cache must not reuse a different duration, even when bounds agree.
-              b[12]=0.5
+              b[97*13+12]=0.5
               var timed: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
               if timed.slice(9)!=first.slice(9) or not cache_equals(bridge,epoch,[1,195,296,57560]):
                   return false
