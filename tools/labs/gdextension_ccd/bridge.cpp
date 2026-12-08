@@ -165,6 +165,8 @@ protected:
         ClassDB::bind_method(D_METHOD("forest_contract_version"),&ApexCcdBridge::forest_contract_version);
         ClassDB::bind_method(D_METHOD("affine_contract_version"),&ApexCcdBridge::affine_contract_version);
         ClassDB::bind_method(D_METHOD("affine_bounds_indexed","epoch","rows"),&ApexCcdBridge::affine_bounds_indexed);
+        ClassDB::bind_method(D_METHOD("quadratic_affine_contract_version"),&ApexCcdBridge::quadratic_affine_contract_version);
+        ClassDB::bind_method(D_METHOD("quadratic_affine_bounds_indexed","epoch","rows","depth"),&ApexCcdBridge::quadratic_affine_bounds_indexed);
         ClassDB::bind_method(D_METHOD("forest_cache_stats","epoch"),&ApexCcdBridge::forest_cache_stats);
         ClassDB::bind_method(D_METHOD("configure_forest","epoch","counts_a","counts_b"),&ApexCcdBridge::configure_forest);
         ClassDB::bind_method(D_METHOD("forest_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::forest_candidates);
@@ -229,6 +231,25 @@ public:
             if(!valid_index(src[i]))return {};
             Box box{};
             if(!apex_affine::bounds(geometry[static_cast<size_t>(src[i])],src+i+1,box))return {};
+            std::copy(box.begin(),box.end(),dst+j);
+        }
+        return out;
+    }
+    int64_t quadratic_affine_contract_version() const {return 1;}
+    // Row: ordinal and three 12-double affine control transforms.
+    // Bounded subdivision depth 0..6; no live authority or TOI.
+    PackedFloat64Array quadratic_affine_bounds_indexed(int64_t epoch,const PackedFloat64Array& rows,int64_t depth) const {
+        constexpr int stride=37;
+        const int64_t n=rows.size();
+        if(epoch!=generation||geometry.empty()||n<=0||n%stride||n/stride>max_rows||depth<0||depth>6)return {};
+        const double* src=rows.ptr();
+        PackedFloat64Array out;
+        if(out.resize(n/stride*6)!=OK)return {};
+        double* dst=out.ptrw();
+        for(int64_t i=0,j=0;i<n;i+=stride,j+=6){
+            if(!valid_index(src[i]))return {};
+            Box box{};
+            if(!apex_affine::quadratic_bounds(geometry[static_cast<size_t>(src[i])],src+i+1,static_cast<int>(depth),box))return {};
             std::copy(box.begin(),box.end(),dst+j);
         }
         return out;
