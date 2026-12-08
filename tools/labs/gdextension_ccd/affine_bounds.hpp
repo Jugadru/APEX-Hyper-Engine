@@ -37,4 +37,45 @@ inline bool bounds(const T& tri,const double* t,Box& out){
     }
     out=next;return true;
 }
+// GEO-05B2B1: explicit quadratic Bezier affine trajectory.
+// M(u)=(1-u)^2 M0+2u(1-u) M1+u^2 M2, u in [0,1].
+// Subdivide the coordinate control intervals with outward-rounded
+// de Casteljau. The convex hull of each leaf encloses its entire curve.
+// No assumption that these control matrices reproduce a real joint path.
+inline Interval half_sum(Interval a,Interval b){
+    Interval h=sum(a,b);
+    return {down(h.lo*0.5),up(h.hi*0.5)};
+}
+inline void bezier_enclose(Interval a,Interval b,Interval c,int depth,double& lo,double& hi){
+    if(depth==0){
+        lo=std::min(lo,std::min(a.lo,std::min(b.lo,c.lo)));
+        hi=std::max(hi,std::max(a.hi,std::max(b.hi,c.hi)));
+        return;
+    }
+    Interval ab=half_sum(a,b),bc=half_sum(b,c),mid=half_sum(ab,bc);
+    bezier_enclose(a,ab,mid,depth-1,lo,hi);
+    bezier_enclose(mid,bc,c,depth-1,lo,hi);
+}
+inline bool quadratic_bounds(const T& tri,const double* t,int depth,Box& out){
+    if(std::fegetround()!=FE_TONEAREST||depth<0||depth>6)return false;
+    for(int i=0;i<36;++i)if(!valid(t[i]))return false;
+    for(const V& p:tri)for(double x:p)if(!valid(x))return false;
+    Box next{inf,inf,inf,-inf,-inf,-inf};
+    for(const V& p:tri)for(int k=0;k<3;++k){
+        Interval q[3];
+        for(int control=0;control<3;++control){
+            const double* m=t+12*control;
+            Interval v{m[9+k],m[9+k]};
+            for(int j=0;j<3;++j)v=sum(v,product(m[3*j+k],p[j]));
+            q[control]=v;
+        }
+        bezier_enclose(q[0],q[1],q[2],depth,next[k],next[k+3]);
+    }
+    for(int k=0;k<3;++k){
+        next[k]=down(next[k]-guard);next[k+3]=up(next[k+3]+guard);
+        if(!std::isfinite(next[k])||!std::isfinite(next[k+3])||std::abs(next[k])>20000||std::abs(next[k+3])>20000)return false;
+    }
+    out=next;return true;
+}
+
 }
