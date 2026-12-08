@@ -577,6 +577,36 @@ jobs:
           assert 0<=bridge[0]["max_excess"]<=1e-9
           (p/"affine-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
           PY
+      - name: Exact rational extrema oracle for quadratic affine trajectories
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_QUADRATIC_FIXTURE="$RUNNER_TEMP/apex-quadratic-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/quadratic_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/quadratic_oracle.py | tee ci-results/gde/quadratic-oracle.log
+      - name: Verify conservative quadratic enclosure and subdivision through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_QUADRATIC_FIXTURE="$RUNNER_TEMP/apex-quadratic-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/quadratic_replay.gd "$p/quadratic_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://quadratic_replay.gd 2>&1 | tee ci-results/gde/quadratic-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"quadratic-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_QUADRATIC_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"quadratic-oracle.log").read_text().splitlines() if x.startswith("APEX_QUADRATIC_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_QUADRATIC_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",rows=57862,original_rows=57856,adversarial_rows=6,fields=347172,scalar_polynomials=520758,depth=4).items())
+          assert 0<oracle[0]["interior_extrema"]<=520758
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=57862,fields_per_depth=347172,depths=[0,4],invalid_depths=2,invalid_ordinals=5,invalid_coefficients=4,invalid_domain=1,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True,interior_excursion=True).items())
+          assert 0<bridge[0]["improved_fields"]<=347172
+          assert 0<=bridge[0]["max_refined_excess"]<=bridge[0]["max_coarse_excess"]+1e-9
+          (p/"quadratic-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
