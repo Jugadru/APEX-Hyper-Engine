@@ -25,3 +25,19 @@ add_executable(gal_simd simd.cpp)
 target_compile_features(gal_simd PRIVATE cxx_std_17)
 target_compile_options(gal_simd PRIVATE ${GAL_SCALAR_FLAGS})
 add_test(NAME gal_simd_directed COMMAND gal_simd --directed)
+
+# Optional laboratory compiler: required by GAL-04 CI, not by original targets.
+set(GAL_ISPC_EXECUTABLE "" CACHE FILEPATH "Pinned ISPC compiler")
+if(GAL_ISPC_EXECUTABLE)
+  set(GAL_ISPC_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/gal_ispc_generated.o")
+  set(GAL_ISPC_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gal_ispc_generated.h")
+  add_custom_command(OUTPUT "${GAL_ISPC_OBJECT}" "${GAL_ISPC_HEADER}"
+    COMMAND "${GAL_ISPC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/swept.ispc" --arch=x86-64 --target=avx2-i64x4 -O2 --opt=disable-fma -o "${GAL_ISPC_OBJECT}" -h "${GAL_ISPC_HEADER}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/swept.ispc" VERBATIM)
+  set_source_files_properties("${GAL_ISPC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  add_executable(gal_ispc ispc_bench.cpp "${GAL_ISPC_OBJECT}" "${GAL_ISPC_HEADER}")
+  target_include_directories(gal_ispc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_features(gal_ispc PRIVATE cxx_std_17)
+  target_compile_options(gal_ispc PRIVATE ${GAL_SCALAR_FLAGS})
+  add_test(NAME gal_ispc_directed COMMAND gal_ispc --directed)
+endif()

@@ -253,6 +253,7 @@ void bench_simd(int n,int mem){
  <<",\"input_hash\":\""<<in<<"\",\"output_hash\":\""<<output_hash(ref)<<"\"}\n";
 }
 }
+#ifndef GAL_SIMD_NO_MAIN
 int main(int argc,char** argv){try{
  gal::require(std::fegetround()==FE_TONEAREST,"rounding mode");
 #if GAL_X86
@@ -266,3 +267,4 @@ int main(int argc,char** argv){try{
  gal::require(arm>=-1&&arm<simd::arms,"arm");
  simd::bench_simd(n,arm);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_SIMD_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_SIMD_NO_MAIN

@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -36,10 +36,27 @@ jobs:
           cmake --version > ci-results/gal/cmake.txt
           lscpu > ci-results/gal/lscpu.txt
           python3 -m py_compile tools/labs/geometry_acceleration/measure.py
+      - name: Download hash-locked official ISPC 1.32.0
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/ispc-v1.32.0-linux.tar.gz"
+          curl --fail --location --retry 2 --max-time 300 'https://github.com/ispc/ispc/releases/download/v1.32.0/ispc-v1.32.0-linux.tar.gz' -o "$pkg"
+          echo "faf266bda2b702d68976ffd26bbd36c1ddba43424cc3c44f25b092cd1aa1f64a  $pkg" | sha256sum -c -
+          sha256sum "$pkg" > ci-results/gal/ispc-archive.sha256
+          mkdir -p "$RUNNER_TEMP/gal-ispc"
+          tar -tzf "$pkg" > ci-results/gal/ispc-archive-inventory.txt
+          tar -xzf "$pkg" -C "$RUNNER_TEMP/gal-ispc"
+          bin=$(find "$RUNNER_TEMP/gal-ispc" -type f -path '*/bin/ispc' -print -quit)
+          test -n "$bin" && test -x "$bin"
+          "$bin" --version | tee ci-results/gal/ispc-version.txt
+          grep -q '1\.32\.0' ci-results/gal/ispc-version.txt
+          sha256sum "$bin" > ci-results/gal/ispc-compiler.sha256
+          find "$RUNNER_TEMP/gal-ispc" -type f \( -iname '*license*' -o -iname '*notice*' \) > ci-results/gal/ispc-notice-inventory.txt
+          echo "GAL_ISPC_BIN=$bin" >> "$GITHUB_ENV"
       - name: Build strict scalar reference
         run: |
           set -euo pipefail
-          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee ci-results/gal/configure.log
+          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" 2>&1 | tee ci-results/gal/configure.log
           cmake --build "$RUNNER_TEMP/gal-build" --parallel 2 --verbose 2>&1 | tee ci-results/gal/build.log
           cp "$RUNNER_TEMP/gal-build/compile_commands.json" ci-results/gal/
           ctest --test-dir "$RUNNER_TEMP/gal-build" --output-on-failure
@@ -57,10 +74,17 @@ jobs:
           set -euo pipefail
           python3 -m py_compile tools/labs/geometry_acceleration/compare_simd.py
           timeout 1800s python3 tools/labs/geometry_acceleration/compare_simd.py "$RUNNER_TEMP/gal-build/gal_simd" ci-results/gal/simd
+      - name: GAL-04 ISPC same-run comparisons
+        run: |
+          set -euo pipefail
+          objdump -d "$RUNNER_TEMP/gal-build/gal_ispc_generated.o" > ci-results/gal/ispc-disassembly.txt
+          if grep -Ei '\b(vfmadd|vfmsub|vfnmadd|vfnmsub)' ci-results/gal/ispc-disassembly.txt; then exit 1; fi
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_ispc.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_ispc.py "$RUNNER_TEMP/gal-build/gal_ispc" ci-results/gal/ispc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-03-evidence
+          name: gal-01-04-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14
