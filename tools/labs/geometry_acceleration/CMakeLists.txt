@@ -41,3 +41,8 @@ if(GAL_ISPC_EXECUTABLE)
   target_compile_options(gal_ispc PRIVATE ${GAL_SCALAR_FLAGS})
   add_test(NAME gal_ispc_directed COMMAND gal_ispc --directed)
 endif()
+
+add_executable(gal_memory memory.cpp)
+target_compile_features(gal_memory PRIVATE cxx_std_17)
+target_compile_options(gal_memory PRIVATE ${GAL_SCALAR_FLAGS})
+add_test(NAME gal_memory_directed COMMAND gal_memory --directed)
