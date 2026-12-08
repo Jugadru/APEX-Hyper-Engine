@@ -2,7 +2,7 @@
 // Input layout 0 = AoS, 1 = coordinate-major SoA. Output always AoS.
 // All rotation constants are computed by the C++ scalar Context.
 export void gal_sweep(uniform const double input[], uniform double output[],
-                      uniform int count, uniform int soa,
+                      uniform int count, uniform int layout_soa,
                       uniform const double c[]) {
     foreach(i=0 ... count) {
         double lo[3], hi[3];
@@ -10,7 +10,7 @@ export void gal_sweep(uniform const double input[], uniform double output[],
         double radius=0.0;
         for(uniform int p=0;p<3;++p){
             double x,y,z;
-            if(soa!=0){
+            if(layout_soa!=0){
                 x=input[(3*p)*count+i];
                 y=input[(3*p+1)*count+i];
                 z=input[(3*p+2)*count+i];
