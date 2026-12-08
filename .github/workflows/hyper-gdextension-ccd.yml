@@ -135,6 +135,9 @@ jobs:
               if not test_geometry(bridge,input,reference):
                   fail("persistent geometry contract")
                   return
+              if not test_forest(bridge):
+                  fail("persistent component BVH contract")
+                  return
               print("APEX_GDE_BRIDGE " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"binary64":4,"malformed_batches":3,"repeat":true,"batch_us":elapsed,"scope":"isolated read-only Linux native bridge"}))
               quit(0)
           func test_geometry(bridge: Object, input: PackedFloat64Array, reference: PackedFloat64Array) -> bool:
@@ -219,6 +222,80 @@ jobs:
                   return false
               print("APEX_GEO_PERSIST " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"triangles":188,"invalid_uploads":6,"invalid_indices":7,"malformed_batches":3,"snapshot_lifecycle":true,"instance_isolation":true,"repeat":true,"stateless_bytes":94*35*8,"indexed_bytes":94*19*8,"upload_bytes":188*9*8,"upload_us":upload_us,"batch_us":batch_us}))
               return true
+          func forest_ok(result: PackedFloat64Array, pairs: PackedFloat64Array, changed: int, reused: int, top: int) -> bool:
+              return result.size()==9+pairs.size() and result[0]==3 and result[1]==16 and result[2]+result[8]==16 and result[5]==changed and result[6]==reused and result[7]==top and result[8]*2==pairs.size() and result.slice(9)==pairs
+          func test_forest(bridge: Object) -> bool:
+              if bridge.call("forest_contract_version")!=1:
+                  return false
+              var coords := PackedFloat64Array()
+              for x in [0.0,3.0,6.0,12.0,0.0,4.0,8.0,12.0]:
+                  coords.append_array(PackedFloat64Array([x,0,0,x+1,0,0,x,0,1]))
+              var epoch: int=bridge.call("upload_geometry",coords)
+              var counts := PackedFloat64Array([2,2])
+              var a := PackedFloat64Array()
+              a.resize(26)
+              var b := a.duplicate()
+              if not bridge.call("forest_candidates",epoch,a,b,100,1000).is_empty():
+                  return false
+              if not bridge.call("configure_forest",epoch,counts,counts):
+                  return false
+              var initial := PackedFloat64Array([0,4,1,5,3,7])
+              var moved := PackedFloat64Array([1,4,2,5,3,7])
+              var first: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100,1000)
+              if not forest_ok(first,initial,0,4,0):
+                  return false
+              b[0]=2.0
+              var second: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100,1000)
+              if not forest_ok(second,moved,1,3,1):
+                  return false
+              var repeated: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100,1000)
+              if not forest_ok(repeated,moved,0,4,0):
+                  return false
+              # Bad configuration or motion must preserve the previous hierarchy.
+              for invalid in [PackedFloat64Array(),PackedFloat64Array([0,4]),PackedFloat64Array([1,1]),PackedFloat64Array([1.5,2.5]),PackedFloat64Array([NAN,4]),PackedFloat64Array([9])]:
+                  if bridge.call("configure_forest",epoch,invalid,counts):
+                      return false
+              for value in [NAN,INF,1.0e100]:
+                  var bad := b.duplicate()
+                  bad[0]=value
+                  if not bridge.call("forest_candidates",epoch,a,bad,100,1000).is_empty():
+                      return false
+              var bad_duration := b.duplicate()
+              bad_duration[12]=-1.0
+              if not bridge.call("forest_candidates",epoch,a,bad_duration,100,1000).is_empty():
+                  return false
+              if not bridge.call("forest_candidates",epoch,a,b.slice(0,25),100,1000).is_empty():
+                  return false
+              if not forest_ok(bridge.call("forest_candidates",epoch,a,b,100,1000),moved,0,4,0):
+                  return false
+              # No partial candidate list on budget exhaustion.
+              for budget in [[1,1000],[100,1]]:
+                  var limited: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,budget[0],budget[1])
+                  if limited.size()!=9 or limited[0]!=2 or limited[1]!=0 or limited[8]!=0:
+                      return false
+              # Motion across the interval, independently known swept overlap.
+              b[0]=0.0
+              b[3]=2.0
+              b[12]=1.0
+              var swept_pairs := PackedFloat64Array([0,4,1,4,1,5,2,5,3,7])
+              if not forest_ok(bridge.call("forest_candidates",epoch,a,b,100,1000),swept_pairs,1,3,1):
+                  return false
+              # Restore static scene and check exact ordinals again.
+              b[3]=0.0
+              b[12]=0.0
+              if not forest_ok(bridge.call("forest_candidates",epoch,a,b,100,1000),initial,1,3,1):
+                  return false
+              var next: int=bridge.call("upload_geometry",coords)
+              if next<=epoch or not bridge.call("forest_candidates",epoch,a,b,100,1000).is_empty() or not bridge.call("forest_candidates",next,a,b,100,1000).is_empty():
+                  return false
+              if not bridge.call("configure_forest",next,counts,counts):
+                  return false
+              if not forest_ok(bridge.call("forest_candidates",next,a,b,100,1000),initial,0,4,0):
+                  return false
+              if not bridge.call("clear_geometry",next) or not bridge.call("forest_candidates",next,a,b,100,1000).is_empty():
+                  return false
+              print("APEX_GEO_FOREST " + JSON.stringify({"status":"PASS","triangles":8,"components":4,"exact_candidate_states":6,"invalid_configs":6,"invalid_motions":5,"budget_exhaustions":2,"selective_refit":true,"generation_invalidation":true,"scope":"synthetic component broad phase"}))
+              return true
           EOF
           cp "$PROBE/input.bin" "$PROBE/reference.bin" ci-results/gde/
       - name: Build native GDExtension using pinned godot-cpp
@@ -264,6 +341,9 @@ jobs:
           geo=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_PERSIST ")]
           assert len(geo)==1 and all(geo[0][k]==v for k,v in dict(status="PASS",rows=94,fields=470,triangles=188,invalid_uploads=6,invalid_indices=7,malformed_batches=3,snapshot_lifecycle=True,instance_isolation=True,repeat=True,stateless_bytes=26320,indexed_bytes=14288,upload_bytes=13536).items())
           (p/"geometry-result.json").write_text(json.dumps(geo[0],indent=2)+"\n")
+          forest=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_FOREST ")]
+          assert len(forest)==1 and all(forest[0][k]==v for k,v in dict(status="PASS",triangles=8,components=4,exact_candidate_states=6,invalid_configs=6,invalid_motions=5,budget_exhaustions=2,selective_refit=True,generation_invalidation=True).items())
+          (p/"forest-result.json").write_text(json.dumps(forest[0],indent=2)+"\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
