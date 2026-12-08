@@ -2,8 +2,15 @@
 // Input row: 18 triangle coordinates, 15 motion values (o,v,acc,wa,wb),
 // duration, begin. Output row: status, lower time, upper time, witness, nodes.
 // Units and status semantics are identical to the existing C++ sweep.
+#define APEX_BVH_NO_MAIN
+#include "../../native_sat_30651/bvh.cpp"
+#include "../../native_sat_30651/multilevel.hpp"
+#include <map>
+#define APEX_CCD_USE_EXISTING_KERNEL
 #define APEX_CCD_NO_MAIN
+namespace bridge_ccd {
 #include "../../native_sat_30651/ccd.cpp"
+}
 static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559,
               "binary64 required");
 constexpr int input_stride=35,output_stride=5,max_rows=4096;
@@ -12,17 +19,17 @@ static T decode_triangle(const double* a) {
     for(V& v:t)for(double& x:v)x=a[k++];
     return t;
 }
-static Hit solve_motion(const T& a,const T& b,const double* m) {
-    SweepRow q{};q.motion.a=a;q.motion.b=b;int k=0;
+static bridge_ccd::Hit solve_motion(const T& a,const T& b,const double* m) {
+    bridge_ccd::SweepRow q{};q.motion.a=a;q.motion.b=b;int k=0;
     for(V* v:{&q.motion.o,&q.motion.v,&q.motion.acc,&q.motion.wa,&q.motion.wb})
         for(double& x:*v)x=m[k++];
     q.duration=m[k++];q.begin=m[k++];
-    return sweep(q);
+    return bridge_ccd::sweep(q);
 }
-static Hit solve(const double* a) {
+static bridge_ccd::Hit solve(const double* a) {
     return solve_motion(decode_triangle(a),decode_triangle(a+9),a+18);
 }
-static void encode(const Hit& h,double* d) {
+static void encode(const bridge_ccd::Hit& h,double* d) {
     d[0]=static_cast<int>(h.status);d[1]=h.lo;d[2]=h.hi;d[3]=h.witness;d[4]=h.nodes;
 }
 #ifdef APEX_BRIDGE_STANDALONE
@@ -50,11 +57,68 @@ int main(int argc,char** argv) {
 using namespace godot;
 // GEO-01: per-instance immutable snapshot, explicit generation, original
 // coordinates and ordinal triangle identities. No deduplication or LOD.
-// This is triangle storage, not yet a persistent BVH or vehicle pose store.
+// GEO-02: persistent component BLAS/TLAS over original triangle ordinals.
 constexpr int indexed_stride=19,max_triangles=65536;
+// Each component has its own translation, velocity, acceleration, angular
+// velocity, and duration (13 doubles). The bounds are the existing native
+// swept AABBs; candidates are not contact witnesses. All ordinals are global
+// to the geometry snapshot, including the second side.
+namespace bridge_forest {
+using apex_multi::Forest;
+constexpr int motion_stride=13,header_size=9,max_groups=4096;
+struct Component {
+    std::vector<T> triangles;
+    double radius=0;
+};
+struct Side {
+    std::vector<Component> components;
+    std::optional<Forest> forest;
+    size_t count=0;
+};
+struct PairState {Side a,b;};
+static bool build_side(const std::vector<T>& geometry,size_t& offset,
+                       const PackedFloat64Array& counts,Side& side) {
+    if(counts.size()<1||counts.size()>max_groups)return false;
+    std::vector<Box> boxes;std::vector<int> ids;
+    V zero{0,0,0};
+    for(int64_t g=0;g<counts.size();++g) {
+        double n=counts[g];
+        if(!std::isfinite(n)||n<1||n>static_cast<double>(geometry.size()-offset)||std::floor(n)!=n)return false;
+        size_t size=static_cast<size_t>(n);
+        Component part;
+        part.triangles.assign(geometry.begin()+offset,geometry.begin()+offset+size);
+        if(!prepare_mesh(part.triangles,true,part.radius)||!std::isfinite(part.radius)||part.radius>10000)return false;
+        auto bounds=swept(part.triangles,zero,zero,zero,zero,0);
+        boxes.insert(boxes.end(),bounds.begin(),bounds.end());
+        ids.insert(ids.end(),size,static_cast<int>(g));
+        offset+=size;side.count+=size;side.components.push_back(std::move(part));
+    }
+    side.forest=Forest::build(boxes,ids,static_cast<int>(counts.size()));
+    return side.forest.has_value();
+}
+static bool make_bounds(const Side& side,const PackedFloat64Array& motion,std::vector<Box>& out) {
+    if(motion.size()!=static_cast<int64_t>(side.components.size())*motion_stride)return false;
+    const double* data=motion.ptr();out.reserve(side.count);
+    for(size_t g=0;g<side.components.size();++g) {
+        const double* d=data+g*motion_stride;
+        V o{d[0],d[1],d[2]},v{d[3],d[4],d[5]},acc{d[6],d[7],d[8]},w{d[9],d[10],d[11]};
+        double duration=d[12],radius=side.components[g].radius;
+        if(!finite_v(o)||!finite_v(v)||!finite_v(acc)||!finite_v(w)||!std::isfinite(duration)||duration<0||duration>2)return false;
+        double rate=norm(w),speed=std::max(norm(v),norm(add(v,mul(acc,duration))))+rate*radius;
+        double scale=radius+norm(o)+speed*duration;
+        if(!std::isfinite(scale)||scale>10000||rate*duration>10000)return false;
+        auto b=swept(side.components[g].triangles,o,v,acc,w,duration);
+        for(const Box& x:b)for(int i=0;i<3;++i)
+            if(!std::isfinite(x[i])||!std::isfinite(x[i+3])||x[i]>x[i+3]||std::abs(x[i])>20000||std::abs(x[i+3])>20000)return false;
+        out.insert(out.end(),b.begin(),b.end());
+    }
+    return out.size()==side.count;
+}
+}
 class ApexCcdBridge : public RefCounted {
     GDCLASS(ApexCcdBridge,RefCounted)
     std::vector<T> geometry;
+    std::optional<bridge_forest::PairState> hierarchy;
     int64_t generation=0;
     bool can_advance() const {return generation<std::numeric_limits<int64_t>::max();}
     bool valid_index(double x) const {
@@ -70,6 +134,9 @@ protected:
         ClassDB::bind_method(D_METHOD("clear_geometry","epoch"),&ApexCcdBridge::clear_geometry);
         ClassDB::bind_method(D_METHOD("geometry_count","epoch"),&ApexCcdBridge::geometry_count);
         ClassDB::bind_method(D_METHOD("sweep_indexed","epoch","rows"),&ApexCcdBridge::sweep_indexed);
+        ClassDB::bind_method(D_METHOD("forest_contract_version"),&ApexCcdBridge::forest_contract_version);
+        ClassDB::bind_method(D_METHOD("configure_forest","epoch","counts_a","counts_b"),&ApexCcdBridge::configure_forest);
+        ClassDB::bind_method(D_METHOD("forest_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::forest_candidates);
     }
 public:
     int64_t contract_version() const {return 1;}
@@ -84,11 +151,13 @@ public:
         std::vector<T> next;next.reserve(n/9);
         for(int64_t i=0;i<n;i+=9)next.push_back(decode_triangle(src+i));
         geometry.swap(next);
+        hierarchy.reset();
         return ++generation;
     }
     bool clear_geometry(int64_t epoch) {
         if(epoch!=generation||geometry.empty()||!can_advance())return false;
         std::vector<T>().swap(geometry);
+        hierarchy.reset();
         ++generation;
         return true;
     }
@@ -110,6 +179,40 @@ public:
         for(int64_t i=0,j=0;i<n;i+=indexed_stride,j+=output_stride)
             encode(solve_motion(geometry[static_cast<size_t>(data[i])],
                                 geometry[static_cast<size_t>(data[i+1])],data+i+2),dest+j);
+        return out;
+    }
+    int64_t forest_contract_version() const {return 1;}
+    // Partition the snapshot into two sides, each with contiguous component
+    // ranges. Failed configuration leaves the previous hierarchy untouched.
+    bool configure_forest(int64_t epoch,const PackedFloat64Array& a,const PackedFloat64Array& b) {
+        if(epoch!=generation||geometry.empty())return false;
+        bridge_forest::PairState next;size_t offset=0;
+        if(!bridge_forest::build_side(geometry,offset,a,next.a)||
+           !bridge_forest::build_side(geometry,offset,b,next.b)||offset!=geometry.size())return false;
+        hierarchy=std::move(next);return true;
+    }
+    // Header: status,total,culled,checks,visits,changed,reused,top_changed_count,pair_count.
+    // Nonempty output with status BUDGET_EXCEEDED contains no pairs.
+    // Invalid input returns empty without changing bounds. Unexpected refit
+    // failure invalidates the hierarchy, never exposes partially updated bounds.
+    PackedFloat64Array forest_candidates(int64_t epoch,const PackedFloat64Array& a,
+        const PackedFloat64Array& b,int64_t pair_limit,int64_t visit_limit) {
+        if(epoch!=generation||!hierarchy||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        auto& h=*hierarchy;
+        std::vector<Box> aa,bb;
+        if(!bridge_forest::make_bounds(h.a,a,aa)||!bridge_forest::make_bounds(h.b,b,bb))return {};
+        apex_multi::Forest::Update sa,sb;
+        if(!h.a.forest->update(aa,sa)||!h.b.forest->update(bb,sb)){hierarchy.reset();return {};}
+        auto r=h.a.forest->candidates(*h.b.forest,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
+        if(r.status!=::COMPLETE&& !r.pairs.empty()){hierarchy.reset();return {};}
+        PackedFloat64Array out;
+        if(out.resize(bridge_forest::header_size+2*r.pairs.size())!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;
+        d[5]=sa.changed+sb.changed;d[6]=sa.reused+sb.reused;
+        d[7]=static_cast<int>(sa.top_changed)+static_cast<int>(sb.top_changed);d[8]=r.pairs.size();
+        size_t k=bridge_forest::header_size;
+        for(const Pair& p:r.pairs){d[k++]=p.first;d[k++]=h.a.count+p.second;}
         return out;
     }
     PackedFloat64Array binary64_roundtrip(const PackedFloat64Array& x) const {
