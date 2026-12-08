@@ -212,7 +212,7 @@ public:
         d[5]=sa.changed+sb.changed;d[6]=sa.reused+sb.reused;
         d[7]=static_cast<int>(sa.top_changed)+static_cast<int>(sb.top_changed);d[8]=r.pairs.size();
         size_t k=bridge_forest::header_size;
-        for(const Pair& p:r.pairs){d[k++]=p.first;d[k++]=h.a.count+p.second;}
+        for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=h.a.count+p.second;}
         return out;
     }
     PackedFloat64Array binary64_roundtrip(const PackedFloat64Array& x) const {
