@@ -78,4 +78,51 @@ inline bool quadratic_bounds(const T& tri,const double* t,int depth,Box& out){
     out=next;return true;
 }
 
+// GEO-05B2B2A: nominal wheel roll about the actual local X axis.
+// Fixed affine mount M; p(theta)=M*Rx(theta)*p_local.
+// Ordered theta interval within [-1,1] radians. This is not an arbitrary
+// steering, suspension or moving-mount trajectory. No libm trig reliance.
+// On this domain sin is increasing and cos is even/decreasing for theta>=0.
+// Taylor sin degree 13 and cos degree 14 have errors <=1/15! and 1/16!
+// respectively, both <1e-12; all arithmetic is outward rounded.
+inline Interval negate(Interval a){return {-a.hi,-a.lo};}
+inline Interval mul_i(Interval a,Interval b){
+    double p[4]={a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi};
+    return {down(*std::min_element(p,p+4)),up(*std::max_element(p,p+4))};
+}
+inline Interval divide_positive(Interval a,double b){return {down(a.lo/b),up(a.hi/b)};}
+inline Interval trig_point(double x,bool sine){
+    Interval term=sine?Interval{x,x}:Interval{1,1}, total=term;
+    Interval square=product(x,x);
+    for(int n=1;n<=(sine?6:7);++n){
+        const double d=sine?(2*n)*(2*n+1):(2*n-1)*(2*n);
+        term=negate(divide_positive(mul_i(term,square),d));
+        total=sum(total,term);
+    }
+    return sum(total,{-1e-12,1e-12});
+}
+inline bool wheel_bounds(const T& tri,const double* m,double a,double b,Box& out){
+    if(std::fegetround()!=FE_TONEAREST||!std::isfinite(a)||!std::isfinite(b)||a<-1||b>1||a>b)return false;
+    for(int i=0;i<12;++i)if(!valid(m[i]))return false;
+    for(const V& p:tri)for(double x:p)if(!valid(x))return false;
+    const Interval sa=trig_point(a,true),sb=trig_point(b,true);
+    const Interval ca=trig_point(a,false),cb=trig_point(b,false);
+    Interval sn{sa.lo,sb.hi};
+    Interval cs{std::min(ca.lo,cb.lo),a<=0&&b>=0?1.0:std::max(ca.hi,cb.hi)};
+    Box next{inf,inf,inf,-inf,-inf,-inf};
+    for(const V& p:tri)for(int k=0;k<3;++k){
+        Interval base=sum({m[9+k],m[9+k]},product(m[k],p[0]));
+        Interval ccoef=sum(product(m[3+k],p[1]),product(m[6+k],p[2]));
+        Interval scoef=sum(product(m[6+k],p[1]),negate(product(m[3+k],p[2])));
+        Interval v=sum(sum(base,mul_i(ccoef,cs)),mul_i(scoef,sn));
+        next[k]=std::min(next[k],v.lo);
+        next[k+3]=std::max(next[k+3],v.hi);
+    }
+    for(int k=0;k<3;++k){
+        next[k]=down(next[k]-guard);next[k+3]=up(next[k+3]+guard);
+        if(!std::isfinite(next[k])||!std::isfinite(next[k+3])||std::abs(next[k])>20000||std::abs(next[k+3])>20000)return false;
+    }
+    out=next;return true;
+}
+
 }
