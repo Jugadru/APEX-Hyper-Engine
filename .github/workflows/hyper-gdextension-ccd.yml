@@ -138,6 +138,9 @@ jobs:
               if not test_forest(bridge):
                   fail("persistent component BVH contract")
                   return
+              if not test_cache(bridge):
+                  fail("component motion cache contract")
+                  return
               print("APEX_GDE_BRIDGE " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"binary64":4,"malformed_batches":3,"repeat":true,"batch_us":elapsed,"scope":"isolated read-only Linux native bridge"}))
               quit(0)
           func test_geometry(bridge: Object, input: PackedFloat64Array, reference: PackedFloat64Array) -> bool:
@@ -296,6 +299,74 @@ jobs:
                   return false
               print("APEX_GEO_FOREST " + JSON.stringify({"status":"PASS","triangles":8,"components":4,"exact_candidate_states":6,"invalid_configs":6,"invalid_motions":5,"budget_exhaustions":2,"selective_refit":true,"generation_invalidation":true,"scope":"synthetic component broad phase"}))
               return true
+          func cache_equals(bridge: Object, epoch: int, expected: Array) -> bool:
+              return bridge.call("forest_cache_stats",epoch)==PackedFloat64Array(expected)
+          func test_cache(bridge: Object) -> bool:
+              # 98 components per side, 296 triangles per component: same
+              # inventory size as the original APEX vehicle corpus, synthetic.
+              var coords := PackedFloat64Array()
+              var counts := PackedFloat64Array()
+              for side in range(2):
+                  for g in range(98):
+                      if side==0:
+                          counts.append(296)
+                      for k in range(296):
+                          var x: float = float(g*60+(k%20)*2)
+                          var z: float = float((k/20)*2)
+                          coords.append_array(PackedFloat64Array([x,0,z,x+0.5,0,z,x,0,z+0.5]))
+              var epoch: int=bridge.call("upload_geometry",coords)
+              if epoch<=0 or bridge.call("geometry_count",epoch)!=57856:
+                  return false
+              if not bridge.call("configure_forest",epoch,counts,counts):
+                  return false
+              if not bridge.call("forest_cache_stats",epoch).is_empty():
+                  return false
+              var a := PackedFloat64Array()
+              a.resize(98*13)
+              var b := a.duplicate()
+              # Identical static copies: each triangle overlaps exactly its twin.
+              var cold_start := Time.get_ticks_usec()
+              var first: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              var cold_us := Time.get_ticks_usec()-cold_start
+              if first.size()!=9+2*28928 or first[0]!=3 or first[1]!=836829184 or first[2]+first[8]!=first[1] or first[8]!=28928:
+                  return false
+              for i in range(28928):
+                  if first[9+2*i]!=i or first[10+2*i]!=28928+i:
+                      return false
+              if not cache_equals(bridge,epoch,[0,196,0,57856]):
+                  return false
+              # Translate the last component clear of all other triangles.
+              b[97*13+1]=10.0
+              var start := Time.get_ticks_usec()
+              var moved: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              var moved_us := Time.get_ticks_usec()-start
+              if moved.size()!=9+2*28632 or moved[0]!=3 or moved[8]!=28632 or moved[2]+moved[8]!=moved[1] or moved[5]!=1 or moved[6]!=195:
+                  return false
+              if moved.slice(9)!=first.slice(9,9+2*28632) or not cache_equals(bridge,epoch,[1,195,296,57560]):
+                  return false
+              var repeated: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              if repeated.slice(9)!=moved.slice(9) or not cache_equals(bridge,epoch,[0,196,0,57856]):
+                  return false
+              # Invalid B input after a changed A must not publish either side.
+              var bad := b.duplicate()
+              bad[0]=NAN
+              a[1]=10.0
+              if not bridge.call("forest_candidates",epoch,a,bad,100000,2000000).is_empty() or not cache_equals(bridge,epoch,[0,196,0,57856]):
+                  return false
+              a[1]=0.0
+              b[97*13+1]=0.0
+              var restored: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              if restored.slice(9)!=first.slice(9) or not cache_equals(bridge,epoch,[1,195,296,57560]):
+                  return false
+              # Cache must not reuse a different duration, even when bounds agree.
+              b[12]=0.5
+              var timed: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              if timed.slice(9)!=first.slice(9) or not cache_equals(bridge,epoch,[1,195,296,57560]):
+                  return false
+              if not bridge.call("clear_geometry",epoch) or not bridge.call("forest_cache_stats",epoch).is_empty():
+                  return false
+              print("APEX_GEO_CACHE " + JSON.stringify({"status":"PASS","triangles":57856,"components":196,"static_pairs":28928,"moved_pairs":28632,"computed_triangles_one_change":296,"reused_triangles_one_change":57560,"computed_triangles_repeat":0,"atomic_reject":true,"duration_key":true,"invalidation":true,"initial_query_us":cold_us,"moved_query_us":moved_us,"scope":"synthetic full-inventory scale"}))
+              return true
           EOF
           cp "$PROBE/input.bin" "$PROBE/reference.bin" ci-results/gde/
       - name: Build native GDExtension using pinned godot-cpp
@@ -344,6 +415,9 @@ jobs:
           forest=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_FOREST ")]
           assert len(forest)==1 and all(forest[0][k]==v for k,v in dict(status="PASS",triangles=8,components=4,exact_candidate_states=6,invalid_configs=6,invalid_motions=5,budget_exhaustions=2,selective_refit=True,generation_invalidation=True).items())
           (p/"forest-result.json").write_text(json.dumps(forest[0],indent=2)+"\n")
+          cache=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_CACHE ")]
+          assert len(cache)==1 and all(cache[0][k]==v for k,v in dict(status="PASS",triangles=57856,components=196,static_pairs=28928,moved_pairs=28632,computed_triangles_one_change=296,reused_triangles_one_change=57560,computed_triangles_repeat=0,atomic_reject=True,duration_key=True,invalidation=True).items())
+          (p/"cache-result.json").write_text(json.dumps(cache[0],indent=2)+"\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
