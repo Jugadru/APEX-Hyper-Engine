@@ -549,6 +549,34 @@ jobs:
           assert r["wheel_vertices"]>0 and r["nonrigid_count"]>0
           assert all(0<=r[k]<=2e-6 for k in ("max_reconstruction_error","max_wheel_error","max_anchor_error"))
           PY
+      - name: Exact rational oracle for affine-linear swept bounds
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_AFFINE_FIXTURE="$RUNNER_TEMP/apex-affine-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/affine_oracle.py
+          timeout 180s python3 tools/labs/gdextension_ccd/affine_oracle.py | tee ci-results/gde/affine-oracle.log
+      - name: Validate affine bound enclosure through real GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_AFFINE_FIXTURE="$RUNNER_TEMP/apex-affine-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/affine_replay.gd "$p/affine_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://affine_replay.gd 2>&1 | tee ci-results/gde/affine-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"affine-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_AFFINE_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"affine-oracle.log").read_text().splitlines() if x.startswith("APEX_AFFINE_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_AFFINE_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=57856,adversarial_rows=4,rows=57860,fields=347160,exact_interior_checks=520740).items())
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=57860,fields=347160,invalid_ordinals=5,invalid_coefficients=4,invalid_domain=1,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-9
+          (p/"affine-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
