@@ -46,3 +46,8 @@ add_executable(gal_memory memory.cpp)
 target_compile_features(gal_memory PRIVATE cxx_std_17)
 target_compile_options(gal_memory PRIVATE ${GAL_SCALAR_FLAGS})
 add_test(NAME gal_memory_directed COMMAND gal_memory --directed)
+
+add_executable(gal_cache cache.cpp)
+target_compile_features(gal_cache PRIVATE cxx_std_17)
+target_compile_options(gal_cache PRIVATE ${GAL_SCALAR_FLAGS})
+add_test(NAME gal_cache_directed COMMAND gal_cache --directed)

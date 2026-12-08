@@ -316,6 +316,7 @@ void bench(int n,int mem){
  <<",\"input_hash\":\""<<in<<"\",\"output_hash\":\""<<static_hash<<"\",\"changed_rounds\":"<<distinct<<"}\n";
 }
 }
+#ifndef GAL_MEMORY_NO_MAIN
 int main(int argc,char** argv){try{
  gal::require(std::fegetround()==FE_TONEAREST,"rounding mode");
 #if GAL_X86
@@ -329,3 +330,4 @@ int main(int argc,char** argv){try{
  gal::require(arm>=-1&&arm<memory05::arms,"arm");
  memory05::bench(n,arm);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_MEMORY_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_MEMORY_NO_MAIN

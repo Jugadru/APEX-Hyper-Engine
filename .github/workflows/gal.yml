@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -86,10 +86,17 @@ jobs:
           set -euo pipefail
           python3 -m py_compile tools/labs/geometry_acceleration/compare_memory.py
           timeout 1800s python3 tools/labs/geometry_acceleration/compare_memory.py "$RUNNER_TEMP/gal-build/gal_memory" ci-results/gal/memory
+      - name: GAL-06 cache hint and alignment comparisons
+        run: |
+          set -euo pipefail
+          objdump -d "$RUNNER_TEMP/gal-build/gal_cache" > ci-results/gal/cache-disassembly.txt
+          for hint in prefetcht0 prefetcht1 prefetchnta; do grep -q "$hint" ci-results/gal/cache-disassembly.txt; done
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_cache.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_cache.py "$RUNNER_TEMP/gal-build/gal_cache" ci-results/gal/cache
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-05-evidence
+          name: gal-01-06-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14
