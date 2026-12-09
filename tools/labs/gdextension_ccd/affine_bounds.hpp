@@ -175,4 +175,58 @@ inline bool body_bounds(const T& tri,const double* m,Box& out){
     out=next;return true;
 }
 
+// GEO-05B2B2C: anchored telescoping link, not a multibody solver.
+// A=Rx(pitch)*Rz(roll)*inner+heave*Y, B=outer in model space.
+// For mesh-local p=(x,y,z), lambda=1/2+y/authored_height.
+// The axial center is (1-lambda)A+lambda B. The radial offset
+// has Euclidean norm sqrt(x*x+z*z) for ANY alignment twist.
+// Bound its world projection by (|x|+|z|)*sum_j |root[k,j]|.
+// This loses radial direction information but cannot omit a valid
+// trajectory in the admitted parameter box, even during twist.
+// Reject if a noncollapsed link cannot be certified by an axis gap.
+inline bool linkage_bounds(const T& tri,const double* m,Box& out){
+    if(std::fegetround()!=FE_TONEAREST)return false;
+    for(int i=0;i<19;++i)if(!valid(m[i]))return false;
+    if(m[18]<0.001||!angle_range(m+19)||!angle_range(m+21))return false;
+    if(!valid(m[23])||!valid(m[24])||m[23]>m[24])return false;
+    for(const V& v:tri)for(double x:v)if(!valid(x))return false;
+    IV a{{{m[12],m[12]},{m[13],m[13]},{m[14],m[14]}}};
+    a=rx(rz(a,trig_range(m+21)),trig_range(m+19));
+    a[1]=sum(a[1],{m[23],m[24]});
+    bool separated=false;
+    for(int j=0;j<3;++j){
+        auto d=sum({m[15+j],m[15+j]},negate(a[j]));
+        if(d.lo>0.001||d.hi<-0.001)separated=true;
+    }
+    if(!separated)return false;
+    IV norm1{};
+    for(int k=0;k<3;++k){
+        norm1[k]={0,0};
+        for(int j=0;j<3;++j){
+            double x=std::abs(m[3*j+k]);
+            norm1[k]=sum(norm1[k],{x,x});
+        }
+    }
+    Box next{inf,inf,inf,-inf,-inf,-inf};
+    for(const V& v:tri){
+        Interval l=sum({0.5,0.5},divide_positive({v[1],v[1]},m[18]));
+        Interval om=sum({1,1},negate(l));
+        IV center{};
+        for(int j=0;j<3;++j)center[j]=sum(mul_i(om,a[j]),mul_i(l,{m[15+j],m[15+j]}));
+        Interval radial=sum({std::abs(v[0]),std::abs(v[0])},{std::abs(v[2]),std::abs(v[2])});
+        for(int k=0;k<3;++k){
+            Interval x{m[9+k],m[9+k]};
+            for(int j=0;j<3;++j)x=sum(x,mul_i({m[3*j+k],m[3*j+k]},center[j]));
+            double pad=mul_i(radial,norm1[k]).hi;
+            x=sum(x,{-pad,pad});
+            next[k]=std::min(next[k],x.lo);next[k+3]=std::max(next[k+3],x.hi);
+        }
+    }
+    for(int k=0;k<3;++k){
+        next[k]=down(next[k]-guard);next[k+3]=up(next[k+3]+guard);
+        if(!std::isfinite(next[k])||!std::isfinite(next[k+3])||std::abs(next[k])>20000||std::abs(next[k+3])>20000)return false;
+    }
+    out=next;return true;
+}
+
 }
