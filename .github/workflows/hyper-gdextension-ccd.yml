@@ -699,6 +699,42 @@ jobs:
           assert 0<=bridge[0]["max_excess"]<=1e-8
           (p/"link-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
           PY
+      - name: Independent spatial hash reference for full mixed articulated vehicles
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_WHEEL_FIXTURE="$RUNNER_TEMP/apex-wheel-fixture"
+          export APEX_BODY_FIXTURE="$RUNNER_TEMP/apex-body-fixture"
+          export APEX_LINK_FIXTURE="$RUNNER_TEMP/apex-link-fixture"
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/mixed_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/mixed_oracle.py | tee ci-results/gde/mixed-oracle.log
+      - name: Verify full mixed articulated candidate lists and budget rejection through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/mixed_replay.gd "$p/mixed_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://mixed_replay.gd 2>&1 | tee ci-results/gde/mixed-bridge.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"mixed-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_MIXED_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_MIXED_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_BRIDGE_CASE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_BRIDGE ")]
+          assert all(oracle[k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,original_inventory=True).items())
+          assert len(rows)==3 and [x["name"] for x in rows]==["separated","side","rear"]
+          assert len(oracle["reports"])==3
+          for a,b in zip(rows,oracle["reports"]):
+              assert a["name"]==b["name"] and a["pairs"]==b["pairs"] and a["culled"]+a["pairs"]==836829184
+              assert sum(b["by_kind"].values())==b["pairs"]
+          assert rows[0]["pairs"]==0 and all(x["pairs"]>1 for x in rows[1:])
+          assert len(bridge)==1 and all(bridge[0][k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,pairs=oracle["pairs"],total=2510487552,culled=2510487552-oracle["pairs"],budget_checks=4,invalid_checks=12,repeat=True,atomic_reject=True,stale_epoch=True).items())
+          (p/"mixed-result.json").write_text(json.dumps(dict(oracle=oracle,bridge=bridge[0],rows=rows),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
