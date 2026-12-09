@@ -279,6 +279,7 @@ void bench(int n,int profile,int resource){
  for(size_t i=0;i<cars.size();++i)cars[i].m=base[i];require(input_hash(cars)==in,"immutable input");
 }
 }
+#ifndef GAL_GRID_NO_MAIN
 int main(int argc,char** argv){try{
  parallel07::init();
  if(argc==2&&std::string(argv[1])=="--directed"){grid12::directed();return 0;}
@@ -287,3 +288,4 @@ int main(int argc,char** argv){try{
  gal::require(n==2||n==8||n==16||n==24||n==40||n==64||n==96||n==128,"grid");gal::require(profile==0||profile==1,"profile");
  gal::require(arm>=-1&&arm<grid12::arms,"arm");grid12::bench(n,profile,arm);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_GRID_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_GRID_NO_MAIN
