@@ -167,6 +167,8 @@ protected:
         ClassDB::bind_method(D_METHOD("affine_bounds_indexed","epoch","rows"),&ApexCcdBridge::affine_bounds_indexed);
         ClassDB::bind_method(D_METHOD("quadratic_affine_contract_version"),&ApexCcdBridge::quadratic_affine_contract_version);
         ClassDB::bind_method(D_METHOD("wheel_roll_contract_version"),&ApexCcdBridge::wheel_roll_contract_version);
+        ClassDB::bind_method(D_METHOD("body_motion_contract_version"),&ApexCcdBridge::body_motion_contract_version);
+        ClassDB::bind_method(D_METHOD("body_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::body_motion_bounds_indexed);
         ClassDB::bind_method(D_METHOD("wheel_roll_bounds_indexed","epoch","rows"),&ApexCcdBridge::wheel_roll_bounds_indexed);
         ClassDB::bind_method(D_METHOD("quadratic_affine_bounds_indexed","epoch","rows","depth"),&ApexCcdBridge::quadratic_affine_bounds_indexed);
         ClassDB::bind_method(D_METHOD("forest_cache_stats","epoch"),&ApexCcdBridge::forest_cache_stats);
@@ -271,6 +273,25 @@ public:
             if(!valid_index(src[i]))return {};
             Box box{};
             if(!apex_affine::wheel_bounds(geometry[static_cast<size_t>(src[i])],src+i+1,src[i+13],src[i+14],box))return {};
+            std::copy(box.begin(),box.end(),dst+j);
+        }
+        return out;
+    }
+    int64_t body_motion_contract_version() const {return 1;}
+    // Row: triangle ordinal, fixed root affine transform, DRS hinge,
+    // ordered pitch/roll/DRS/heave ranges. Read-only; no live authority.
+    PackedFloat64Array body_motion_bounds_indexed(int64_t epoch,const PackedFloat64Array& rows) const {
+        constexpr int stride=24;
+        const int64_t n=rows.size();
+        if(epoch!=generation||geometry.empty()||n<=0||n%stride||n/stride>max_rows)return {};
+        const double* src=rows.ptr();
+        PackedFloat64Array out;
+        if(out.resize(n/stride*6)!=OK)return {};
+        double* dst=out.ptrw();
+        for(int64_t i=0,j=0;i<n;i+=stride,j+=6){
+            if(!valid_index(src[i]))return {};
+            Box box{};
+            if(!apex_affine::body_bounds(geometry[static_cast<size_t>(src[i])],src+i+1,box))return {};
             std::copy(box.begin(),box.end(),dst+j);
         }
         return out;
