@@ -75,6 +75,8 @@ def main():
         offsets[kind]=end
     assert offsets=={1:10208,2:18144,3:576}
     assert len(coords)==9*FACES and len(bounds)==FACES and sum(counts)==FACES
+    # Independent local reference in original full-inventory order.
+    write(dest/"local-bounds.bin",[x for box in bounds for x in box])
     # Source fixture envelopes are already outward-rounded binary64.
     # Translate these rational endpoints outward independently, using
     # exactly representable offsets and verify root addition is exact.
