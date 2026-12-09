@@ -62,6 +62,9 @@ static void write_range(const T* in,size_t n,const Motion& m,Box* out){
 #endif
 struct Job{const T* input;size_t count;const Motion* motion;Box* output;};
 void run_job(const Job& j){
+#ifdef GAL_PROFILE_JOB
+ GAL_PROFILE_JOB(j);
+#endif
  require(std::fegetround()==FE_TONEAREST,"worker FP rounding");
 #if GAL_X86
  require((_mm_getcsr()&0x8040)==0,"worker FTZ/DAZ");
@@ -325,6 +328,7 @@ void bench(int n,int profile,int mem){
  <<",\"input_hash\":\""<<in<<"\",\"output_hash\":\""<<static_hash<<"\",\"changed_rounds\":"<<distinct<<"}\n";
 }
 }
+#ifndef GAL_SCHEDULER_NO_MAIN
 int main(int argc,char** argv){try{
  parallel07::init();
  if(argc==2&&std::string(argv[1])=="--directed"){sched08::directed();return 0;}
@@ -336,3 +340,4 @@ int main(int argc,char** argv){try{
  gal::require(arm>=-1&&arm<sched08::arms,"arm");
  sched08::bench(n,profile,arm);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_SCHED_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_SCHEDULER_NO_MAIN

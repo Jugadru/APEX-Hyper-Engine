@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -71,10 +71,28 @@ jobs:
           cmake -S "$RUNNER_TEMP/gal-tbb" -B "$RUNNER_TEMP/gal-tbb-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DTBB_TEST=OFF -DTBB_EXAMPLES=OFF -DTBBMALLOC_BUILD=OFF -DTBB_STRICT=OFF -DTBB_ENABLE_IPO=OFF -DTBB_DISABLE_HWLOC_AUTOMATIC_SEARCH=ON
           cmake --build "$RUNNER_TEMP/gal-tbb-build" --parallel 2
           cmake --install "$RUNNER_TEMP/gal-tbb-build"
+      - name: Fetch exact Tracy source and build headless tools
+        run: |
+          set -euo pipefail
+          rev=5d542dc09f3d9378d005092a4ad446bd405f819a
+          src="$RUNNER_TEMP/gal-tracy"
+          git init -q "$src"
+          git -C "$src" fetch --depth=1 https://github.com/wolfpld/tracy.git "$rev"
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$rev"
+          git -C "$src" rev-parse HEAD HEAD^{tree} > ci-results/gal/tracy-revision.txt
+          git -C "$src" ls-files | grep -Ei '(^|/)(license|notice|copying)' > ci-results/gal/tracy-notice-inventory.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcapstone-dev libfreetype6-dev pkg-config
+          dpkg-query -W libcapstone-dev libfreetype6-dev pkg-config > ci-results/gal/tracy-system-deps.txt
+          for tool in capture csvexport; do
+            cmake -S "$src/$tool" -B "$RUNNER_TEMP/gal-tracy-$tool" -DCMAKE_BUILD_TYPE=Release -DNO_ISA_EXTENSIONS=ON -DNO_PARALLEL_STL=ON -DNO_FILESELECTOR=ON -DDOWNLOAD_CAPSTONE=OFF
+            cmake --build "$RUNNER_TEMP/gal-tracy-$tool" --target "tracy-$tool" --parallel 2
+          done
       - name: Build strict scalar reference
         run: |
           set -euo pipefail
-          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" -DGAL_TASKFLOW_DIR="$RUNNER_TEMP/gal-taskflow" -DGAL_TBB_PREFIX="$RUNNER_TEMP/gal-tbb-install" 2>&1 | tee ci-results/gal/configure.log
+          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" -DGAL_TASKFLOW_DIR="$RUNNER_TEMP/gal-taskflow" -DGAL_TBB_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DGAL_TRACY_DIR="$RUNNER_TEMP/gal-tracy" 2>&1 | tee ci-results/gal/configure.log
           cmake --build "$RUNNER_TEMP/gal-build" --parallel 2 --verbose 2>&1 | tee ci-results/gal/build.log
           cp "$RUNNER_TEMP/gal-build/compile_commands.json" ci-results/gal/
           ctest --test-dir "$RUNNER_TEMP/gal-build" --output-on-failure
@@ -141,10 +159,26 @@ jobs:
           set -euo pipefail
           python3 -m py_compile tools/labs/geometry_acceleration/compare_scheduler.py
           timeout 2400s python3 tools/labs/geometry_acceleration/compare_scheduler.py "$RUNNER_TEMP/gal-build/gal_scheduler" ci-results/gal/scheduler
+      - name: GAL-09 native profiling and real Tracy capture
+        run: |
+          set -euo pipefail
+          client="$RUNNER_TEMP/gal-build/gal_profile_tracy"
+          collector="$RUNNER_TEMP/gal-tracy-capture/tracy-capture"
+          export TRACY_ONLY_LOCALHOST=1
+          timeout 180s "$client" --capture > ci-results/gal/tracy-client.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 2
+          timeout 180s "$collector" -a 127.0.0.1 -o ci-results/gal/trace.tracy > ci-results/gal/tracy-capture.log 2>&1
+          wait "$pid"
+          trap - EXIT
+          timeout 180s "$RUNNER_TEMP/gal-tracy-csvexport/tracy-csvexport" ci-results/gal/trace.tracy > ci-results/gal/tracy-zones.csv
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_profile.py
+          timeout 2400s python3 tools/labs/geometry_acceleration/compare_profile.py "$RUNNER_TEMP/gal-build/gal_profile" ci-results/gal/profile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-08-evidence
+          name: gal-01-09-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14
