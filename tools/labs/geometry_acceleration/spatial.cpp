@@ -312,6 +312,7 @@ void bench(int n,int profile,int mem){
  std::cout<<"GAL_SPATIAL_INVENTORY {\"vehicles\":"<<n<<",\"profile\":"<<profile<<",\"triangles\":"<<n*faces<<",\"components\":"<<n*groups<<",\"degenerate\":"<<n*degenerate<<",\"input_hash\":\""<<in<<"\",\"output_hash\":\""<<static_hash<<"\",\"changed_rounds\":"<<distinct<<",\"probes_per_vehicle\":"<<probes<<"}\n";
 }
 }
+#ifndef GAL_SPATIAL_NO_MAIN
 int main(int argc,char** argv){try{
  parallel07::init();
  gal::require(std::fegetround()==FE_TONEAREST,"rounding mode");
@@ -321,3 +322,4 @@ int main(int argc,char** argv){try{
  gal::require(n==2||n==8||n==16||n==24||n==40||n==64,"grid");gal::require(profile==0||profile==1,"profile");gal::require(arm>=-1&&arm<spatial10::arms,"arm");
  spatial10::bench(n,profile,arm);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_SPATIAL_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_SPATIAL_NO_MAIN

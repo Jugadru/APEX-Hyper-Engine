@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -89,10 +89,22 @@ jobs:
             cmake -S "$src/$tool" -B "$RUNNER_TEMP/gal-tracy-$tool" -DCMAKE_BUILD_TYPE=Release -DNO_ISA_EXTENSIONS=ON -DNO_PARALLEL_STL=ON -DNO_FILESELECTOR=ON -DDOWNLOAD_CAPSTONE=OFF
             cmake --build "$RUNNER_TEMP/gal-tracy-$tool" --target "tracy-$tool" --parallel 2
           done
+      - name: GAL-11 Vulkan software device and compiler inventory
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers glslang-tools spirv-tools
+          dpkg-query -W libvulkan-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers glslang-tools spirv-tools > ci-results/gal/vulkan-deps.txt
+          icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          VK_ICD_FILENAMES="$icd" vulkaninfo --summary > ci-results/gal/vulkaninfo.txt 2>&1
+          glslangValidator --version > ci-results/gal/glslang-version.txt
+          spirv-val --version > ci-results/gal/spirv-version.txt
       - name: Build strict scalar reference
         run: |
           set -euo pipefail
-          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" -DGAL_TASKFLOW_DIR="$RUNNER_TEMP/gal-taskflow" -DGAL_TBB_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DGAL_TRACY_DIR="$RUNNER_TEMP/gal-tracy" 2>&1 | tee ci-results/gal/configure.log
+          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" -DGAL_TASKFLOW_DIR="$RUNNER_TEMP/gal-taskflow" -DGAL_TBB_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DGAL_TRACY_DIR="$RUNNER_TEMP/gal-tracy" -DGAL_VULKAN=ON 2>&1 | tee ci-results/gal/configure.log
           cmake --build "$RUNNER_TEMP/gal-build" --parallel 2 --verbose 2>&1 | tee ci-results/gal/build.log
           cp "$RUNNER_TEMP/gal-build/compile_commands.json" ci-results/gal/
           ctest --test-dir "$RUNNER_TEMP/gal-build" --output-on-failure
@@ -187,10 +199,21 @@ jobs:
           set -euo pipefail
           python3 -m py_compile tools/labs/geometry_acceleration/compare_spatial.py
           timeout 3600s python3 tools/labs/geometry_acceleration/compare_spatial.py "$RUNNER_TEMP/gal-build/gal_spatial" ci-results/gal/spatial
+      - name: GAL-11 exact Vulkan software compute comparisons
+        run: |
+          set -euo pipefail
+          spv="$RUNNER_TEMP/gal-build/range.spv"
+          spirv-val --target-env vulkan1.1 "$spv"
+          spirv-dis "$spv" > ci-results/gal/range.spvasm
+          grep -q 'OpCapability Float64' ci-results/gal/range.spvasm
+          grep -q 'NoContraction' ci-results/gal/range.spvasm
+          sha256sum "$spv" > ci-results/gal/range.sha256
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_vulkan.py
+          timeout 3000s python3 tools/labs/geometry_acceleration/compare_vulkan.py "$RUNNER_TEMP/gal-build/gal_vulkan" ci-results/gal/vulkan "$spv"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-10-evidence
+          name: gal-01-11-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14

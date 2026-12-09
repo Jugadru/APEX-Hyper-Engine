@@ -95,3 +95,21 @@ target_compile_features(gal_spatial PRIVATE cxx_std_17)
 target_compile_options(gal_spatial PRIVATE ${GAL_SCALAR_FLAGS})
 target_link_libraries(gal_spatial PRIVATE Threads::Threads)
 add_test(NAME gal_spatial_directed COMMAND gal_spatial --directed)
+
+option(GAL_VULKAN "Build isolated Vulkan range lookup" OFF)
+if(GAL_VULKAN)
+  find_package(Vulkan REQUIRED)
+  find_program(GAL_GLSLANG glslangValidator REQUIRED)
+  find_program(GAL_SPIRV_VAL spirv-val REQUIRED)
+  set(GAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/range.spv")
+  add_custom_command(OUTPUT "${GAL_SPV}"
+    COMMAND "${GAL_GLSLANG}" -V --target-env vulkan1.1 -o "${GAL_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/range.comp"
+    COMMAND "${GAL_SPIRV_VAL}" --target-env vulkan1.1 "${GAL_SPV}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/range.comp" VERBATIM)
+  add_custom_target(gal_spirv DEPENDS "${GAL_SPV}")
+  add_executable(gal_vulkan vulkan.cpp)
+  add_dependencies(gal_vulkan gal_spirv)
+  target_compile_features(gal_vulkan PRIVATE cxx_std_17)
+  target_compile_options(gal_vulkan PRIVATE ${GAL_SCALAR_FLAGS})
+  target_link_libraries(gal_vulkan PRIVATE Threads::Threads Vulkan::Vulkan)
+endif()
