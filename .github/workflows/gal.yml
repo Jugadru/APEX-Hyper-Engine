@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -210,10 +210,27 @@ jobs:
           sha256sum "$spv" > ci-results/gal/range.sha256
           python3 -m py_compile tools/labs/geometry_acceleration/compare_vulkan.py
           timeout 3000s python3 tools/labs/geometry_acceleration/compare_vulkan.py "$RUNNER_TEMP/gal-build/gal_vulkan" ci-results/gal/vulkan "$spv"
+      - name: GAL-12 directed sanitizer gates
+        run: |
+          set -euo pipefail
+          common=(-std=c++17 -O1 -g -pthread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize)
+          src=tools/labs/geometry_acceleration/large_grid.cpp
+          g++ "${common[@]}" -fsanitize=thread "$src" -o "$RUNNER_TEMP/gal-grid-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 300s "$RUNNER_TEMP/gal-grid-tsan" --directed 2>&1 | tee ci-results/gal/grid-tsan.log
+          grep -q 'GAL_GRID_DIRECTED {"status":"PASS"' ci-results/gal/grid-tsan.log
+          g++ "${common[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all "$src" -o "$RUNNER_TEMP/gal-grid-san"
+          ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 300s "$RUNNER_TEMP/gal-grid-san" --directed 2>&1 | tee ci-results/gal/grid-san.log
+          grep -q 'GAL_GRID_DIRECTED {"status":"PASS"' ci-results/gal/grid-san.log
+          printf '%s\n' '{"status":"PASS","tsan":"PASS","asan_ubsan":"PASS","scope":"directed suite"}' > ci-results/gal/grid-sanitizers.json
+      - name: GAL-12 large synthetic grid scaling
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_grid.py
+          timeout 3600s python3 tools/labs/geometry_acceleration/compare_grid.py "$RUNNER_TEMP/gal-build/gal_large_grid" ci-results/gal/large-grid
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-11-evidence
+          name: gal-01-12-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14
