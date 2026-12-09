@@ -51,6 +51,20 @@ func wheel_sample(model:Node3D,parts:Array,inventory:Array,distance:float)->Dict
             values.append(world.x);values.append(world.y);values.append(world.z)
         rows.append({"part":i,"world":Array(values)})
     return {"distance_mm":distance,"parts":rows}
+# Actual authored chassis/DRS nodes, controlled simultaneous pose path.
+func body_sample(model:Node3D,parts:Array,inventory:Array,u:float)->Dictionary:
+    Track.apply_physical_attitude(model,{"pitch_rad":-0.014*u,"roll_rad":0.018*u,"heave_m":0.012*u})
+    model.drs_flap.rotation.x=-0.48*u
+    var rows:Array=[]
+    for i in range(parts.size()):
+        if inventory[i].kind not in ["chassis","drs"]:continue
+        var node:Node3D=parts[i]
+        var values:=PackedFloat64Array()
+        for v in node.mesh.get_faces():
+            var world:Vector3=node.global_transform*v
+            values.append(world.x);values.append(world.y);values.append(world.z)
+        rows.append({"part":i,"world":Array(values)})
+    return {"u":u,"angles":[float(model.chassis.rotation.x),float(model.chassis.rotation.z),float(model.drs_flap.rotation.x)],"heave":float(model.chassis.position.y),"parts":rows}
 func frame(model:Node3D,parts:Array,links:Array)->Dictionary:
     var rows:Array=[]
     for node in parts:
@@ -118,6 +132,14 @@ func run()->void:
                 var q:Vector3=t*v
                 spin_coords.append(q.x);spin_coords.append(q.y);spin_coords.append(q.z)
             entry["spin_local"]=Array(spin_coords)
+        if k.kind in ["chassis","drs"]:
+            var joint:Node3D=model.drs_flap if k.kind=="drs" else model.chassis
+            var t:Transform3D=wheel_local(node,joint)
+            var joint_coords:=PackedFloat64Array()
+            for v in faces:
+                var q:Vector3=t*v
+                joint_coords.append(q.x);joint_coords.append(q.y);joint_coords.append(q.z)
+            entry["body_local"]=Array(joint_coords)
         inventory.append(entry)
         triangles+=int(faces.size()/3)
     if triangles!=28928:
@@ -131,6 +153,12 @@ func run()->void:
     var wheel_samples:Array=[]
     for d in [0.0,46.25,92.5,138.75,185.0]:
         wheel_samples.append(wheel_sample(model,parts,inventory,d))
+    if model.chassis.rotation_order!=EULER_ORDER_YXZ:
+        fail("unexpected Euler convention");return
+    var hinge:Array=vec(model.drs_flap.position)
+    var body_samples:Array=[]
+    for u in [0.0,0.25,0.5,0.75,1.0]:
+        body_samples.append(body_sample(model,parts,inventory,u))
     Track.apply_physical_attitude(model,{"pitch_rad":-0.014,"roll_rad":0.018,"heave_m":0.012})
     if not Track.apply_physical_linkage(model):
         fail("loaded linkage");return
@@ -143,7 +171,7 @@ func run()->void:
     if out==null:
         fail("write");return
     # Preserve enough decimal digits for binary64 reconstruction of source floats.
-    out.store_string(JSON.stringify({"schema":3065106,"parts":inventory,"states":states,"distance_mm":185.0,"wheel_radius":Car.WHEEL_RADIUS,"wheel_samples":wheel_samples}, "", false, true))
+    out.store_string(JSON.stringify({"schema":3065106,"parts":inventory,"states":states,"distance_mm":185.0,"wheel_radius":Car.WHEEL_RADIUS,"wheel_samples":wheel_samples,"body_samples":body_samples,"drs_hinge":hinge}, "", false, true))
     out.flush()
     var error:int=out.get_error()
     out.close()
