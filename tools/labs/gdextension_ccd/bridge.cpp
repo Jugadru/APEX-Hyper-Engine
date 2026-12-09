@@ -168,6 +168,8 @@ protected:
         ClassDB::bind_method(D_METHOD("quadratic_affine_contract_version"),&ApexCcdBridge::quadratic_affine_contract_version);
         ClassDB::bind_method(D_METHOD("wheel_roll_contract_version"),&ApexCcdBridge::wheel_roll_contract_version);
         ClassDB::bind_method(D_METHOD("body_motion_contract_version"),&ApexCcdBridge::body_motion_contract_version);
+        ClassDB::bind_method(D_METHOD("linkage_motion_contract_version"),&ApexCcdBridge::linkage_motion_contract_version);
+        ClassDB::bind_method(D_METHOD("linkage_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::linkage_motion_bounds_indexed);
         ClassDB::bind_method(D_METHOD("body_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::body_motion_bounds_indexed);
         ClassDB::bind_method(D_METHOD("wheel_roll_bounds_indexed","epoch","rows"),&ApexCcdBridge::wheel_roll_bounds_indexed);
         ClassDB::bind_method(D_METHOD("quadratic_affine_bounds_indexed","epoch","rows","depth"),&ApexCcdBridge::quadratic_affine_bounds_indexed);
@@ -292,6 +294,25 @@ public:
             if(!valid_index(src[i]))return {};
             Box box{};
             if(!apex_affine::body_bounds(geometry[static_cast<size_t>(src[i])],src+i+1,box))return {};
+            std::copy(box.begin(),box.end(),dst+j);
+        }
+        return out;
+    }
+    int64_t linkage_motion_contract_version() const {return 1;}
+    // Row: ordinal, fixed root (12), inner/outer anchors (6), authored
+    // height (1), ordered pitch/roll/heave ranges (6). Read-only.
+    PackedFloat64Array linkage_motion_bounds_indexed(int64_t epoch,const PackedFloat64Array& rows) const {
+        constexpr int stride=26;
+        const int64_t n=rows.size();
+        if(epoch!=generation||geometry.empty()||n<=0||n%stride||n/stride>max_rows)return {};
+        const double* src=rows.ptr();
+        PackedFloat64Array out;
+        if(out.resize(n/stride*6)!=OK)return {};
+        double* dst=out.ptrw();
+        for(int64_t i=0,j=0;i<n;i+=stride,j+=6){
+            if(!valid_index(src[i]))return {};
+            Box box{};
+            if(!apex_affine::linkage_bounds(geometry[static_cast<size_t>(src[i])],src+i+1,box))return {};
             std::copy(box.begin(),box.end(),dst+j);
         }
         return out;
