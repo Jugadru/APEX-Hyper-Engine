@@ -143,10 +143,83 @@ static bool publish(Side& side,const Stage& stage,Forest::Update& report) {
     return true;
 }
 }
+// GEO-05B3B: independent persistent mixed forest. Coordinate frames and
+// motion types are fixed for the lifetime of a configuration.
+namespace bridge_mixed {
+using apex_multi::Forest;
+using Key=std::array<double,26>;
+struct Part {size_t offset,count,local;Key key;};
+struct Side {std::vector<Part> parts;std::vector<Box> boxes;std::optional<Forest> forest;};
+struct State {Side a,b;std::array<int64_t,4> stats{};};
+struct Change {size_t index;Key key;std::vector<Box> boxes;};
+struct Stage {std::vector<Change> changes;int64_t computed=0,reused=0;};
+static bool valid_key(const Key& k){
+    int used=k[0]==1?14:k[0]==2?23:k[0]==3?25:0;
+    if(!used)return false;
+    for(int i=1;i<26;++i)if(!std::isfinite(k[i])||(i>used&&k[i]!=0))return false;
+    return true;
+}
+static bool evaluate(const std::vector<T>& geometry,size_t offset,size_t n,const Key& k,std::vector<Box>& boxes){
+    if(!valid_key(k))return false;
+    boxes.reserve(n);
+    for(size_t i=0;i<n;++i){
+        Box box{};const T& t=geometry[offset+i];
+        bool ok=k[0]==1?apex_affine::wheel_bounds(t,k.data()+1,k[13],k[14],box):
+                k[0]==2?apex_affine::body_bounds(t,k.data()+1,box):
+                        apex_affine::linkage_bounds(t,k.data()+1,box);
+        if(!ok)return false;
+        boxes.push_back(box);
+    }
+    return true;
+}
+static bool build(const std::vector<T>& geometry,size_t& offset,const PackedFloat64Array& counts,
+                  const PackedFloat64Array& motion,Side& side){
+    if(counts.size()<1||counts.size()>4096||motion.size()!=26*counts.size())return false;
+    std::vector<int> ids;const double* src=motion.ptr();
+    for(int64_t g=0;g<counts.size();++g){
+        double n=counts[g];
+        if(!std::isfinite(n)||n<1||n>static_cast<double>(geometry.size()-offset)||std::floor(n)!=n)return false;
+        Part part{offset,static_cast<size_t>(n),side.boxes.size(),{}};
+        std::copy_n(src+26*g,26,part.key.begin());
+        std::vector<Box> boxes;
+        if(!evaluate(geometry,offset,part.count,part.key,boxes))return false;
+        side.boxes.insert(side.boxes.end(),boxes.begin(),boxes.end());
+        ids.insert(ids.end(),part.count,static_cast<int>(g));
+        offset+=part.count;side.parts.push_back(part);
+    }
+    side.forest=Forest::build(side.boxes,ids,static_cast<int>(counts.size()));
+    return side.forest.has_value();
+}
+static bool stage(const std::vector<T>& geometry,const Side& side,const PackedFloat64Array& motion,Stage& out){
+    if(motion.size()!=26*static_cast<int64_t>(side.parts.size()))return false;
+    const double* src=motion.ptr();
+    for(size_t i=0;i<side.parts.size();++i){
+        const auto& part=side.parts[i];Key key{};std::copy_n(src+26*i,26,key.begin());
+        if(!valid_key(key)||key[0]!=part.key[0])return false;
+        if(key==part.key){out.reused+=part.count;continue;}
+        Change c{i,key,{}};
+        if(!evaluate(geometry,part.offset,part.count,key,c.boxes))return false;
+        out.computed+=part.count;out.changes.push_back(std::move(c));
+    }
+    return true;
+}
+static bool publish(Side& side,const Stage& staged){
+    if(staged.changes.empty())return true;
+    for(const auto& c:staged.changes){
+        const auto& p=side.parts[c.index];
+        std::copy(c.boxes.begin(),c.boxes.end(),side.boxes.begin()+p.local);
+    }
+    Forest::Update report;
+    if(!side.forest->update(side.boxes,report))return false;
+    for(const auto& c:staged.changes)side.parts[c.index].key=c.key;
+    return true;
+}
+}
 class ApexCcdBridge : public RefCounted {
     GDCLASS(ApexCcdBridge,RefCounted)
     std::vector<T> geometry;
     std::optional<bridge_forest::PairState> hierarchy;
+    std::optional<bridge_mixed::State> mixed;
     int64_t generation=0;
     bool can_advance() const {return generation<std::numeric_limits<int64_t>::max();}
     bool valid_index(double x) const {
@@ -170,6 +243,10 @@ protected:
         ClassDB::bind_method(D_METHOD("body_motion_contract_version"),&ApexCcdBridge::body_motion_contract_version);
         ClassDB::bind_method(D_METHOD("linkage_motion_contract_version"),&ApexCcdBridge::linkage_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_motion_contract_version"),&ApexCcdBridge::mixed_motion_contract_version);
+        ClassDB::bind_method(D_METHOD("mixed_cache_contract_version"),&ApexCcdBridge::mixed_cache_contract_version);
+        ClassDB::bind_method(D_METHOD("configure_mixed_cache","epoch","counts_a","counts_b","motion_a","motion_b"),&ApexCcdBridge::configure_mixed_cache);
+        ClassDB::bind_method(D_METHOD("mixed_cache_stats","epoch"),&ApexCcdBridge::mixed_cache_stats);
+        ClassDB::bind_method(D_METHOD("mixed_cached_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::mixed_cached_candidates);
         ClassDB::bind_method(D_METHOD("mixed_motion_candidates","epoch","counts_a","counts_b","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::mixed_motion_candidates);
         ClassDB::bind_method(D_METHOD("linkage_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::linkage_motion_bounds_indexed);
         ClassDB::bind_method(D_METHOD("body_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::body_motion_bounds_indexed);
@@ -193,12 +270,14 @@ public:
         for(int64_t i=0;i<n;i+=9)next.push_back(decode_triangle(src+i));
         geometry.swap(next);
         hierarchy.reset();
+        mixed.reset();
         return ++generation;
     }
     bool clear_geometry(int64_t epoch) {
         if(epoch!=generation||geometry.empty()||!can_advance())return false;
         std::vector<T>().swap(geometry);
         hierarchy.reset();
+        mixed.reset();
         ++generation;
         return true;
     }
@@ -368,6 +447,49 @@ public:
         d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
         size_t k=6;
         for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=split+p.second;}
+        return out;
+    }
+    int64_t mixed_cache_contract_version() const {return 1;}
+    // Configuration counts as one full computation. Failed configuration
+    // leaves the prior mixed state unchanged. Caller must serialize access.
+    bool configure_mixed_cache(int64_t epoch,const PackedFloat64Array& ca,const PackedFloat64Array& cb,
+                                const PackedFloat64Array& ma,const PackedFloat64Array& mb){
+        if(epoch!=generation||geometry.empty()||std::fegetround()!=FE_TONEAREST)return false;
+        bridge_mixed::State next;size_t offset=0;
+        if(!bridge_mixed::build(geometry,offset,ca,ma,next.a)||
+           !bridge_mixed::build(geometry,offset,cb,mb,next.b)||offset!=geometry.size())return false;
+        next.stats={ca.size()+cb.size(),0,static_cast<int64_t>(offset),0};
+        mixed=std::move(next);return true;
+    }
+    PackedFloat64Array mixed_cache_stats(int64_t epoch) const {
+        if(epoch!=generation||!mixed)return {};
+        PackedFloat64Array out;
+        if(out.resize(4)!=OK)return {};
+        for(int i=0;i<4;++i)out.set(i,static_cast<double>(mixed->stats[i]));
+        return out;
+    }
+    // Same six-field header as transient query. On a valid budget failure
+    // the new motion state remains cached; no partial candidates exposed.
+    // Invalid input changes neither side. Unexpected refit failure invalidates
+    // the whole mixed state. Existing rigid hierarchy is never touched.
+    PackedFloat64Array mixed_cached_candidates(int64_t epoch,const PackedFloat64Array& ma,const PackedFloat64Array& mb,
+                                                int64_t pair_limit,int64_t visit_limit){
+        if(epoch!=generation||!mixed||std::fegetround()!=FE_TONEAREST||
+           pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        auto& h=*mixed;bridge_mixed::Stage a,b;
+        if(!bridge_mixed::stage(geometry,h.a,ma,a)||!bridge_mixed::stage(geometry,h.b,mb,b))return {};
+        if(!bridge_mixed::publish(h.a,a)||!bridge_mixed::publish(h.b,b)){mixed.reset();return {};}
+        h.stats={static_cast<int64_t>(a.changes.size()+b.changes.size()),
+                 static_cast<int64_t>(h.a.parts.size()+h.b.parts.size()-a.changes.size()-b.changes.size()),
+                 a.computed+b.computed,a.reused+b.reused};
+        auto r=h.a.forest->candidates(*h.b.forest,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
+        if(r.status!=::COMPLETE&&!r.pairs.empty()){mixed.reset();return {};}
+        PackedFloat64Array out;
+        if(out.resize(6+2*r.pairs.size())!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
+        size_t k=6;
+        for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=h.a.boxes.size()+p.second;}
         return out;
     }
     // Last accepted query: computed components, reused components,
