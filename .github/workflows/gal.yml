@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,10 +53,28 @@ jobs:
           sha256sum "$bin" > ci-results/gal/ispc-compiler.sha256
           find "$RUNNER_TEMP/gal-ispc" -type f \( -iname '*license*' -o -iname '*notice*' \) > ci-results/gal/ispc-notice-inventory.txt
           echo "GAL_ISPC_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Fetch exact Taskflow and oneTBB source revisions
+        run: |
+          set -euo pipefail
+          for dep in taskflow tbb; do
+            case "$dep" in
+              taskflow) url=https://github.com/taskflow/taskflow.git; rev=130f7952469c01eef8d7b635710bf9a8043f3172 ;;
+              tbb) url=https://github.com/uxlfoundation/oneTBB.git; rev=0c0ff192a2304e114bc9e6557582dfba101360ff ;;
+            esac
+            git init -q "$RUNNER_TEMP/gal-$dep"
+            git -C "$RUNNER_TEMP/gal-$dep" fetch --depth=1 "$url" "$rev"
+            git -C "$RUNNER_TEMP/gal-$dep" checkout --detach FETCH_HEAD
+            test "$(git -C "$RUNNER_TEMP/gal-$dep" rev-parse HEAD)" = "$rev"
+            git -C "$RUNNER_TEMP/gal-$dep" rev-parse HEAD HEAD^{tree} > "ci-results/gal/$dep-revision.txt"
+            git -C "$RUNNER_TEMP/gal-$dep" ls-files | grep -Ei '(^|/)(license|notice|copying)' > "ci-results/gal/$dep-notice-inventory.txt"
+          done
+          cmake -S "$RUNNER_TEMP/gal-tbb" -B "$RUNNER_TEMP/gal-tbb-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DTBB_TEST=OFF -DTBB_EXAMPLES=OFF -DTBBMALLOC_BUILD=OFF -DTBB_STRICT=OFF -DTBB_ENABLE_IPO=OFF -DTBB_DISABLE_HWLOC_AUTOMATIC_SEARCH=ON
+          cmake --build "$RUNNER_TEMP/gal-tbb-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gal-tbb-build"
       - name: Build strict scalar reference
         run: |
           set -euo pipefail
-          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" 2>&1 | tee ci-results/gal/configure.log
+          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" -DGAL_TASKFLOW_DIR="$RUNNER_TEMP/gal-taskflow" -DGAL_TBB_PREFIX="$RUNNER_TEMP/gal-tbb-install" 2>&1 | tee ci-results/gal/configure.log
           cmake --build "$RUNNER_TEMP/gal-build" --parallel 2 --verbose 2>&1 | tee ci-results/gal/build.log
           cp "$RUNNER_TEMP/gal-build/compile_commands.json" ci-results/gal/
           ctest --test-dir "$RUNNER_TEMP/gal-build" --output-on-failure
@@ -105,10 +123,28 @@ jobs:
           set -euo pipefail
           python3 -m py_compile tools/labs/geometry_acceleration/compare_threads.py
           timeout 1800s python3 tools/labs/geometry_acceleration/compare_threads.py "$RUNNER_TEMP/gal-build/gal_threads" ci-results/gal/threads
+      - name: GAL-08 native ThreadSanitizer directed gate
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -pthread -fsanitize=thread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize tools/labs/geometry_acceleration/scheduler.cpp -o "$RUNNER_TEMP/gal-scheduler-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 240s "$RUNNER_TEMP/gal-scheduler-tsan" --directed 2>&1 | tee ci-results/gal/scheduler-tsan.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gal")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"scheduler-tsan.log").read_text().splitlines() if x.startswith("GAL_SCHED_DIRECTED ")]
+          assert len(rows)==1 and rows[0]["status"]=="PASS" and rows[0]["comparisons"]==493*(len(rows[0]["supported"])-1)
+          (p/"scheduler-tsan.json").write_text(json.dumps(dict(status="PASS",scope="native directed scheduler only",supported=rows[0]["supported"])))
+          PY
+      - name: GAL-08 task scheduling comparisons
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_scheduler.py
+          timeout 2400s python3 tools/labs/geometry_acceleration/compare_scheduler.py "$RUNNER_TEMP/gal-build/gal_scheduler" ci-results/gal/scheduler
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-07-evidence
+          name: gal-01-08-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14

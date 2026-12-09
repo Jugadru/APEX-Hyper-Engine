@@ -223,6 +223,7 @@ void bench(int n,int mem){
  <<",\"input_hash\":\""<<in<<"\",\"output_hash\":\""<<static_hash<<"\",\"changed_rounds\":"<<distinct<<"}\n";
 }
 }
+#ifndef GAL_THREADS_NO_MAIN
 int main(int argc,char** argv){try{
  parallel07::init();
  if(argc==2&&std::string(argv[1])=="--directed"){parallel07::directed();return 0;}
@@ -233,3 +234,4 @@ int main(int argc,char** argv){try{
  gal::require(arm>=-1&&arm<parallel07::arms,"arm");
  parallel07::bench(n,arm);return 0;
  }catch(const std::exception& e){std::cerr<<"GAL_THREADS_FAIL "<<e.what()<<"\n";return 1;}}
+#endif // GAL_THREADS_NO_MAIN
