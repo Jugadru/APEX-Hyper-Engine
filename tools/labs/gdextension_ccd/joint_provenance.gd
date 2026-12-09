@@ -55,15 +55,21 @@ func wheel_sample(model:Node3D,parts:Array,inventory:Array,distance:float)->Dict
 func body_sample(model:Node3D,parts:Array,inventory:Array,u:float)->Dictionary:
     Track.apply_physical_attitude(model,{"pitch_rad":-0.014*u,"roll_rad":0.018*u,"heave_m":0.012*u})
     model.drs_flap.rotation.x=-0.48*u
+    if not Track.apply_physical_linkage(model):return {}
     var rows:Array=[]
     for i in range(parts.size()):
-        if inventory[i].kind not in ["chassis","drs"]:continue
+        if inventory[i].kind not in ["chassis","drs","link"]:continue
         var node:Node3D=parts[i]
         var values:=PackedFloat64Array()
         for v in node.mesh.get_faces():
             var world:Vector3=node.global_transform*v
             values.append(world.x);values.append(world.y);values.append(world.z)
-        rows.append({"part":i,"world":Array(values)})
+        var row:Dictionary={"part":i,"world":Array(values)}
+        if inventory[i].kind=="link":
+            var half:Vector3=Vector3.UP*float(inventory[i].height)*0.5
+            row["inner"]=vec(node.global_transform*(-half))
+            row["outer"]=vec(node.global_transform*half)
+        rows.append(row)
     return {"u":u,"angles":[float(model.chassis.rotation.x),float(model.chassis.rotation.z),float(model.drs_flap.rotation.x)],"heave":float(model.chassis.position.y),"parts":rows}
 func frame(model:Node3D,parts:Array,links:Array)->Dictionary:
     var rows:Array=[]
@@ -140,6 +146,11 @@ func run()->void:
                 var q:Vector3=t*v
                 joint_coords.append(q.x);joint_coords.append(q.y);joint_coords.append(q.z)
             entry["body_local"]=Array(joint_coords)
+        if k.kind=="link":
+            var link:Dictionary=links[int(k.index)]
+            entry["inner"]=vec(link.inner)
+            entry["outer"]=vec(link.outer)
+            entry["height"]=float(link.height)
         inventory.append(entry)
         triangles+=int(faces.size()/3)
     if triangles!=28928:
@@ -158,7 +169,10 @@ func run()->void:
     var hinge:Array=vec(model.drs_flap.position)
     var body_samples:Array=[]
     for u in [0.0,0.25,0.5,0.75,1.0]:
-        body_samples.append(body_sample(model,parts,inventory,u))
+        var sample:Dictionary=body_sample(model,parts,inventory,u)
+        if sample.is_empty():
+            fail("sample linkage");return
+        body_samples.append(sample)
     Track.apply_physical_attitude(model,{"pitch_rad":-0.014,"roll_rad":0.018,"heave_m":0.012})
     if not Track.apply_physical_linkage(model):
         fail("loaded linkage");return
