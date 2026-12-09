@@ -636,6 +636,40 @@ jobs:
           assert 0<=bridge[0]["max_excess"]<=1e-8
           (p/"wheel-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
           PY
+      - name: Independent rational composed body and DRS interval oracle
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_BODY_FIXTURE="$RUNNER_TEMP/apex-body-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/body_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/body_oracle.py | tee ci-results/gde/body-oracle.log
+      - name: Verify composed chassis and DRS enclosure through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_BODY_FIXTURE="$RUNNER_TEMP/apex-body-fixture"
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/body_replay.gd "$p/body_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://body_replay.gd 2>&1 | tee ci-results/gde/body-bridge.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"body-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_BODY_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"body-oracle.log").read_text().splitlines() if x.startswith("APEX_BODY_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_BODY_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          source=json.loads(Path(os.environ["APEX_JOINT_EXPORT"]).read_text())
+          n=sum(x["faces"] for x in source["parts"] if x["kind"] in ("chassis","drs"))
+          links=sum(x["faces"] for x in source["parts"] if x["kind"]=="link")
+          assert n+links+10208==28928 and n>0 and links>0
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=n,link_faces_excluded=links,adversarial_rows=4,rows=n+4,fields=6*(n+4),parts=42,states=5,sampled_vertices=15*n).items())
+          assert 0<=oracle[0]["max_sample_error"]<=2e-6
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=n+4,fields=6*(n+4),invalid_ordinals=5,invalid_coefficients=4,invalid_angles=15,invalid_heave=3,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"body-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
