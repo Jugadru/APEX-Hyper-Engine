@@ -169,6 +169,8 @@ protected:
         ClassDB::bind_method(D_METHOD("wheel_roll_contract_version"),&ApexCcdBridge::wheel_roll_contract_version);
         ClassDB::bind_method(D_METHOD("body_motion_contract_version"),&ApexCcdBridge::body_motion_contract_version);
         ClassDB::bind_method(D_METHOD("linkage_motion_contract_version"),&ApexCcdBridge::linkage_motion_contract_version);
+        ClassDB::bind_method(D_METHOD("mixed_motion_contract_version"),&ApexCcdBridge::mixed_motion_contract_version);
+        ClassDB::bind_method(D_METHOD("mixed_motion_candidates","epoch","counts_a","counts_b","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::mixed_motion_candidates);
         ClassDB::bind_method(D_METHOD("linkage_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::linkage_motion_bounds_indexed);
         ClassDB::bind_method(D_METHOD("body_motion_bounds_indexed","epoch","rows"),&ApexCcdBridge::body_motion_bounds_indexed);
         ClassDB::bind_method(D_METHOD("wheel_roll_bounds_indexed","epoch","rows"),&ApexCcdBridge::wheel_roll_bounds_indexed);
@@ -315,6 +317,57 @@ public:
             if(!apex_affine::linkage_bounds(geometry[static_cast<size_t>(src[i])],src+i+1,box))return {};
             std::copy(box.begin(),box.end(),dst+j);
         }
+        return out;
+    }
+    int64_t mixed_motion_contract_version() const {return 1;}
+    // GEO-05B3A: independent, transient mixed-motion forest. Each component
+    // row is [type,25 payload doubles]; 1 wheel(14), 2 body(23), 3 link(25).
+    // Unused trailing payload must be zero. Counts partition the snapshot
+    // without welding/reordering. All motion rows cover a common query window
+    // by caller contract; independent ranges need not be synchronized.
+    // Header: status,total,culled,checks,visits,pair_count; global ordinal pairs.
+    // Rejected input returns empty; budget exhaustion returns status 2 and
+    // no partial pairs. No changes to the existing persistent rigid forest.
+    PackedFloat64Array mixed_motion_candidates(int64_t epoch,const PackedFloat64Array& ca,
+        const PackedFloat64Array& cb,const PackedFloat64Array& ma,const PackedFloat64Array& mb,
+        int64_t pair_limit,int64_t visit_limit) const {
+        if(epoch!=generation||geometry.empty()||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        size_t offset=0;
+        auto build=[&](const PackedFloat64Array& counts,const PackedFloat64Array& motion)->std::optional<apex_multi::Forest>{
+            if(counts.size()<1||counts.size()>4096||motion.size()!=26*counts.size())return {};
+            std::vector<Box> boxes;std::vector<int> ids;
+            const double* src=motion.ptr();
+            for(int64_t g=0;g<counts.size();++g){
+                const double n=counts[g],*row=src+26*g;
+                if(!std::isfinite(n)||n<1||n>static_cast<double>(geometry.size()-offset)||std::floor(n)!=n)return {};
+                int used=row[0]==1?14:row[0]==2?23:row[0]==3?25:0;
+                if(!used)return {};
+                for(int k=used+1;k<26;++k)if(row[k]!=0)return {};
+                for(size_t j=0;j<static_cast<size_t>(n);++j){
+                    Box box{};const T& tri=geometry[offset+j];
+                    bool ok=row[0]==1?apex_affine::wheel_bounds(tri,row+1,row[13],row[14],box):
+                            row[0]==2?apex_affine::body_bounds(tri,row+1,box):
+                                      apex_affine::linkage_bounds(tri,row+1,box);
+                    if(!ok)return {};
+                    boxes.push_back(box);ids.push_back(static_cast<int>(g));
+                }
+                offset+=static_cast<size_t>(n);
+            }
+            return apex_multi::Forest::build(boxes,ids,static_cast<int>(counts.size()));
+        };
+        auto a=build(ca,ma);
+        if(!a)return {};
+        const size_t split=offset;
+        auto b=build(cb,mb);
+        if(!b||offset!=geometry.size())return {};
+        auto r=a->candidates(*b,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
+        if(r.status!=::COMPLETE&&!r.pairs.empty())return {};
+        PackedFloat64Array out;
+        if(out.resize(6+2*r.pairs.size())!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
+        size_t k=6;
+        for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=split+p.second;}
         return out;
     }
     // Last accepted query: computed components, reused components,
