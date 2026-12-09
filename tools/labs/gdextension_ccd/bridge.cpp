@@ -244,6 +244,9 @@ protected:
         ClassDB::bind_method(D_METHOD("linkage_motion_contract_version"),&ApexCcdBridge::linkage_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_motion_contract_version"),&ApexCcdBridge::mixed_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_cache_contract_version"),&ApexCcdBridge::mixed_cache_contract_version);
+        ClassDB::bind_method(D_METHOD("global_mixed_contract_version"),&ApexCcdBridge::global_mixed_contract_version);
+        ClassDB::bind_method(D_METHOD("global_mixed_bounds","epoch","side","motion"),&ApexCcdBridge::global_mixed_bounds);
+        ClassDB::bind_method(D_METHOD("global_mixed_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::global_mixed_candidates);
         ClassDB::bind_method(D_METHOD("configure_mixed_cache","epoch","counts_a","counts_b","motion_a","motion_b"),&ApexCcdBridge::configure_mixed_cache);
         ClassDB::bind_method(D_METHOD("mixed_cache_stats","epoch"),&ApexCcdBridge::mixed_cache_stats);
         ClassDB::bind_method(D_METHOD("mixed_cached_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::mixed_cached_candidates);
@@ -490,6 +493,57 @@ public:
         d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
         size_t k=6;
         for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=h.a.boxes.size()+p.second;}
+        return out;
+    }
+    int64_t global_mixed_contract_version() const {return 1;}
+    // Local boxes must already be configured in vehicle-local coordinates.
+    // Global row: ordered yaw endpoints, three quadratic translation controls
+    // (xyz each). Caller supplies common time window and local provenance.
+    // Global queries never modify or re-evaluate local motion/cache.
+    PackedFloat64Array global_mixed_bounds(int64_t epoch,int64_t side,const PackedFloat64Array& motion) const {
+        if(epoch!=generation||!mixed||(side!=0&&side!=1)||motion.size()!=11)return {};
+        apex_affine::GlobalMotion m{};
+        if(!apex_affine::global_motion(motion.ptr(),m))return {};
+        const auto& h=side==0?mixed->a:mixed->b;
+        PackedFloat64Array out;
+        if(out.resize(6*h.boxes.size())!=OK)return {};
+        double* dst=out.ptrw();
+        for(const auto& local:h.boxes){
+            Box world{};
+            if(!apex_affine::global_box(local,m,world))return {};
+            dst=std::copy(world.begin(),world.end(),dst);
+        }
+        return out;
+    }
+    // World forest is transient. Output uses existing six-field header.
+    // Budget exhaustion never represents separation. No cache publication.
+    PackedFloat64Array global_mixed_candidates(int64_t epoch,const PackedFloat64Array& ma,const PackedFloat64Array& mb,
+                                                int64_t pair_limit,int64_t visit_limit) const {
+        if(epoch!=generation||!mixed||ma.size()!=11||mb.size()!=11||
+           pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        auto build=[](const bridge_mixed::Side& side,const PackedFloat64Array& motion)->std::optional<apex_multi::Forest>{
+            apex_affine::GlobalMotion m{};
+            if(!apex_affine::global_motion(motion.ptr(),m))return {};
+            std::vector<Box> boxes;boxes.reserve(side.boxes.size());
+            std::vector<int> ids;ids.reserve(side.boxes.size());
+            for(const auto& local:side.boxes){
+                Box world{};
+                if(!apex_affine::global_box(local,m,world))return {};
+                boxes.push_back(world);
+            }
+            for(size_t i=0;i<side.parts.size();++i)ids.insert(ids.end(),side.parts[i].count,static_cast<int>(i));
+            return apex_multi::Forest::build(boxes,ids,static_cast<int>(side.parts.size()));
+        };
+        auto a=build(mixed->a,ma);if(!a)return {};
+        auto b=build(mixed->b,mb);if(!b)return {};
+        auto r=a->candidates(*b,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
+        if(r.status!=::COMPLETE&&!r.pairs.empty())return {};
+        PackedFloat64Array out;
+        if(out.resize(6+2*r.pairs.size())!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
+        size_t k=6;
+        for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=mixed->a.boxes.size()+p.second;}
         return out;
     }
     // Last accepted query: computed components, reused components,
