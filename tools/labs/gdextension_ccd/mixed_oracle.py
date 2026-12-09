@@ -80,7 +80,7 @@ def main():
     # exactly representable offsets and verify root addition is exact.
     data=[3065107,FACES,98,3]+counts+coords
     reports=[]
-    for name,shift in (("separated",(4.,0.,0.)),("side",(.875,0.,.125)),("rear",(0.,0.,2.5))):
+    for name,shift in (("separated",(4.,0.,0.)),("side",(.875,0.,.125)),("rear",(0.,0.,2.0))):
         moved=[]
         for row in motion:
             q=row.copy()
