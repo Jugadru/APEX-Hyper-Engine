@@ -125,4 +125,54 @@ inline bool wheel_bounds(const T& tri,const double* m,double a,double b,Box& out
     out=next;return true;
 }
 
+// GEO-05B2B2B: fixed affine root, chassis Rx(pitch)*Rz(roll),
+// local heave and optional Rx(DRS) at its authored hinge.
+// All angle intervals independently bounded in [-1,1] radians.
+// This rectangular parameter domain encloses correlated paths too,
+// but is not a model of dynamic suspension or arbitrary root movement.
+using IV=std::array<Interval,3>;
+inline bool angle_range(const double* p){return std::isfinite(p[0])&&std::isfinite(p[1])&&p[0]>=-1&&p[1]<=1&&p[0]<=p[1];}
+struct TrigRange{Interval s,c;};
+inline TrigRange trig_range(const double* p){
+    double a=p[0],b=p[1];
+    auto sa=trig_point(a,true),sb=trig_point(b,true);
+    auto ca=trig_point(a,false),cb=trig_point(b,false);
+    return {{sa.lo,sb.hi},{std::min(ca.lo,cb.lo),a<=0&&b>=0?1.0:std::max(ca.hi,cb.hi)}};
+}
+inline IV rx(IV p,const TrigRange& a){
+    return {p[0],sum(mul_i(p[1],a.c),negate(mul_i(p[2],a.s))),
+                  sum(mul_i(p[1],a.s),mul_i(p[2],a.c))};
+}
+inline IV rz(IV p,const TrigRange& a){
+    return {sum(mul_i(p[0],a.c),negate(mul_i(p[1],a.s))),
+            sum(mul_i(p[0],a.s),mul_i(p[1],a.c)),p[2]};
+}
+inline bool body_bounds(const T& tri,const double* m,Box& out){
+    // 12 root values, 3 hinge coordinates, pitch/roll/DRS/heave pairs.
+    if(std::fegetround()!=FE_TONEAREST)return false;
+    for(int i=0;i<15;++i)if(!valid(m[i]))return false;
+    for(int i=15;i<=19;i+=2)if(!angle_range(m+i))return false;
+    if(!valid(m[21])||!valid(m[22])||m[21]>m[22])return false;
+    for(const V& p:tri)for(double x:p)if(!valid(x))return false;
+    auto pitch=trig_range(m+15),roll=trig_range(m+17),drs=trig_range(m+19);
+    Box next{inf,inf,inf,-inf,-inf,-inf};
+    for(const V& v:tri){
+        IV p{{{v[0],v[0]},{v[1],v[1]},{v[2],v[2]}}};
+        p=rx(p,drs);
+        for(int j=0;j<3;++j)p[j]=sum(p[j],{m[12+j],m[12+j]});
+        p=rx(rz(p,roll),pitch);
+        p[1]=sum(p[1],{m[21],m[22]});
+        for(int k=0;k<3;++k){
+            Interval x{m[9+k],m[9+k]};
+            for(int j=0;j<3;++j)x=sum(x,mul_i({m[3*j+k],m[3*j+k]},p[j]));
+            next[k]=std::min(next[k],x.lo);next[k+3]=std::max(next[k+3],x.hi);
+        }
+    }
+    for(int k=0;k<3;++k){
+        next[k]=down(next[k]-guard);next[k+3]=up(next[k+3]+guard);
+        if(!std::isfinite(next[k])||!std::isfinite(next[k+3])||std::abs(next[k])>20000||std::abs(next[k+3])>20000)return false;
+    }
+    out=next;return true;
+}
+
 }
