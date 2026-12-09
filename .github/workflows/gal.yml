@@ -9,7 +9,7 @@ jobs:
   gal-01-linux:
     if: github.ref == 'refs/heads/lab/geometry-acceleration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -93,10 +93,22 @@ jobs:
           for hint in prefetcht0 prefetcht1 prefetchnta; do grep -q "$hint" ci-results/gal/cache-disassembly.txt; done
           python3 -m py_compile tools/labs/geometry_acceleration/compare_cache.py
           timeout 1800s python3 tools/labs/geometry_acceleration/compare_cache.py "$RUNNER_TEMP/gal-build/gal_cache" ci-results/gal/cache
+      - name: GAL-07 ThreadSanitizer directed gate
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -pthread -fsanitize=thread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize tools/labs/geometry_acceleration/threads.cpp -o "$RUNNER_TEMP/gal-threads-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 240s "$RUNNER_TEMP/gal-threads-tsan" --directed 2>&1 | tee ci-results/gal/tsan.log
+          grep -q 'GAL_THREADS_DIRECTED {"status":"PASS"' ci-results/gal/tsan.log
+          printf '%s\n' '{"status":"PASS","scope":"directed and partition lifecycle fixtures only"}' > ci-results/gal/tsan.json
+      - name: GAL-07 deterministic multithreading
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_threads.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_threads.py "$RUNNER_TEMP/gal-build/gal_threads" ci-results/gal/threads
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: gal-01-06-evidence
+          name: gal-01-07-evidence
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14
