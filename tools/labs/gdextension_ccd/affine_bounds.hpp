@@ -229,4 +229,36 @@ inline bool linkage_bounds(const T& tri,const double* m,Box& out){
     out=next;return true;
 }
 
+// GEO-06A: global vehicle envelope of a previously certified local box.
+// World path R_y(theta)*p + quadratic Bezier translation. theta is in
+// the admitted interval [-1,1]; translation hull encloses all u in [0,1].
+// Independent angular/translation bounds include correlated paths too.
+// This is an outer envelope, not a tight trajectory or contact witness.
+struct GlobalMotion {TrigRange yaw;IV translation;};
+inline bool global_motion(const double* d,GlobalMotion& out){
+    if(std::fegetround()!=FE_TONEAREST||!angle_range(d))return false;
+    for(int i=2;i<11;++i)if(!valid(d[i]))return false;
+    out.yaw=trig_range(d);
+    for(int k=0;k<3;++k)out.translation[k]={std::min({d[2+k],d[5+k],d[8+k]}),
+                                           std::max({d[2+k],d[5+k],d[8+k]})};
+    return true;
+}
+inline bool global_box(const Box& box,const GlobalMotion& m,Box& out){
+    IV p{};
+    for(int k=0;k<3;++k){
+        if(!std::isfinite(box[k])||!std::isfinite(box[k+3])||box[k]>box[k+3]||
+           std::abs(box[k])>20000||std::abs(box[k+3])>20000)return false;
+        p[k]={box[k],box[k+3]};
+    }
+    IV q{sum(mul_i(p[0],m.yaw.c),mul_i(p[2],m.yaw.s)),p[1],
+         sum(negate(mul_i(p[0],m.yaw.s)),mul_i(p[2],m.yaw.c))};
+    Box next{};
+    for(int k=0;k<3;++k){
+        auto v=sum(q[k],m.translation[k]);
+        next[k]=down(v.lo-guard);next[k+3]=up(v.hi+guard);
+        if(!std::isfinite(next[k])||!std::isfinite(next[k+3])||std::abs(next[k])>20000||std::abs(next[k+3])>20000)return false;
+    }
+    out=next;return true;
+}
+
 }
