@@ -735,6 +735,37 @@ jobs:
           assert len(bridge)==1 and all(bridge[0][k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,pairs=oracle["pairs"],total=2510487552,culled=2510487552-oracle["pairs"],budget_checks=4,invalid_checks=12,repeat=True,atomic_reject=True,stale_epoch=True).items())
           (p/"mixed-result.json").write_text(json.dumps(dict(oracle=oracle,bridge=bridge[0],rows=rows),indent=2)+"\n")
           PY
+      - name: Verify persistent mixed cache against full independent and transient references
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/mixed_cache_replay.gd "$p/mixed_cache_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://mixed_cache_replay.gd 2>&1 | tee ci-results/gde/mixed-cache.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"mixed-cache.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_MIXED_CACHE_FAIL" in x for x in lines)
+          root=Path(os.environ["APEX_MIXED_FIXTURE"])
+          oracle=json.loads((root/"oracle.json").read_text())
+          sel=json.loads((root/"selective-oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_CACHE_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_CACHE ")]
+          assert sel["status"]=="PASS" and sel["changed_components"]==3 and sel["link_pairs"]>0
+          assert 0<sel["computed_triangles"]<28928 and sel["computed_triangles"]+sel["reused_triangles"]==57856
+          assert len(rows)==4 and [r["name"] for r in rows]==["separated","side","rear","selective"]
+          for i,r in enumerate(rows):
+              n=0 if i==0 else 28928 if i<3 else sel["computed_triangles"]
+              c=0 if i==0 else 98 if i<3 else 3
+              assert r["computed_components"]==c and r["computed_triangles"]==n and r["reused_triangles"]==57856-n
+              assert r["pairs"]==(oracle["reports"][i]["pairs"] if i<3 else sel["pairs"])
+              assert r["query_us"]>=0 and r["repeat_us"]>=0
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=4,triangles=57856,components=196,pairs=oracle["pairs"]+sel["pairs"],selective_components=3,selective_triangles=sel["computed_triangles"],selective_reused=sel["reused_triangles"],repeat_computed=0,atomic_reject=True,budget_retry=True,generation_invalidation=True).items())
+          assert summary[0]["build_us"]>=0
+          (p/"mixed-cache-result.json").write_text(json.dumps(dict(oracle=sel,summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
