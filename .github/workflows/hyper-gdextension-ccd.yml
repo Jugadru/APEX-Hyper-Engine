@@ -766,6 +766,40 @@ jobs:
           assert summary[0]["build_us"]>=0
           (p/"mixed-cache-result.json").write_text(json.dumps(dict(oracle=sel,summary=summary[0],rows=rows),indent=2)+"\n")
           PY
+      - name: Independent rational global motion envelope and spatial hash
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/global_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/global_oracle.py | tee ci-results/gde/global-oracle.log
+      - name: Verify global mixed motion enclosure and unchanged local cache
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/global_replay.gd "$p/global_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://global_replay.gd 2>&1 | tee ci-results/gde/global-bridge.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"global-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_GLOBAL_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GLOBAL_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GLOBAL_BRIDGE_CASE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GLOBAL_BRIDGE ")]
+          assert all(oracle[k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,fields=1041408,interior_excursion=True).items())
+          assert len(rows)==len(oracle["reports"])==3 and [x["name"] for x in rows]==["separated","lateral","rear"]
+          for a,b in zip(rows,oracle["reports"]):
+              assert a["name"]==b["name"] and a["pairs"]==b["pairs"] and a["culled"]+a["pairs"]==836829184
+              assert b["fields"]==347136 and a["query_us"]>=0
+          assert rows[0]["pairs"]==0 and all(x["pairs"]>1 for x in rows[1:])
+          assert len(bridge)==1 and all(bridge[0][k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,fields=1041408,pairs=oracle["pairs"],budget_checks=4,invalid_checks=10,repeat=True,local_cache_unchanged=True,interior_excursion=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"global-result.json").write_text(json.dumps(dict(oracle=oracle,bridge=bridge[0],rows=rows),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
