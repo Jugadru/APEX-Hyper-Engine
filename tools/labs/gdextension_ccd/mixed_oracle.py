@@ -98,6 +98,24 @@ def main():
         data.extend([len(expected)]+[x for row in motion+moved for x in row]+[x for pair in expected for x in pair])
         reports.append(dict(name=name,pairs=len(expected),by_kind=by_kind))
         print("APEX_MIXED_ORACLE_CASE "+json.dumps(reports[-1]),flush=True)
+    # Starting from rear, change exactly one component of each type on B.
+    # Restore those components to their original root, keeping all others
+    # at rear offset. This deliberately exercises link-link candidates.
+    chosen=[next(i for i,row in enumerate(motion) if row[0]==kind) for kind in (1,2,3)]
+    selected=[row.copy() for row in moved]
+    selected_boxes=list(shifted)
+    for g in chosen:
+        selected[g]=motion[g].copy()
+        start=sum(counts[:g]);end=start+counts[g]
+        selected_boxes[start:end]=bounds[start:end]
+    changed=sum(counts[g] for g in chosen)
+    expected=pairs(bounds,selected_boxes)
+    link_pairs=sum(types[i]==3 and types[j-FACES]==3 for i,j in expected)
+    assert link_pairs>0 and 0<changed<FACES and len(expected)>0
+    write(dest/"selective.bin",[changed,len(expected)]+[x for row in selected for x in row]+[x for pair in expected for x in pair])
+    report=dict(status="PASS",changed_components=3,computed_triangles=changed,reused_triangles=2*FACES-changed,pairs=len(expected),link_pairs=link_pairs,groups=chosen)
+    (dest/"selective-oracle.json").write_text(json.dumps(report,indent=2)+"\n")
+    print("APEX_MIXED_SELECTIVE_ORACLE "+json.dumps(report),flush=True)
     # Small independent hash check at a cell boundary with guard.
     a=[(0,0,0,.125,.125,.125),(.5,0,0,.75,.25,.25)]
     b=[(.125+GUARD/2,0,0,.3,.1,.1)]
