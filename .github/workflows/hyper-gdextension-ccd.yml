@@ -850,6 +850,47 @@ jobs:
           assert all(result[0][k]==v for k,v in dict(status="PASS",stored_triangles=28928,logical_triangles=57856,components=196,triangle_bytes=72,stored_payload_bytes=2082816,duplicate_payload_bytes=4165632,local_cases=4,local_pairs=local["pairs"]+selective["pairs"],global_cases=3,global_pairs=world["pairs"],selective_triangles=selective["computed_triangles"],instance_isolation=True,atomic_reject=True,repeat=True,generation_invalidation=True).items())
           (p/"shared-result.json").write_text(json.dumps(result[0],indent=2)+"\n")
           PY
+      - name: Independent fleet separation and selective local reference
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          export APEX_FLEET_FIXTURE="$RUNNER_TEMP/apex-fleet-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/fleet_oracle.py
+          timeout 180s python3 tools/labs/gdextension_ccd/fleet_oracle.py | tee ci-results/gde/fleet-oracle.log
+      - name: Verify shared fleet pair parity at 2 8 16 and 24 instances
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          export APEX_FLEET_FIXTURE="$RUNNER_TEMP/apex-fleet-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/fleet_replay.gd "$p/fleet_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://fleet_replay.gd 2>&1 | tee ci-results/gde/fleet.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"fleet.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_FLEET_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_FLEET_FIXTURE"])/"oracle.json").read_text())
+          glob=json.loads((Path(os.environ["APEX_GLOBAL_FIXTURE"])/"oracle.json").read_text())
+          sel=json.loads((Path(os.environ["APEX_MIXED_FIXTURE"])/"selective-oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_FLEET_SCALE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_FLEET ")]
+          assert oracle["status"]=="PASS" and oracle["scales"]==[2,8,16,24] and oracle["separation_checks"]==1100
+          assert oracle["selective_triangles"]==sel["computed_triangles"] and oracle["rear_local_pairs"]>0 and oracle["selective_pairs"]>0
+          assert [x["instances"] for x in rows]==[2,8,16,24]
+          lateral=next(x["pairs"] for x in glob["reports"] if x["name"]=="lateral")
+          for row in rows:
+              n=row["instances"]
+              assert all(row[k]==v for k,v in dict(stored_triangles=28928,logical_triangles=n*28928,components=n*98,stored_payload_bytes=2082816,duplicated_payload_bytes=n*2082816,pair_checks=n*(n-1)//2,candidates=lateral).items())
+              assert row["build_us"]>=0 and row["query_us"]>=0
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",scales=[2,8,16,24],pair_checks=425,additional_isolation_checks=550,stored_triangles=28928,logical_triangles=694272,components=2352,stored_payload_bytes=2082816,duplicated_payload_bytes=49987584,rear_local_pairs=oracle["rear_local_pairs"],selective_pairs=oracle["selective_pairs"],selective_triangles=oracle["selective_triangles"],repeat_work=0,instance_isolation=True,atomic_reject=True,budget_retry=True,generation_invalidation=True).items())
+          assert result[0]["selective_us"]>=0
+          (p/"fleet-result.json").write_text(json.dumps(dict(oracle=oracle,scales=rows,summary=result[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
