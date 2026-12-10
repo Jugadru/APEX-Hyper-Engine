@@ -258,12 +258,24 @@ static bool publish(Side& side,Stage& s){
     side.boxes=std::move(s.boxes);side.key=s.key;return true;
 }
 }
+// GEO-07B: bounded fleet of independent local/world states over one
+// immutable triangle snapshot. Pairwise queries only, no fleet TLAS yet.
+namespace bridge_fleet {
+constexpr int max_instances=24;
+struct Instance {
+    bridge_mixed::Side local;
+    bridge_world::Side world;
+    std::array<int64_t,3> stats{};
+};
+struct State {std::vector<Instance> instances;};
+}
 class ApexCcdBridge : public RefCounted {
     GDCLASS(ApexCcdBridge,RefCounted)
     std::vector<T> geometry;
     std::optional<bridge_forest::PairState> hierarchy;
     std::optional<bridge_mixed::State> mixed;
     std::optional<bridge_world::State> world_cache;
+    std::optional<bridge_fleet::State> fleet;
     int64_t generation=0;
     bool can_advance() const {return generation<std::numeric_limits<int64_t>::max();}
     bool valid_index(double x) const {
@@ -289,6 +301,12 @@ protected:
         ClassDB::bind_method(D_METHOD("mixed_motion_contract_version"),&ApexCcdBridge::mixed_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_cache_contract_version"),&ApexCcdBridge::mixed_cache_contract_version);
         ClassDB::bind_method(D_METHOD("shared_mixed_contract_version"),&ApexCcdBridge::shared_mixed_contract_version);
+        ClassDB::bind_method(D_METHOD("fleet_contract_version"),&ApexCcdBridge::fleet_contract_version);
+        ClassDB::bind_method(D_METHOD("configure_fleet","epoch","counts","instances","local_rows","world_rows"),&ApexCcdBridge::configure_fleet);
+        ClassDB::bind_method(D_METHOD("fleet_storage","epoch"),&ApexCcdBridge::fleet_storage);
+        ClassDB::bind_method(D_METHOD("fleet_instance_stats","epoch","instance"),&ApexCcdBridge::fleet_instance_stats);
+        ClassDB::bind_method(D_METHOD("update_fleet_instance","epoch","instance","local_rows","world_row"),&ApexCcdBridge::update_fleet_instance);
+        ClassDB::bind_method(D_METHOD("fleet_pair_candidates","epoch","a","b","pair_limit","visit_limit"),&ApexCcdBridge::fleet_pair_candidates);
         ClassDB::bind_method(D_METHOD("configure_shared_mixed_cache","epoch","counts","motion_a","motion_b"),&ApexCcdBridge::configure_shared_mixed_cache);
         ClassDB::bind_method(D_METHOD("mixed_geometry_storage","epoch"),&ApexCcdBridge::mixed_geometry_storage);
         ClassDB::bind_method(D_METHOD("global_mixed_contract_version"),&ApexCcdBridge::global_mixed_contract_version);
@@ -326,6 +344,7 @@ public:
         hierarchy.reset();
         mixed.reset();
         world_cache.reset();
+        fleet.reset();
         return ++generation;
     }
     bool clear_geometry(int64_t epoch) {
@@ -334,6 +353,7 @@ public:
         hierarchy.reset();
         mixed.reset();
         world_cache.reset();
+        fleet.reset();
         ++generation;
         return true;
     }
@@ -506,6 +526,97 @@ public:
         return out;
     }
     int64_t mixed_cache_contract_version() const {return 1;}
+    int64_t fleet_contract_version() const {return 1;}
+    // All instances share the same partition and authored motion types.
+    // Each local row block has 26*groups doubles, each world block has 11.
+    // Successful configure replaces the fleet atomically. Other bridge
+    // modes are independent; only geometry upload/clear invalidate all.
+    bool configure_fleet(int64_t epoch,const PackedFloat64Array& counts,int64_t instances,
+                         const PackedFloat64Array& local_rows,const PackedFloat64Array& world_rows){
+        if(epoch!=generation||geometry.empty()||std::fegetround()!=FE_TONEAREST||
+           instances<2||instances>bridge_fleet::max_instances||counts.size()<1||counts.size()>4096)return false;
+        const int64_t stride=26*counts.size();
+        if(local_rows.size()!=instances*stride||world_rows.size()!=instances*11)return false;
+        // Validate common type identity before any expensive construction.
+        for(int64_t i=1;i<instances;++i)for(int64_t g=0;g<counts.size();++g)
+            if(local_rows[i*stride+26*g]!=local_rows[26*g])return false;
+        bridge_fleet::State next;next.instances.reserve(instances);
+        for(int64_t i=0;i<instances;++i){
+            bridge_fleet::Instance v;size_t offset=0;
+            auto l=local_rows.slice(i*stride,(i+1)*stride);
+            auto w=world_rows.slice(i*11,(i+1)*11);
+            if(!bridge_mixed::build(geometry,offset,counts,l,v.local)||offset!=geometry.size()||
+               !bridge_world::build(v.local,w,v.world))return false;
+            v.stats={counts.size(),static_cast<int64_t>(offset),static_cast<int64_t>(offset)};
+            next.instances.push_back(std::move(v));
+        }
+        fleet=std::move(next);return true;
+    }
+    // [instances, stored triangles, logical triangles, component instances,
+    //  bytes per triangle, stored payload bytes, duplicated payload bytes].
+    // Not total memory, allocator capacity or RSS.
+    PackedFloat64Array fleet_storage(int64_t epoch) const {
+        if(epoch!=generation||!fleet)return {};
+        const size_t n=fleet->instances.size(),stored=geometry.size();
+        PackedFloat64Array out;if(out.resize(7)!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=n;d[1]=stored;d[2]=n*stored;d[3]=n*fleet->instances[0].local.parts.size();
+        d[4]=sizeof(T);d[5]=stored*sizeof(T);d[6]=n*stored*sizeof(T);
+        return out;
+    }
+    PackedFloat64Array fleet_instance_stats(int64_t epoch,int64_t instance) const {
+        if(epoch!=generation||!fleet||instance<0||instance>=static_cast<int64_t>(fleet->instances.size()))return {};
+        PackedFloat64Array out;if(out.resize(3)!=OK)return {};
+        for(int i=0;i<3;++i)out.set(i,static_cast<double>(fleet->instances[instance].stats[i]));
+        return out;
+    }
+    // Local changes stage all affected component boxes before publication.
+    // For changed local state, rebuild just this instance's world forest
+    // from prospective boxes; for world-only changes, refit its forest.
+    // Invalid input changes nothing. Unexpected refit failure invalidates
+    // the fleet rather than expose stale bounds. Caller serializes access.
+    bool update_fleet_instance(int64_t epoch,int64_t instance,const PackedFloat64Array& l,const PackedFloat64Array& w){
+        if(epoch!=generation||!fleet||instance<0||instance>=static_cast<int64_t>(fleet->instances.size())||
+           std::fegetround()!=FE_TONEAREST)return false;
+        auto& v=fleet->instances[instance];bridge_mixed::Stage staged;
+        if(!bridge_mixed::stage(geometry,v.local,l,staged))return false;
+        int64_t world_work=0;
+        if(!staged.changes.empty()){
+            bridge_mixed::Side prospective;
+            prospective.parts=v.local.parts;prospective.boxes=v.local.boxes;
+            for(const auto& c:staged.changes){
+                const auto& p=prospective.parts[c.index];
+                std::copy(c.boxes.begin(),c.boxes.end(),prospective.boxes.begin()+p.local);
+            }
+            bridge_world::Side next;
+            if(!bridge_world::build(prospective,w,next))return false;
+            if(!bridge_mixed::publish(v.local,staged)){fleet.reset();return false;}
+            world_work=static_cast<int64_t>(next.boxes.size());v.world=std::move(next);
+        }else{
+            bridge_world::Stage ws;
+            if(!bridge_world::stage(v.local,v.world,w,ws))return false;
+            if(ws.changed)world_work=static_cast<int64_t>(ws.boxes.size());
+            if(!bridge_world::publish(v.world,ws)){fleet.reset();return false;}
+        }
+        v.stats={static_cast<int64_t>(staged.changes.size()),staged.computed,world_work};
+        return true;
+    }
+    // Canonical distinct instance order a<b, six-field header and global
+    // logical ordinals instance*base_triangle_count + original_face.
+    // Budget failure contains no partial candidates; no mutation.
+    PackedFloat64Array fleet_pair_candidates(int64_t epoch,int64_t a,int64_t b,int64_t pair_limit,int64_t visit_limit) const {
+        if(epoch!=generation||!fleet||a<0||b<=a||b>=static_cast<int64_t>(fleet->instances.size())||
+           pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        const auto& x=fleet->instances[a].world;const auto& y=fleet->instances[b].world;
+        auto r=x.forest->candidates(*y.forest,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
+        if(r.status!=::COMPLETE&&!r.pairs.empty())return {};
+        PackedFloat64Array out;if(out.resize(6+2*r.pairs.size())!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
+        size_t k=6,n=geometry.size();
+        for(const ::Pair& p:r.pairs){d[k++]=a*n+p.first;d[k++]=b*n+p.second;}
+        return out;
+    }
     int64_t shared_mixed_contract_version() const {return 1;}
     // GEO-07A: both sides reference the SAME immutable geometry snapshot.
     // Each has a separate partition state, envelopes, keys and forests.
