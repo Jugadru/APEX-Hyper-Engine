@@ -800,6 +800,32 @@ jobs:
           assert 0<=bridge[0]["max_excess"]<=1e-8
           (p/"global-result.json").write_text(json.dumps(dict(oracle=oracle,bridge=bridge[0],rows=rows),indent=2)+"\n")
           PY
+      - name: Verify persistent world hierarchy and local cache invalidation
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/world_cache_replay.gd "$p/world_cache_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://world_cache_replay.gd 2>&1 | tee ci-results/gde/world-cache.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"world-cache.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_WORLD_CACHE_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GLOBAL_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_WORLD_CACHE_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_WORLD_CACHE ")]
+          assert len(rows)==len(oracle["reports"])==3 and [x["name"] for x in rows]==["separated","lateral","rear"]
+          for i,(a,b) in enumerate(zip(rows,oracle["reports"])):
+              assert a["name"]==b["name"] and a["pairs"]==b["pairs"]
+              assert a["transformed_sides"]==i and a["transformed_triangles"]==i*28928 and a["reused_triangles"]==57856-i*28928
+              assert a["query_us"]>=0 and a["repeat_us"]>=0
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=3,components=196,triangles=57856,pairs=oracle["pairs"],repeat_transformed=0,atomic_reject=True,budget_retry=True,local_mutation_invalidation=True,local_reconfigure_invalidation=True,generation_invalidation=True).items())
+          assert summary[0]["build_us"]>=0
+          (p/"world-cache-result.json").write_text(json.dumps(dict(oracle=oracle,summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
