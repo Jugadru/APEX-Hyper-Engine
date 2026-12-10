@@ -173,6 +173,16 @@ void check_library(const std::vector<Vehicle>& cars,int& comparisons){
  if(ss.empty())for(int j:active())if(j)ss.push_back(session(j));
  for(auto& s:ss){prepare(*s,cars);require(s->execute(v.data(),v.size())==api::Status::ok,"directed execute");check(*s,ref,h);++comparisons;}
  uint64_t b=output_hash(ref),ids=hit_hash(h);
+ // Diagnostic only: retain independent per-fixture input, box and ID digests.
+ std::cout<<"GAL_PORTABLE_CASE {\"case\":"<<fixture_number<<",\"input_hash\":\""<<input_hash(cars)<<"\",\"box_hash\":\""<<b<<"\",\"id_hash\":\""<<ids<<"\"}\n";
+ // Raw binary64 words make the first differing bound inspectable without rounding.
+ for(size_t i=0;i<ref.size();++i)for(size_t j=0;j<ref[i].size();++j){
+  // Directed fixtures have small or uneven inventories; emit all bounds only for the first 461 cases.
+  if(fixture_number>=461)break;
+  std::cout<<"GAL_PORTABLE_BOUND "<<fixture_number<<" "<<i<<" "<<j;
+  for(double value:ref[i][j]){uint64_t bits;std::memcpy(&bits,&value,sizeof(bits));std::cout<<" "<<bits;}
+  std::cout<<"\n";
+ }
  directed_digest=hash_bytes(hash_bytes(directed_digest,&b,8),&ids,8);
  if(fixture_number<128)translation_digest=hash_bytes(hash_bytes(translation_digest,&b,8),&ids,8);
  ++fixture_number;
