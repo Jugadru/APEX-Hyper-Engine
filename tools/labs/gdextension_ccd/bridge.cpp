@@ -215,11 +215,55 @@ static bool publish(Side& side,const Stage& staged){
     return true;
 }
 }
+// GEO-06B: persistent world forests; the local mixed state is authoritative.
+// No reuse across a local configuration/change. Serial instance access only.
+namespace bridge_world {
+using apex_multi::Forest;
+using Key=std::array<double,11>;
+struct Side {Key key{};std::vector<Box> boxes;std::optional<Forest> forest;};
+struct State {Side a,b;std::array<int64_t,4> stats{};};
+struct Stage {Key key{};std::vector<Box> boxes;bool changed=false;};
+static bool transform(const bridge_mixed::Side& local,const apex_affine::GlobalMotion& m,std::vector<Box>& boxes){
+    boxes.reserve(local.boxes.size());
+    for(const auto& x:local.boxes){
+        Box world{};
+        if(!apex_affine::global_box(x,m,world))return false;
+        boxes.push_back(world);
+    }
+    return true;
+}
+static bool build(const bridge_mixed::Side& local,const PackedFloat64Array& motion,Side& out){
+    if(motion.size()!=11)return false;
+    apex_affine::GlobalMotion m{};
+    if(!apex_affine::global_motion(motion.ptr(),m))return false;
+    std::copy_n(motion.ptr(),11,out.key.begin());
+    if(!transform(local,m,out.boxes))return false;
+    std::vector<int> ids;ids.reserve(local.boxes.size());
+    for(size_t i=0;i<local.parts.size();++i)ids.insert(ids.end(),local.parts[i].count,static_cast<int>(i));
+    out.forest=Forest::build(out.boxes,ids,static_cast<int>(local.parts.size()));
+    return out.forest.has_value();
+}
+static bool stage(const bridge_mixed::Side& local,const Side& side,const PackedFloat64Array& motion,Stage& out){
+    if(motion.size()!=11)return false;
+    apex_affine::GlobalMotion m{};
+    if(!apex_affine::global_motion(motion.ptr(),m))return false;
+    std::copy_n(motion.ptr(),11,out.key.begin());
+    out.changed=out.key!=side.key;
+    return !out.changed||transform(local,m,out.boxes);
+}
+static bool publish(Side& side,Stage& s){
+    if(!s.changed)return true;
+    Forest::Update report;
+    if(!side.forest->update(s.boxes,report))return false;
+    side.boxes=std::move(s.boxes);side.key=s.key;return true;
+}
+}
 class ApexCcdBridge : public RefCounted {
     GDCLASS(ApexCcdBridge,RefCounted)
     std::vector<T> geometry;
     std::optional<bridge_forest::PairState> hierarchy;
     std::optional<bridge_mixed::State> mixed;
+    std::optional<bridge_world::State> world_cache;
     int64_t generation=0;
     bool can_advance() const {return generation<std::numeric_limits<int64_t>::max();}
     bool valid_index(double x) const {
@@ -245,6 +289,10 @@ protected:
         ClassDB::bind_method(D_METHOD("mixed_motion_contract_version"),&ApexCcdBridge::mixed_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_cache_contract_version"),&ApexCcdBridge::mixed_cache_contract_version);
         ClassDB::bind_method(D_METHOD("global_mixed_contract_version"),&ApexCcdBridge::global_mixed_contract_version);
+        ClassDB::bind_method(D_METHOD("world_cache_contract_version"),&ApexCcdBridge::world_cache_contract_version);
+        ClassDB::bind_method(D_METHOD("configure_world_cache","epoch","motion_a","motion_b"),&ApexCcdBridge::configure_world_cache);
+        ClassDB::bind_method(D_METHOD("world_cache_stats","epoch"),&ApexCcdBridge::world_cache_stats);
+        ClassDB::bind_method(D_METHOD("world_cached_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::world_cached_candidates);
         ClassDB::bind_method(D_METHOD("global_mixed_bounds","epoch","side","motion"),&ApexCcdBridge::global_mixed_bounds);
         ClassDB::bind_method(D_METHOD("global_mixed_candidates","epoch","motion_a","motion_b","pair_limit","visit_limit"),&ApexCcdBridge::global_mixed_candidates);
         ClassDB::bind_method(D_METHOD("configure_mixed_cache","epoch","counts_a","counts_b","motion_a","motion_b"),&ApexCcdBridge::configure_mixed_cache);
@@ -274,6 +322,7 @@ public:
         geometry.swap(next);
         hierarchy.reset();
         mixed.reset();
+        world_cache.reset();
         return ++generation;
     }
     bool clear_geometry(int64_t epoch) {
@@ -281,6 +330,7 @@ public:
         std::vector<T>().swap(geometry);
         hierarchy.reset();
         mixed.reset();
+        world_cache.reset();
         ++generation;
         return true;
     }
@@ -462,7 +512,7 @@ public:
         if(!bridge_mixed::build(geometry,offset,ca,ma,next.a)||
            !bridge_mixed::build(geometry,offset,cb,mb,next.b)||offset!=geometry.size())return false;
         next.stats={ca.size()+cb.size(),0,static_cast<int64_t>(offset),0};
-        mixed=std::move(next);return true;
+        mixed=std::move(next);world_cache.reset();return true;
     }
     PackedFloat64Array mixed_cache_stats(int64_t epoch) const {
         if(epoch!=generation||!mixed)return {};
@@ -481,12 +531,15 @@ public:
            pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
         auto& h=*mixed;bridge_mixed::Stage a,b;
         if(!bridge_mixed::stage(geometry,h.a,ma,a)||!bridge_mixed::stage(geometry,h.b,mb,b))return {};
-        if(!bridge_mixed::publish(h.a,a)||!bridge_mixed::publish(h.b,b)){mixed.reset();return {};}
+        // Both sides are staged successfully. Any changed local key
+        // invalidates world data even when the query budget is exhausted.
+        if(!a.changes.empty()||!b.changes.empty())world_cache.reset();
+        if(!bridge_mixed::publish(h.a,a)||!bridge_mixed::publish(h.b,b)){mixed.reset();world_cache.reset();return {};}
         h.stats={static_cast<int64_t>(a.changes.size()+b.changes.size()),
                  static_cast<int64_t>(h.a.parts.size()+h.b.parts.size()-a.changes.size()-b.changes.size()),
                  a.computed+b.computed,a.reused+b.reused};
         auto r=h.a.forest->candidates(*h.b.forest,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
-        if(r.status!=::COMPLETE&&!r.pairs.empty()){mixed.reset();return {};}
+        if(r.status!=::COMPLETE&&!r.pairs.empty()){mixed.reset();world_cache.reset();return {};}
         PackedFloat64Array out;
         if(out.resize(6+2*r.pairs.size())!=OK)return {};
         double* d=out.ptrw();
@@ -544,6 +597,46 @@ public:
         d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
         size_t k=6;
         for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=mixed->a.boxes.size()+p.second;}
+        return out;
+    }
+    int64_t world_cache_contract_version() const {return 1;}
+    // Stats: transformed sides, reused sides, transformed triangles,
+    // reused triangles. Local mixed cache remains unchanged.
+    bool configure_world_cache(int64_t epoch,const PackedFloat64Array& a,const PackedFloat64Array& b){
+        if(epoch!=generation||!mixed)return false;
+        bridge_world::State next;
+        if(!bridge_world::build(mixed->a,a,next.a)||!bridge_world::build(mixed->b,b,next.b))return false;
+        next.stats={2,0,static_cast<int64_t>(next.a.boxes.size()+next.b.boxes.size()),0};
+        world_cache=std::move(next);return true;
+    }
+    PackedFloat64Array world_cache_stats(int64_t epoch) const {
+        if(epoch!=generation||!mixed||!world_cache)return {};
+        PackedFloat64Array out;
+        if(out.resize(4)!=OK)return {};
+        for(int i=0;i<4;++i)out.set(i,static_cast<double>(world_cache->stats[i]));
+        return out;
+    }
+    // Same six-field header; valid budget failure commits motion/refit.
+    // Invalid input preserves both sides. Unexpected refit failure
+    // invalidates world cache. No world result is a contact witness.
+    PackedFloat64Array world_cached_candidates(int64_t epoch,const PackedFloat64Array& a,const PackedFloat64Array& b,
+                                               int64_t pair_limit,int64_t visit_limit){
+        if(epoch!=generation||!mixed||!world_cache||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        auto& w=*world_cache;bridge_world::Stage sa,sb;
+        if(!bridge_world::stage(mixed->a,w.a,a,sa)||!bridge_world::stage(mixed->b,w.b,b,sb))return {};
+        int64_t n=static_cast<int64_t>(w.a.boxes.size()+w.b.boxes.size());
+        int64_t work=(sa.changed?static_cast<int64_t>(w.a.boxes.size()):0)+(sb.changed?static_cast<int64_t>(w.b.boxes.size()):0);
+        int64_t sides=static_cast<int64_t>(sa.changed)+static_cast<int64_t>(sb.changed);
+        if(!bridge_world::publish(w.a,sa)||!bridge_world::publish(w.b,sb)){world_cache.reset();return {};}
+        w.stats={sides,2-sides,work,n-work};
+        auto r=w.a.forest->candidates(*w.b.forest,static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit));
+        if(r.status!=::COMPLETE&&!r.pairs.empty()){world_cache.reset();return {};}
+        PackedFloat64Array out;
+        if(out.resize(6+2*r.pairs.size())!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
+        size_t k=6;
+        for(const ::Pair& p:r.pairs){d[k++]=p.first;d[k++]=w.a.boxes.size()+p.second;}
         return out;
     }
     // Last accepted query: computed components, reused components,
