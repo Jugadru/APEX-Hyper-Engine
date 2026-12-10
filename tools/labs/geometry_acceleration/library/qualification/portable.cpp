@@ -182,9 +182,9 @@ void lifecycle(){
  auto s=std::make_unique<api::Session>(api::Backend::automatic,4);api::ResultView result;
  require(s->execute(nullptr,0)==Status::not_prepared,"unprepared");
  auto cars=make(2);for(auto& c:cars)c.triangles.resize(17);
- auto q=spatial10::queries(cars,1);auto v=views(cars,q);
+ auto q=portable14::queries(cars,1);auto v=views(cars,q);
  prepare(*s,cars);require(s->result(0,result)==Status::not_prepared,"before execution");
- auto good=[&]{require(s->execute(v.data(),v.size())==Status::ok,"recover");auto r=baseline(cars);Hits h;spatial10::scan(r,q,h);check(*s,r,h);};
+ auto good=[&]{require(s->execute(v.data(),v.size())==Status::ok,"recover");auto r=baseline(cars);Hits h;portable14::scan(r,q,h);check(*s,r,h);};
  auto rejected=[&]{require(s->result(0,result)==Status::not_prepared&&result.boxes==nullptr,"stale result");good();};
  good();
  auto bad=v;bad[0].count++;require(s->execute(bad.data(),bad.size())==Status::invalid_input,"shape rejection");rejected();
