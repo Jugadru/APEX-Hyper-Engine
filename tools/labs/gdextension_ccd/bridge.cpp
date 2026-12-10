@@ -150,7 +150,7 @@ using apex_multi::Forest;
 using Key=std::array<double,26>;
 struct Part {size_t offset,count,local;Key key;};
 struct Side {std::vector<Part> parts;std::vector<Box> boxes;std::optional<Forest> forest;};
-struct State {Side a,b;std::array<int64_t,4> stats{};};
+struct State {Side a,b;std::array<int64_t,4> stats{};bool shared_base=false;};
 struct Change {size_t index;Key key;std::vector<Box> boxes;};
 struct Stage {std::vector<Change> changes;int64_t computed=0,reused=0;};
 static bool valid_key(const Key& k){
@@ -288,6 +288,9 @@ protected:
         ClassDB::bind_method(D_METHOD("linkage_motion_contract_version"),&ApexCcdBridge::linkage_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_motion_contract_version"),&ApexCcdBridge::mixed_motion_contract_version);
         ClassDB::bind_method(D_METHOD("mixed_cache_contract_version"),&ApexCcdBridge::mixed_cache_contract_version);
+        ClassDB::bind_method(D_METHOD("shared_mixed_contract_version"),&ApexCcdBridge::shared_mixed_contract_version);
+        ClassDB::bind_method(D_METHOD("configure_shared_mixed_cache","epoch","counts","motion_a","motion_b"),&ApexCcdBridge::configure_shared_mixed_cache);
+        ClassDB::bind_method(D_METHOD("mixed_geometry_storage","epoch"),&ApexCcdBridge::mixed_geometry_storage);
         ClassDB::bind_method(D_METHOD("global_mixed_contract_version"),&ApexCcdBridge::global_mixed_contract_version);
         ClassDB::bind_method(D_METHOD("world_cache_contract_version"),&ApexCcdBridge::world_cache_contract_version);
         ClassDB::bind_method(D_METHOD("configure_world_cache","epoch","motion_a","motion_b"),&ApexCcdBridge::configure_world_cache);
@@ -503,6 +506,43 @@ public:
         return out;
     }
     int64_t mixed_cache_contract_version() const {return 1;}
+    int64_t shared_mixed_contract_version() const {return 1;}
+    // GEO-07A: both sides reference the SAME immutable geometry snapshot.
+    // Each has a separate partition state, envelopes, keys and forests.
+    // The component frame/type is identical across both instances.
+    // Logical candidate IDs retain the existing second-side offset.
+    // Upload/clear or successful reconfiguration invalidates descendants.
+    // No geometry duplication and no cross-instance mutable sharing.
+    bool configure_shared_mixed_cache(int64_t epoch,const PackedFloat64Array& counts,
+                                      const PackedFloat64Array& ma,const PackedFloat64Array& mb){
+        if(epoch!=generation||geometry.empty()||std::fegetround()!=FE_TONEAREST||
+           counts.size()<1||counts.size()>4096||
+           ma.size()!=26*counts.size()||mb.size()!=ma.size())return false;
+        for(int64_t i=0;i<counts.size();++i)
+            if(ma[i*26]!=mb[i*26])return false;
+        bridge_mixed::State next;
+        size_t oa=0,ob=0;
+        if(!bridge_mixed::build(geometry,oa,counts,ma,next.a)||oa!=geometry.size()||
+           !bridge_mixed::build(geometry,ob,counts,mb,next.b)||ob!=geometry.size())return false;
+        next.shared_base=true;
+        next.stats={2*counts.size(),0,static_cast<int64_t>(oa+ob),0};
+        mixed=std::move(next);world_cache.reset();return true;
+    }
+    // Counts/bytes for the triangle vector ONLY, not total memory or RSS.
+    // [shared mode, stored triangles, logical triangles, triangle bytes,
+    //  stored payload bytes, logical duplicated payload bytes].
+    PackedFloat64Array mixed_geometry_storage(int64_t epoch) const {
+        if(epoch!=generation||!mixed)return {};
+        const size_t stored=geometry.size();
+        const size_t logical=mixed->a.boxes.size()+mixed->b.boxes.size();
+        PackedFloat64Array out;
+        if(out.resize(6)!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=mixed->shared_base?1:0;d[1]=stored;d[2]=logical;
+        d[3]=sizeof(T);d[4]=stored*sizeof(T);d[5]=logical*sizeof(T);
+        return out;
+    }
+
     // Configuration counts as one full computation. Failed configuration
     // leaves the prior mixed state unchanged. Caller must serialize access.
     bool configure_mixed_cache(int64_t epoch,const PackedFloat64Array& ca,const PackedFloat64Array& cb,
