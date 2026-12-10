@@ -18,7 +18,7 @@
 #include <condition_variable>
 #include <cfenv>
 #include <new>
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #include <immintrin.h>
 #define GAL_LIBRARY_X86 1
 #else
@@ -31,7 +31,7 @@ namespace frozen {
 #undef APEX_BVH_NO_MAIN
 using Motion=apex::gal::Motion;
 #include "../detail/sweep_context.inc"
-#if GAL_LIBRARY_X86 && (defined(__GNUC__) || defined(__clang__))
+#if GAL_LIBRARY_X86 && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
 #include "../detail/avx2_range.inc"
 #endif
 }
@@ -39,7 +39,7 @@ using Motion=apex::gal::Motion;
 namespace apex::gal {
 static_assert(sizeof(double)==8&&std::numeric_limits<double>::is_iec559&&sizeof(Triangle)==72&&sizeof(Box)==48,"binary64 contract");
 bool avx2_available() noexcept{
-#if GAL_LIBRARY_X86 && (defined(__GNUC__) || defined(__clang__))
+#if GAL_LIBRARY_X86 && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
  return __builtin_cpu_supports("avx2");
 #else
  return false;
@@ -54,6 +54,10 @@ bool fp_ok() noexcept{
  if(std::fegetround()!=FE_TONEAREST)return false;
 #if GAL_LIBRARY_X86
  if(_mm_getcsr()&0x8040)return false;
+#elif defined(__aarch64__) || defined(__arm64__)
+ // Reject flush-to-zero and alternative floating-point handling on AArch64.
+ std::uint64_t fpcr=0; __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+ if(fpcr&((1ULL<<24)|3ULL))return false;
 #endif
  return true;
 }
@@ -73,7 +77,7 @@ struct Row{
 void process(const VehicleView& v,Row& row,Backend backend){
  if(!fp_ok())throw std::runtime_error("FP environment");
  if(backend==Backend::avx2){
-#if GAL_LIBRARY_X86 && (defined(__GNUC__) || defined(__clang__))
+#if GAL_LIBRARY_X86 && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
   if(v.count)frozen::write_range(v.triangles,v.count,v.motion,row.boxes.data());
 #else
   throw std::runtime_error("AVX2 unavailable");

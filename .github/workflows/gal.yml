@@ -257,3 +257,102 @@ jobs:
           path: ci-results/gal/
           if-no-files-found: error
           retention-days: 14
+
+  gal-14-platform:
+    if: github.ref == 'refs/heads/lab/geometry-acceleration'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64-gcc
+            runner: ubuntu-24.04
+            cxx: g++
+          - label: linux-x64-clang
+            runner: ubuntu-24.04
+            cxx: clang++
+          - label: linux-arm
+            runner: ubuntu-24.04-arm
+            cxx: g++
+          - label: windows-msvc
+            runner: windows-2022
+            cxx: default
+          - label: macos-arm
+            runner: macos-15
+            cxx: clang++
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Installed library and native qualification executable
+        env:
+          GAL_CXX: ${{ matrix.cxx }}
+          GAL_LABEL: ${{ matrix.label }}
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          src=tools/labs/geometry_acceleration/library
+          mkdir -p ci-results/platform
+          git rev-parse HEAD HEAD^{tree} > ci-results/platform/revision.txt
+          cmake --version > ci-results/platform/cmake.txt
+          args=()
+          if [[ "$GAL_CXX" != default ]]; then args+=("-DCMAKE_CXX_COMPILER=$GAL_CXX"); fi
+          cmake -S "$src" -B gal-port-lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/gal-port-install" "${args[@]}" 2>&1 | tee ci-results/platform/library-config.log
+          cmake --build gal-port-lib --config Release --parallel 2
+          cmake --install gal-port-lib --config Release
+          cmake -S "$src/consumer" -B gal-port-consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/gal-port-install" "${args[@]}"
+          cmake --build gal-port-consumer --config Release --parallel 2
+          cmake -S "$src/qualification" -B gal-port-test -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/gal-port-install" "${args[@]}" 2>&1 | tee ci-results/platform/test-config.log
+          cmake --build gal-port-test --config Release --parallel 2
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            consumer=gal-port-consumer/Release/consumer.exe
+            exe=gal-port-test/Release/gal_portable.exe
+          else
+            consumer=gal-port-consumer/consumer
+            exe=gal-port-test/gal_portable
+          fi
+          "$consumer" | tee ci-results/platform/consumer.log
+          grep -qx 'GAL_LIBRARY_CONSUMER PASS' ci-results/platform/consumer.log
+          python3 "$src/qualification/measure_portable.py" "$exe" ci-results/platform "$GAL_LABEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-platform-${{ matrix.label }}
+          path: ci-results/platform/
+          if-no-files-found: error
+          retention-days: 14
+  gal-14-cross-platform:
+    if: always() && github.ref == 'refs/heads/lab/geometry-acceleration'
+    needs: [gal-01-linux, gal-14-platform]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: gal-platform-*
+          path: cross-platform
+      - name: Mandatory original Linux gates and strict cross-platform comparison
+        env:
+          LINUX_GATE: ${{ needs.gal-01-linux.result }}
+          PLATFORM_GATE: ${{ needs.gal-14-platform.result }}
+        run: |
+          set -euo pipefail
+          test "$LINUX_GATE" = success && test "$PLATFORM_GATE" = success
+          python3 tools/labs/geometry_acceleration/library/qualification/compare_platforms.py cross-platform
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-14-cross-platform
+          path: cross-platform/
+          if-no-files-found: error
+          retention-days: 14
