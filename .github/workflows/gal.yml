@@ -356,3 +356,45 @@ jobs:
           path: cross-platform/
           if-no-files-found: error
           retention-days: 14
+
+  gal-14-r5-math:
+    if: github.ref == 'refs/heads/lab/geometry-acceleration'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: linux-x64-gcc, runner: ubuntu-24.04, cc: gcc}
+          - {label: linux-x64-clang, runner: ubuntu-24.04, cc: clang}
+          - {label: linux-arm, runner: ubuntu-24.04-arm, cc: gcc}
+          - {label: macos-arm, runner: macos-15, cc: clang}
+          - {label: windows-clang, runner: windows-2022, cc: clang}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Standalone CORE-MATH and MPFR qualification
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results/r5
+          src=tools/labs/geometry_acceleration/library/qualification/r5
+          python3 -m pip install --user gmpy2==2.2.1
+          cmake -S "$src" -B gal-r5-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" 2>&1 | tee ci-results/r5/configure.log
+          cmake --build gal-r5-build --verbose 2>&1 | tee ci-results/r5/build.log
+          lib=$(find gal-r5-build -type f \( -name 'libgal14_trig.so' -o -name 'libgal14_trig.dylib' -o -name 'gal14_trig.dll' -o -name 'libgal14_trig.dll' \) -print -quit)
+          test -n "$lib"
+          python3 "$src/audit.py" "$lib" | tee ci-results/r5/math.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-r5-math-${{ matrix.label }}
+          path: ci-results/r5/
+          if-no-files-found: error
+          retention-days: 14
