@@ -891,6 +891,43 @@ jobs:
           assert result[0]["selective_us"]>=0
           (p/"fleet-result.json").write_text(json.dumps(dict(oracle=oracle,scales=rows,summary=result[0]),indent=2)+"\n")
           PY
+      - name: Independent rational multi-cluster grid reference
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/grid_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/grid_oracle.py | tee ci-results/gde/grid-oracle.log
+      - name: Verify fleet TLAS multi-pair candidate parity and shared budgets
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/grid_replay.gd "$p/grid_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://grid_replay.gd 2>&1 | tee ci-results/gde/grid.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"grid.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_GRID_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GRID_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GRID_CASE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GRID ")]
+          assert all(oracle[k]==v for k,v in dict(status="PASS",instances=24,cases=2,triangles=694272,components=2352,vehicle_pair_checks=552).items())
+          assert len(rows)==len(oracle["reports"])==2 and [r["name"] for r in rows]==["clusters","moved"]
+          for a,b in zip(rows,oracle["reports"]):
+              assert a["name"]==b["name"] and a["vehicle_pairs"]==b["vehicle_pairs"] and a["triangle_pairs"]==b["triangle_pairs"]
+              assert 1<a["vehicle_pairs"]<276 and b["nonempty_pairs"]>1 and b["pair_checks"]==276
+              assert a["total"]==276*28928**2 and a["culled"]+a["triangle_pairs"]==a["total"]
+              assert 0<a["root_visits"]<=a["visits"]<=2000000
+              assert all(a[k]>=0 for k in ("root_us","grid_us","pair_us"))
+          assert rows[1]["vehicle_pairs"]<rows[0]["vehicle_pairs"] and rows[1]["triangle_pairs"]<rows[0]["triangle_pairs"]
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,instances=24,triangles=694272,components=2352,pair_checks=552,vehicle_pairs=sum(r["vehicle_pairs"] for r in rows),triangle_pairs=sum(r["triangle_pairs"] for r in rows),budget_checks=6,repeat=True,root_refit=True,atomic_reject=True,generation_invalidation=True).items())
+          (p/"grid-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
