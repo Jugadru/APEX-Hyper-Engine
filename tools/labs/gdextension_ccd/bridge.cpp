@@ -51,6 +51,12 @@ int main(int argc,char** argv) {
     return in.eof()&&in.gcount()==0&&n>0&&out?0:2;
 }
 #else
+#if defined(APEX_TRACY_PROFILE)
+#include <tracy/Tracy.hpp>
+#define APEX_PROFILE_ZONE(name) ZoneScopedN(name)
+#else
+#define APEX_PROFILE_ZONE(name) ((void)0)
+#endif
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
@@ -285,6 +291,7 @@ static bool refit_root(State& state,size_t i){
 // Leaf size one preserves stable vehicle IDs. Budget is shared across
 // traversal and all descendant triangle searches.
 static Result root_pairs(const State& s,uint64_t cap){
+        APEX_PROFILE_ZONE("APEX/TLAS");
     Result r{COMPLETE};
     if(!s.top||cap<1||cap>max_visits)return {INVALID};
     const size_t n=s.roots.size();r.total=n*(n-1)/2;
@@ -315,6 +322,7 @@ static int64_t elapsed_us(Clock::time_point t){
     return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-t).count();
 }
 static void grid_search(const State& s,uint64_t n,int limit,uint64_t cap,Result& out,GridProfile* profile=nullptr){
+        APEX_PROFILE_ZONE("APEX/GridSearch");
     out.status=COMPLETE;out.total=out.culled=out.checks=out.visits=0;out.pairs.clear();
     if(profile)*profile={};
     auto fail=[&](Code status,uint64_t visits=0){
@@ -329,7 +337,11 @@ static void grid_search(const State& s,uint64_t n,int limit,uint64_t cap,Result&
         const auto& a=s.instances[p.first].world;const auto& b=s.instances[p.second].world;
         const int remaining=limit-static_cast<int>(out.pairs.size());
         t=Clock::now();
-        auto r=a.forest->candidates(*b.forest,std::max(1,remaining),cap-out.visits);
+        Result r{INVALID};
+        {
+            APEX_PROFILE_ZONE("APEX/DescendantSearch");
+            r=a.forest->candidates(*b.forest,std::max(1,remaining),cap-out.visits);
+        }
         if(profile)profile->search_us+=elapsed_us(t);
         out.visits+=r.visits;
         if(r.status!=COMPLETE){fail(r.status,out.visits);return;}
@@ -337,15 +349,22 @@ static void grid_search(const State& s,uint64_t n,int limit,uint64_t cap,Result&
         if(r.total!=n*n||r.culled+r.pairs.size()!=r.total){fail(ACCOUNTING_ERROR);return;}
         out.culled+=r.culled;out.checks+=r.checks;
         t=Clock::now();
-        for(const auto& q:r.pairs)out.pairs.emplace_back(static_cast<int>(p.first*n+q.first),static_cast<int>(p.second*n+q.second));
+        {
+            APEX_PROFILE_ZONE("APEX/Append");
+            for(const auto& q:r.pairs)out.pairs.emplace_back(static_cast<int>(p.first*n+q.first),static_cast<int>(p.second*n+q.second));
+        }
         if(profile)profile->append_us+=elapsed_us(t);
     }
     t=Clock::now();
-    std::sort(out.pairs.begin(),out.pairs.end());
-    if(out.culled+out.pairs.size()!=out.total||std::adjacent_find(out.pairs.begin(),out.pairs.end())!=out.pairs.end())fail(ACCOUNTING_ERROR);
+    {
+        APEX_PROFILE_ZONE("APEX/SortAccounting");
+        std::sort(out.pairs.begin(),out.pairs.end());
+        if(out.culled+out.pairs.size()!=out.total||std::adjacent_find(out.pairs.begin(),out.pairs.end())!=out.pairs.end())fail(ACCOUNTING_ERROR);
+    }
     if(profile)profile->sort_us=elapsed_us(t);
 }
 static PackedFloat64Array encode_result(const Result& r){
+        APEX_PROFILE_ZONE("APEX/EncodeFull");
     PackedFloat64Array out;if(out.resize(6+2*r.pairs.size())!=OK)return {};
     double* d=out.ptrw();
     d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
@@ -395,6 +414,7 @@ protected:
         ClassDB::bind_method(D_METHOD("fleet_contract_version"),&ApexCcdBridge::fleet_contract_version);
         ClassDB::bind_method(D_METHOD("grid_contract_version"),&ApexCcdBridge::grid_contract_version);
         ClassDB::bind_method(D_METHOD("grid_buffer_contract_version"),&ApexCcdBridge::grid_buffer_contract_version);
+        ClassDB::bind_method(D_METHOD("tracy_connected"),&ApexCcdBridge::tracy_connected);
         ClassDB::bind_method(D_METHOD("grid_buffer_begin","epoch","pair_limit","visit_limit"),&ApexCcdBridge::grid_buffer_begin);
         ClassDB::bind_method(D_METHOD("grid_buffer_page","epoch","token","offset","count"),&ApexCcdBridge::grid_buffer_page);
         ClassDB::bind_method(D_METHOD("grid_buffer_profile","epoch","token"),&ApexCcdBridge::grid_buffer_profile);
@@ -643,11 +663,20 @@ public:
         return bridge_fleet::encode_result(out);
     }
     int64_t grid_buffer_contract_version() const {return 1;}
+    bool tracy_connected() const {
+#if defined(APEX_TRACY_PROFILE)
+        return TracyIsConnected;
+#else
+        return false;
+#endif
+    }
+
     // Header: existing six fields plus a positive opaque token on COMPLETE.
     // Valid attempts revoke the prior token, including budget exhaustion.
     // Malformed arguments leave an existing token untouched. A zero-pair
     // COMPLETE is distinguished from failure by status and positive token.
     PackedFloat64Array grid_buffer_begin(int64_t epoch,int64_t pair_limit,int64_t visit_limit){
+        APEX_PROFILE_ZONE("APEX/BufferBegin");
         constexpr int64_t max_exact_token=9007199254740991LL;
         if(epoch!=generation||!fleet||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits||
            grid_serial>=max_exact_token||std::fegetround()!=FE_TONEAREST)return {};
@@ -663,6 +692,7 @@ public:
     // Strict page ranges in pairs, at most 4096 pairs per read.
     // No implicit truncation; invalid/stale/empty ranges return empty.
     PackedFloat64Array grid_buffer_page(int64_t epoch,int64_t token,int64_t offset,int64_t count) const {
+        APEX_PROFILE_ZONE("APEX/BufferPage");
         if(epoch!=generation||!fleet||token<=0||token!=grid_token||offset<0||count<1||count>4096)return {};
         const size_t n=grid_buffer.pairs.size(),o=static_cast<size_t>(offset),k=static_cast<size_t>(count);
         if(o>n||k>n-o)return {};
@@ -739,6 +769,7 @@ public:
     // Invalid input changes nothing. Unexpected refit failure invalidates
     // the fleet rather than expose stale bounds. Caller serializes access.
     bool update_fleet_instance(int64_t epoch,int64_t instance,const PackedFloat64Array& l,const PackedFloat64Array& w){
+        APEX_PROFILE_ZONE("APEX/FleetUpdate");
         if(epoch!=generation||!fleet||instance<0||instance>=static_cast<int64_t>(fleet->instances.size())||
            std::fegetround()!=FE_TONEAREST)return false;
         auto& v=fleet->instances[instance];bridge_mixed::Stage staged;
