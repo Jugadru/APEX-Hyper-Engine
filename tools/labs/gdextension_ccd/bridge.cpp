@@ -267,7 +267,51 @@ struct Instance {
     bridge_world::Side world;
     std::array<int64_t,3> stats{};
 };
-struct State {std::vector<Instance> instances;};
+struct State {std::vector<Instance> instances;std::vector<Box> roots;std::optional<Tree> top;};
+static Box root(const bridge_world::Side& world){
+    Box r=world.boxes.front();
+    for(const auto& box:world.boxes)r=unite(r,box);
+    return r;
+}
+static bool refit_root(State& state,size_t i){
+    Box box=root(state.instances[i].world);
+    if(box==state.roots[i])return true;
+    auto roots=state.roots;roots[i]=box;
+    std::vector<Node> nodes;
+    if(!refit_tree(state.top->nodes,roots,1,nodes))return false;
+    state.roots=std::move(roots);state.top->nodes=std::move(nodes);return true;
+}
+// Traverse the vehicle TLAS once per source root, with canonical j>i.
+// Leaf size one preserves stable vehicle IDs. Budget is shared across
+// traversal and all descendant triangle searches.
+static Result root_pairs(const State& s,uint64_t cap){
+    Result r{COMPLETE};
+    if(!s.top||cap<1||cap>max_visits)return {INVALID};
+    const size_t n=s.roots.size();r.total=n*(n-1)/2;
+    for(size_t i=0;i<n;++i){
+        std::vector<int> stack{0};
+        while(!stack.empty()){
+            if(r.visits>=cap)return {BUDGET_EXCEEDED,0,0,0,r.visits};
+            int id=stack.back();stack.pop_back();++r.visits;
+            const auto& node=s.top->nodes[id];
+            if(!overlap(s.roots[i],node.box))continue;
+            if(node.left<0){
+                for(int j:node.ids)if(j>static_cast<int>(i)){
+                    ++r.checks;if(overlap(s.roots[i],s.roots[j]))r.pairs.emplace_back(static_cast<int>(i),j);
+                }
+            }else{stack.push_back(node.right);stack.push_back(node.left);}
+        }
+    }
+    std::sort(r.pairs.begin(),r.pairs.end());
+    if(r.pairs.size()>r.total||std::adjacent_find(r.pairs.begin(),r.pairs.end())!=r.pairs.end())return {ACCOUNTING_ERROR};
+    r.culled=r.total-r.pairs.size();return r;
+}
+static PackedFloat64Array encode_result(const Result& r){
+    PackedFloat64Array out;if(out.resize(6+2*r.pairs.size())!=OK)return {};
+    double* d=out.ptrw();
+    d[0]=static_cast<int>(r.status);d[1]=r.total;d[2]=r.culled;d[3]=r.checks;d[4]=r.visits;d[5]=r.pairs.size();
+    size_t k=6;for(const auto& p:r.pairs){d[k++]=p.first;d[k++]=p.second;}return out;
+}
 }
 class ApexCcdBridge : public RefCounted {
     GDCLASS(ApexCcdBridge,RefCounted)
@@ -302,6 +346,9 @@ protected:
         ClassDB::bind_method(D_METHOD("mixed_cache_contract_version"),&ApexCcdBridge::mixed_cache_contract_version);
         ClassDB::bind_method(D_METHOD("shared_mixed_contract_version"),&ApexCcdBridge::shared_mixed_contract_version);
         ClassDB::bind_method(D_METHOD("fleet_contract_version"),&ApexCcdBridge::fleet_contract_version);
+        ClassDB::bind_method(D_METHOD("grid_contract_version"),&ApexCcdBridge::grid_contract_version);
+        ClassDB::bind_method(D_METHOD("grid_vehicle_pairs","epoch","visit_limit"),&ApexCcdBridge::grid_vehicle_pairs);
+        ClassDB::bind_method(D_METHOD("grid_triangle_candidates","epoch","pair_limit","visit_limit"),&ApexCcdBridge::grid_triangle_candidates);
         ClassDB::bind_method(D_METHOD("configure_fleet","epoch","counts","instances","local_rows","world_rows"),&ApexCcdBridge::configure_fleet);
         ClassDB::bind_method(D_METHOD("fleet_storage","epoch"),&ApexCcdBridge::fleet_storage);
         ClassDB::bind_method(D_METHOD("fleet_instance_stats","epoch","instance"),&ApexCcdBridge::fleet_instance_stats);
@@ -526,6 +573,40 @@ public:
         return out;
     }
     int64_t mixed_cache_contract_version() const {return 1;}
+    int64_t grid_contract_version() const {return 1;}
+    // Six-field header with vehicle IDs, no self pairs.
+    PackedFloat64Array grid_vehicle_pairs(int64_t epoch,int64_t visit_limit) const {
+        if(epoch!=generation||!fleet||visit_limit<1||visit_limit>max_visits)return {};
+        return bridge_fleet::encode_result(bridge_fleet::root_pairs(*fleet,static_cast<uint64_t>(visit_limit)));
+    }
+    // Complete grid triangle list, canonical global IDs, one shared visit
+    // and output budget across TLAS and all selected descendant forests.
+    // Any failure suppresses the ENTIRE candidate list, never partial data.
+    PackedFloat64Array grid_triangle_candidates(int64_t epoch,int64_t pair_limit,int64_t visit_limit) const {
+        if(epoch!=generation||!fleet||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
+        const auto roots=bridge_fleet::root_pairs(*fleet,static_cast<uint64_t>(visit_limit));
+        if(roots.status!=::COMPLETE)return bridge_fleet::encode_result(roots);
+        Result out{::COMPLETE};out.visits=roots.visits;
+        const uint64_t n=geometry.size();out.total=roots.total*n*n;out.culled=roots.culled*n*n;
+        for(const auto& p:roots.pairs){
+            if(out.visits>=static_cast<uint64_t>(visit_limit))
+                return bridge_fleet::encode_result(Result{::BUDGET_EXCEEDED,0,0,0,out.visits});
+            const auto& a=fleet->instances[p.first].world;const auto& b=fleet->instances[p.second].world;
+            const int remaining=static_cast<int>(pair_limit-out.pairs.size());
+            auto r=a.forest->candidates(*b.forest,std::max(1,remaining),static_cast<uint64_t>(visit_limit)-out.visits);
+            out.visits+=r.visits;
+            if(r.status!=::COMPLETE)return bridge_fleet::encode_result(Result{r.status,0,0,0,out.visits});
+            if(r.pairs.size()>static_cast<size_t>(remaining))
+                return bridge_fleet::encode_result(Result{::BUDGET_EXCEEDED,0,0,0,out.visits});
+            if(r.total!=n*n||r.culled+r.pairs.size()!=r.total)return bridge_fleet::encode_result(Result{::ACCOUNTING_ERROR});
+            out.culled+=r.culled;out.checks+=r.checks;
+            for(const auto& q:r.pairs)out.pairs.emplace_back(static_cast<int>(p.first*n+q.first),static_cast<int>(p.second*n+q.second));
+        }
+        std::sort(out.pairs.begin(),out.pairs.end());
+        if(out.culled+out.pairs.size()!=out.total||std::adjacent_find(out.pairs.begin(),out.pairs.end())!=out.pairs.end())
+            return bridge_fleet::encode_result(Result{::ACCOUNTING_ERROR});
+        return bridge_fleet::encode_result(out);
+    }
     int64_t fleet_contract_version() const {return 1;}
     // All instances share the same partition and authored motion types.
     // Each local row block has 26*groups doubles, each world block has 11.
@@ -550,6 +631,8 @@ public:
             v.stats={counts.size(),static_cast<int64_t>(offset),static_cast<int64_t>(offset)};
             next.instances.push_back(std::move(v));
         }
+        for(const auto& v:next.instances)next.roots.push_back(bridge_fleet::root(v.world));
+        next.top.emplace(next.roots,1);
         fleet=std::move(next);return true;
     }
     // [instances, stored triangles, logical triangles, component instances,
@@ -598,6 +681,7 @@ public:
             if(ws.changed)world_work=static_cast<int64_t>(ws.boxes.size());
             if(!bridge_world::publish(v.world,ws)){fleet.reset();return false;}
         }
+        if(world_work&&!bridge_fleet::refit_root(*fleet,static_cast<size_t>(instance))){fleet.reset();return false;}
         v.stats={static_cast<int64_t>(staged.changes.size()),staged.computed,world_work};
         return true;
     }
