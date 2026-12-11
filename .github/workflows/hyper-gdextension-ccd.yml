@@ -928,6 +928,35 @@ jobs:
           assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,instances=24,triangles=694272,components=2352,pair_checks=552,vehicle_pairs=sum(r["vehicle_pairs"] for r in rows),triangle_pairs=sum(r["triangle_pairs"] for r in rows),budget_checks=6,repeat=True,root_refit=True,atomic_reject=True,generation_invalidation=True).items())
           (p/"grid-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
           PY
+      - name: Verify reusable grid candidate buffer, paged parity and token lifecycle
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/buffer_replay.gd "$p/buffer_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://buffer_replay.gd 2>&1 | tee ci-results/gde/buffer.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"buffer.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_BUFFER_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GRID_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_BUFFER_CASE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_BUFFER ")]
+          assert len(rows)==len(oracle["reports"])==2 and [r["name"] for r in rows]==["clusters","moved"]
+          for a,b in zip(rows,oracle["reports"]):
+              n=b["triangle_pairs"]
+              assert a["name"]==b["name"] and a["pairs"]==n and a["pages"]==(n+4095)//4096
+              assert a["payload_bytes"]==8*n and a["full_transfer_bytes"]==16*n and a["page_max_bytes"]==65536
+              assert a["capacity_bytes"]>=a["payload_bytes"]
+              assert all(a[k]>=0 for k in ("root_us","search_us","append_us","sort_us","begin_us","paged_validation_us","full_us"))
+          assert rows[0]["capacity_bytes"]==rows[1]["capacity_bytes"]
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,pairs=sum(r["pairs"] for r in rows),pages=sum(r["pages"] for r in rows),capacity_reuse=True,invalid_ranges=10,budget_checks=2,exact_budget=True,empty_complete=True,atomic_reject=True,motion_invalidation=True,reconfigure_invalidation=True,generation_invalidation=True,release=True).items())
+          (p/"buffer-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
