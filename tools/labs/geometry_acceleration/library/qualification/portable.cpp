@@ -173,6 +173,25 @@ void check_library(const std::vector<Vehicle>& cars,int& comparisons){
  if(ss.empty())for(int j:active())if(j)ss.push_back(session(j));
  for(auto& s:ss){prepare(*s,cars);require(s->execute(v.data(),v.size())==api::Status::ok,"directed execute");check(*s,ref,h);++comparisons;}
  uint64_t b=output_hash(ref),ids=hit_hash(h);
+ // Diagnose the frozen oracle's arithmetic without changing its results.
+ if(fixture_number==229||fixture_number==231||fixture_number==262||fixture_number==264||fixture_number==270||fixture_number==278||fixture_number==298||fixture_number==315||fixture_number==385||fixture_number==386||fixture_number==398||fixture_number==407||fixture_number==414||fixture_number==431||fixture_number==433||fixture_number==434||fixture_number==446||fixture_number==449||fixture_number==452||fixture_number==454||fixture_number==458){
+  auto word=[](double x){uint64_t u;std::memcpy(&u,&x,8);return u;};
+  for(size_t i=0;i<cars.size();++i){
+   const auto& m=cars[i].m; double mid=m.h*.5, sq=dot(m.w,m.w), rate=norm(m.w), angle=rate*mid;
+   double c=std::cos(angle),sn=std::sin(angle);
+   std::cout<<"GAL_PORTABLE_MATH "<<fixture_number<<" "<<i<<" "<<word(mid)<<" "<<word(sq)<<" "<<word(rate)<<" "<<word(angle)<<" "<<word(c)<<" "<<word(sn)<<" "<<word(1.-c)<<" "<<std::fegetround()<<"\n";
+   if(rate==0||mid==0)continue;
+   V u=mul(m.w,1./rate);
+   for(size_t j=0;j<cars[i].triangles.size();++j){
+    const auto& t=cars[i].triangles[j];auto rotated=rotate(t,m.w,mid);
+    for(size_t k=0;k<3;++k){V p=t[k],a=mul(p,c),b=mul(cross(u,p),sn),d=mul(u,dot(u,p)*(1.-c));
+     std::cout<<"GAL_PORTABLE_ROTATE "<<fixture_number<<" "<<i<<" "<<j<<" "<<k;
+     for(const auto& v:{u,a,b,d,add(a,b),rotated[k]})for(double x:v)std::cout<<" "<<word(x);
+     std::cout<<"\n";
+    }
+   }
+  }
+ }
  // Diagnostic only: retain independent per-fixture input, box and ID digests.
  std::cout<<"GAL_PORTABLE_CASE {\"case\":"<<fixture_number<<",\"input_hash\":\""<<input_hash(cars)<<"\",\"box_hash\":\""<<b<<"\",\"id_hash\":\""<<ids<<"\"}\n";
  // Raw binary64 words make the first differing bound inspectable without rounding.
