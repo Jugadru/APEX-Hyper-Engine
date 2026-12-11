@@ -957,6 +957,92 @@ jobs:
           assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,pairs=sum(r["pairs"] for r in rows),pages=sum(r["pages"] for r in rows),capacity_reuse=True,invalid_ranges=10,budget_checks=2,exact_budget=True,empty_complete=True,atomic_reject=True,motion_invalidation=True,reconfigure_invalidation=True,generation_invalidation=True,release=True).items())
           (p/"buffer-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
           PY
+      - name: Run uninstrumented repeated grid profiling baseline
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          export APEX_TRACE_REQUIRED=0
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/tracy_replay.gd "$p/tracy_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://tracy_replay.gd 2>&1 | tee ci-results/gde/tracy-baseline.log
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: wolfpld/tracy
+          ref: 5d542dc09f3d9378d005092a4ad446bd405f819a
+          path: .apex-external/tracy
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: capstone-engine/capstone
+          ref: 5cca00533dadfe53181f1de3525f859769f69b65
+          path: .apex-external/capstone
+          persist-credentials: false
+      - name: Build pinned Tracy CLI and isolated instrumented GDExtension
+        run: |
+          set -euo pipefail
+          tracy="$GITHUB_WORKSPACE/.apex-external/tracy"
+          cap="$GITHUB_WORKSPACE/.apex-external/capstone"
+          test "$(git -C "$tracy" rev-parse HEAD)" = 5d542dc09f3d9378d005092a4ad446bd405f819a
+          test "$(git -C "$cap" rev-parse HEAD)" = 5cca00533dadfe53181f1de3525f859769f69b65
+          test -z "$(git -C "$tracy" status --porcelain)"
+          test -z "$(git -C "$cap" status --porcelain)"
+          git -C "$tracy" rev-parse HEAD HEAD^{tree} > ci-results/gde/tracy-revision.txt
+          git -C "$cap" rev-parse HEAD HEAD^{tree} > ci-results/gde/capstone-revision.txt
+          cp "$tracy/LICENSE" ci-results/gde/tracy-LICENSE
+          pkg-config --exists freetype2
+          for util in capture csvexport; do
+            target="$RUNNER_TEMP/apex-tracy-$util"
+            timeout 180s cmake -G Ninja -S "$tracy/$util" -B "$target" -DCMAKE_BUILD_TYPE=Release \
+              -DNO_ISA_EXTENSIONS=ON -DNO_PARALLEL_STL=ON -DNO_FILESELECTOR=ON \
+              -DCPM_capstone_SOURCE="$cap" > "ci-results/gde/tracy-$util-config.log" 2>&1 || { tail -100 "ci-results/gde/tracy-$util-config.log"; exit 1; }
+            timeout 480s cmake --build "$target" --target "tracy-$util" --parallel 2 > "ci-results/gde/tracy-$util-build.log" 2>&1 || { tail -100 "ci-results/gde/tracy-$util-build.log"; exit 1; }
+            test -x "$target/tracy-$util"
+          done
+          src="$RUNNER_TEMP/apex-gde-build-source"
+          build="$RUNNER_TEMP/apex-gde-build"
+          p="$RUNNER_TEMP/apex-gde-traced-project"
+          cp -a "$RUNNER_TEMP/apex-gde-project" "$p"
+          cat >> "$src/CMakeLists.txt" <<'EOF'
+          set(TRACY_STATIC ON CACHE BOOL "" FORCE)
+          set(TRACY_ENABLE ON CACHE BOOL "" FORCE)
+          set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
+          set(TRACY_ONLY_LOCALHOST ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_BROADCAST ON CACHE BOOL "" FORCE)
+          set(TRACY_ONLY_IPV4 ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CODE_TRANSFER ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CONTEXT_SWITCH ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_SAMPLING ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_SYSTEM_TRACING ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CALLSTACK ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CRASH_HANDLER ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_FRAME_IMAGE ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_EXIT ON CACHE BOOL "" FORCE)
+          add_subdirectory("${TRACY_ROOT}" tracy)
+          set_target_properties(TracyClient PROPERTIES POSITION_INDEPENDENT_CODE ON)
+          target_link_libraries(apex_ccd PRIVATE Tracy::TracyClient)
+          target_compile_definitions(apex_ccd PRIVATE APEX_TRACY_PROFILE=1)
+          EOF
+          timeout 180s cmake -S "$src" -B "$build" -DTRACY_ROOT="$tracy" -DPROBE="$p" > ci-results/gde/tracy-client-config.log 2>&1 || { tail -100 ci-results/gde/tracy-client-config.log; exit 1; }
+          timeout 480s cmake --build "$build" --target apex_ccd --parallel 2 > ci-results/gde/tracy-client-build.log 2>&1 || { tail -100 ci-results/gde/tracy-client-build.log; exit 1; }
+          test -f "$p/libapex_ccd.so"
+      - name: Capture actual Tracy trace and export per-zone events
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          export APEX_TRACE_REQUIRED=1
+          p="$RUNNER_TEMP/apex-gde-traced-project"
+          out="$GITHUB_WORKSPACE/ci-results/gde"
+          timeout --kill-after=10s 150s "$RUNNER_TEMP/apex-tracy-capture/tracy-capture" -a 127.0.0.1 -p 8086 -o "$out/grid.tracy" > "$out/tracy-capture.log" 2>&1 &
+          collector=$!
+          trap 'kill "$collector" 2>/dev/null || true' EXIT
+          timeout --kill-after=10s 120s godot --headless --path "$p" --script res://tracy_replay.gd 2>&1 | tee "$out/tracy-workload.log"
+          wait "$collector"
+          trap - EXIT
+          test -s "$out/grid.tracy"
+          timeout 90s "$RUNNER_TEMP/apex-tracy-csvexport/tracy-csvexport" -u -f APEX/ "$out/grid.tracy" > "$out/tracy-events.csv"
+          python3 tools/labs/gdextension_ccd/tracy_audit.py "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
