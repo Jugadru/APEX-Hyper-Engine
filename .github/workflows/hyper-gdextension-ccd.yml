@@ -990,7 +990,19 @@ jobs:
           git -C "$tracy" rev-parse HEAD HEAD^{tree} > ci-results/gde/tracy-revision.txt
           git -C "$cap" rev-parse HEAD HEAD^{tree} > ci-results/gde/capstone-revision.txt
           cp "$tracy/LICENSE" ci-results/gde/tracy-LICENSE
-          pkg-config --exists freetype2
+          # R1 stopped here before any CMake log: FreeType development
+          # metadata was not discoverable. Install only the missing build
+          # prerequisites and retain the pinned Tracy/Capstone revisions.
+          if ! pkg-config --exists freetype2; then
+            sudo apt-get update 2>&1 | tee ci-results/gde/tracy-apt-update.log
+            sudo apt-get install -y --no-install-recommends libfreetype6-dev pkg-config 2>&1 | tee ci-results/gde/tracy-apt-install.log
+          fi
+          {
+            pkg-config --print-errors --exists freetype2
+            pkg-config --modversion freetype2
+            pkg-config --cflags --libs freetype2
+            dpkg-query -W -f='${Package} ${Version}\n' libfreetype6-dev pkg-config
+          } 2>&1 | tee ci-results/gde/tracy-freetype-dependency.log
           for util in capture csvexport; do
             target="$RUNNER_TEMP/apex-tracy-$util"
             timeout 180s cmake -G Ninja -S "$tracy/$util" -B "$target" -DCMAKE_BUILD_TYPE=Release \
