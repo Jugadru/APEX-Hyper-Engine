@@ -306,6 +306,45 @@ static Result root_pairs(const State& s,uint64_t cap){
     if(r.pairs.size()>r.total||std::adjacent_find(r.pairs.begin(),r.pairs.end())!=r.pairs.end())return {ACCOUNTING_ERROR};
     r.culled=r.total-r.pairs.size();return r;
 }
+// GEO-09A: shared computation for full-array and persistent buffer paths.
+// Retain output vector capacity across calls; never publish partial results.
+// Timings are diagnostic wall-clock counters, not a Tracy profile.
+struct GridProfile {int64_t root_us=0,search_us=0,append_us=0,sort_us=0;};
+using Clock=std::chrono::steady_clock;
+static int64_t elapsed_us(Clock::time_point t){
+    return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-t).count();
+}
+static void grid_search(const State& s,uint64_t n,int limit,uint64_t cap,Result& out,GridProfile* profile=nullptr){
+    out.status=COMPLETE;out.total=out.culled=out.checks=out.visits=0;out.pairs.clear();
+    if(profile)*profile={};
+    auto fail=[&](Code status,uint64_t visits=0){
+        out.status=status;out.total=out.culled=out.checks=0;out.visits=visits;out.pairs.clear();
+    };
+    auto t=Clock::now();const auto roots=root_pairs(s,cap);
+    if(profile)profile->root_us=elapsed_us(t);
+    if(roots.status!=COMPLETE){fail(roots.status,roots.visits);return;}
+    out.visits=roots.visits;out.total=roots.total*n*n;out.culled=roots.culled*n*n;
+    for(const auto& p:roots.pairs){
+        if(out.visits>=cap){fail(BUDGET_EXCEEDED,out.visits);return;}
+        const auto& a=s.instances[p.first].world;const auto& b=s.instances[p.second].world;
+        const int remaining=limit-static_cast<int>(out.pairs.size());
+        t=Clock::now();
+        auto r=a.forest->candidates(*b.forest,std::max(1,remaining),cap-out.visits);
+        if(profile)profile->search_us+=elapsed_us(t);
+        out.visits+=r.visits;
+        if(r.status!=COMPLETE){fail(r.status,out.visits);return;}
+        if(r.pairs.size()>static_cast<size_t>(remaining)){fail(BUDGET_EXCEEDED,out.visits);return;}
+        if(r.total!=n*n||r.culled+r.pairs.size()!=r.total){fail(ACCOUNTING_ERROR);return;}
+        out.culled+=r.culled;out.checks+=r.checks;
+        t=Clock::now();
+        for(const auto& q:r.pairs)out.pairs.emplace_back(static_cast<int>(p.first*n+q.first),static_cast<int>(p.second*n+q.second));
+        if(profile)profile->append_us+=elapsed_us(t);
+    }
+    t=Clock::now();
+    std::sort(out.pairs.begin(),out.pairs.end());
+    if(out.culled+out.pairs.size()!=out.total||std::adjacent_find(out.pairs.begin(),out.pairs.end())!=out.pairs.end())fail(ACCOUNTING_ERROR);
+    if(profile)profile->sort_us=elapsed_us(t);
+}
 static PackedFloat64Array encode_result(const Result& r){
     PackedFloat64Array out;if(out.resize(6+2*r.pairs.size())!=OK)return {};
     double* d=out.ptrw();
@@ -320,6 +359,14 @@ class ApexCcdBridge : public RefCounted {
     std::optional<bridge_mixed::State> mixed;
     std::optional<bridge_world::State> world_cache;
     std::optional<bridge_fleet::State> fleet;
+    Result grid_buffer{INVALID};
+    bridge_fleet::GridProfile grid_profile{};
+    int64_t grid_token=0,grid_serial=0;
+    void invalidate_grid_buffer(){
+        grid_token=0;grid_buffer.status=INVALID;grid_buffer.total=grid_buffer.culled=grid_buffer.checks=grid_buffer.visits=0;
+        grid_buffer.pairs.clear();grid_profile={};
+    }
+
     int64_t generation=0;
     bool can_advance() const {return generation<std::numeric_limits<int64_t>::max();}
     bool valid_index(double x) const {
@@ -347,6 +394,11 @@ protected:
         ClassDB::bind_method(D_METHOD("shared_mixed_contract_version"),&ApexCcdBridge::shared_mixed_contract_version);
         ClassDB::bind_method(D_METHOD("fleet_contract_version"),&ApexCcdBridge::fleet_contract_version);
         ClassDB::bind_method(D_METHOD("grid_contract_version"),&ApexCcdBridge::grid_contract_version);
+        ClassDB::bind_method(D_METHOD("grid_buffer_contract_version"),&ApexCcdBridge::grid_buffer_contract_version);
+        ClassDB::bind_method(D_METHOD("grid_buffer_begin","epoch","pair_limit","visit_limit"),&ApexCcdBridge::grid_buffer_begin);
+        ClassDB::bind_method(D_METHOD("grid_buffer_page","epoch","token","offset","count"),&ApexCcdBridge::grid_buffer_page);
+        ClassDB::bind_method(D_METHOD("grid_buffer_profile","epoch","token"),&ApexCcdBridge::grid_buffer_profile);
+        ClassDB::bind_method(D_METHOD("grid_buffer_release","epoch","token"),&ApexCcdBridge::grid_buffer_release);
         ClassDB::bind_method(D_METHOD("grid_vehicle_pairs","epoch","visit_limit"),&ApexCcdBridge::grid_vehicle_pairs);
         ClassDB::bind_method(D_METHOD("grid_triangle_candidates","epoch","pair_limit","visit_limit"),&ApexCcdBridge::grid_triangle_candidates);
         ClassDB::bind_method(D_METHOD("configure_fleet","epoch","counts","instances","local_rows","world_rows"),&ApexCcdBridge::configure_fleet);
@@ -392,6 +444,7 @@ public:
         mixed.reset();
         world_cache.reset();
         fleet.reset();
+        invalidate_grid_buffer();
         return ++generation;
     }
     bool clear_geometry(int64_t epoch) {
@@ -401,6 +454,7 @@ public:
         mixed.reset();
         world_cache.reset();
         fleet.reset();
+        invalidate_grid_buffer();
         ++generation;
         return true;
     }
@@ -584,28 +638,54 @@ public:
     // Any failure suppresses the ENTIRE candidate list, never partial data.
     PackedFloat64Array grid_triangle_candidates(int64_t epoch,int64_t pair_limit,int64_t visit_limit) const {
         if(epoch!=generation||!fleet||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits)return {};
-        const auto roots=bridge_fleet::root_pairs(*fleet,static_cast<uint64_t>(visit_limit));
-        if(roots.status!=::COMPLETE)return bridge_fleet::encode_result(roots);
-        Result out{::COMPLETE};out.visits=roots.visits;
-        const uint64_t n=geometry.size();out.total=roots.total*n*n;out.culled=roots.culled*n*n;
-        for(const auto& p:roots.pairs){
-            if(out.visits>=static_cast<uint64_t>(visit_limit))
-                return bridge_fleet::encode_result(Result{::BUDGET_EXCEEDED,0,0,0,out.visits});
-            const auto& a=fleet->instances[p.first].world;const auto& b=fleet->instances[p.second].world;
-            const int remaining=static_cast<int>(pair_limit-out.pairs.size());
-            auto r=a.forest->candidates(*b.forest,std::max(1,remaining),static_cast<uint64_t>(visit_limit)-out.visits);
-            out.visits+=r.visits;
-            if(r.status!=::COMPLETE)return bridge_fleet::encode_result(Result{r.status,0,0,0,out.visits});
-            if(r.pairs.size()>static_cast<size_t>(remaining))
-                return bridge_fleet::encode_result(Result{::BUDGET_EXCEEDED,0,0,0,out.visits});
-            if(r.total!=n*n||r.culled+r.pairs.size()!=r.total)return bridge_fleet::encode_result(Result{::ACCOUNTING_ERROR});
-            out.culled+=r.culled;out.checks+=r.checks;
-            for(const auto& q:r.pairs)out.pairs.emplace_back(static_cast<int>(p.first*n+q.first),static_cast<int>(p.second*n+q.second));
-        }
-        std::sort(out.pairs.begin(),out.pairs.end());
-        if(out.culled+out.pairs.size()!=out.total||std::adjacent_find(out.pairs.begin(),out.pairs.end())!=out.pairs.end())
-            return bridge_fleet::encode_result(Result{::ACCOUNTING_ERROR});
+        Result out{INVALID};
+        bridge_fleet::grid_search(*fleet,geometry.size(),static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit),out);
         return bridge_fleet::encode_result(out);
+    }
+    int64_t grid_buffer_contract_version() const {return 1;}
+    // Header: existing six fields plus a positive opaque token on COMPLETE.
+    // Valid attempts revoke the prior token, including budget exhaustion.
+    // Malformed arguments leave an existing token untouched. A zero-pair
+    // COMPLETE is distinguished from failure by status and positive token.
+    PackedFloat64Array grid_buffer_begin(int64_t epoch,int64_t pair_limit,int64_t visit_limit){
+        constexpr int64_t max_exact_token=9007199254740991LL;
+        if(epoch!=generation||!fleet||pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits||
+           grid_serial>=max_exact_token||std::fegetround()!=FE_TONEAREST)return {};
+        invalidate_grid_buffer();
+        bridge_fleet::grid_search(*fleet,geometry.size(),static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit),grid_buffer,&grid_profile);
+        PackedFloat64Array out;if(out.resize(7)!=OK){invalidate_grid_buffer();return {};}
+        if(grid_buffer.status==COMPLETE)grid_token=++grid_serial;
+        double* d=out.ptrw();
+        d[0]=static_cast<int>(grid_buffer.status);d[1]=grid_buffer.total;d[2]=grid_buffer.culled;
+        d[3]=grid_buffer.checks;d[4]=grid_buffer.visits;d[5]=grid_buffer.pairs.size();d[6]=grid_token;
+        return out;
+    }
+    // Strict page ranges in pairs, at most 4096 pairs per read.
+    // No implicit truncation; invalid/stale/empty ranges return empty.
+    PackedFloat64Array grid_buffer_page(int64_t epoch,int64_t token,int64_t offset,int64_t count) const {
+        if(epoch!=generation||!fleet||token<=0||token!=grid_token||offset<0||count<1||count>4096)return {};
+        const size_t n=grid_buffer.pairs.size(),o=static_cast<size_t>(offset),k=static_cast<size_t>(count);
+        if(o>n||k>n-o)return {};
+        PackedFloat64Array out;if(out.resize(2*count)!=OK)return {};
+        double* d=out.ptrw();
+        for(size_t i=0;i<k;++i){const auto& p=grid_buffer.pairs[o+i];d[2*i]=p.first;d[2*i+1]=p.second;}
+        return out;
+    }
+    // [root, descendant search, append, sort+accounting microseconds,
+    //  native pair bytes, live payload bytes, reserved vector bytes].
+    // These counters omit Godot transfer/read costs and other allocations.
+    PackedFloat64Array grid_buffer_profile(int64_t epoch,int64_t token) const {
+        if(epoch!=generation||!fleet||token<=0||token!=grid_token)return {};
+        PackedFloat64Array out;if(out.resize(7)!=OK)return {};
+        double* d=out.ptrw();
+        d[0]=grid_profile.root_us;d[1]=grid_profile.search_us;d[2]=grid_profile.append_us;d[3]=grid_profile.sort_us;
+        d[4]=sizeof(::Pair);d[5]=grid_buffer.pairs.size()*sizeof(::Pair);d[6]=grid_buffer.pairs.capacity()*sizeof(::Pair);
+        return out;
+    }
+    // Explicit release revokes token and frees candidate vector capacity.
+    bool grid_buffer_release(int64_t epoch,int64_t token){
+        if(epoch!=generation||!fleet||token<=0||token!=grid_token)return false;
+        invalidate_grid_buffer();std::vector<::Pair>().swap(grid_buffer.pairs);return true;
     }
     int64_t fleet_contract_version() const {return 1;}
     // All instances share the same partition and authored motion types.
@@ -633,7 +713,7 @@ public:
         }
         for(const auto& v:next.instances)next.roots.push_back(bridge_fleet::root(v.world));
         next.top.emplace(next.roots,1);
-        fleet=std::move(next);return true;
+        fleet=std::move(next);invalidate_grid_buffer();return true;
     }
     // [instances, stored triangles, logical triangles, component instances,
     //  bytes per triangle, stored payload bytes, duplicated payload bytes].
@@ -673,15 +753,16 @@ public:
             }
             bridge_world::Side next;
             if(!bridge_world::build(prospective,w,next))return false;
-            if(!bridge_mixed::publish(v.local,staged)){fleet.reset();return false;}
+            if(!bridge_mixed::publish(v.local,staged)){fleet.reset();invalidate_grid_buffer();return false;}
             world_work=static_cast<int64_t>(next.boxes.size());v.world=std::move(next);
         }else{
             bridge_world::Stage ws;
             if(!bridge_world::stage(v.local,v.world,w,ws))return false;
             if(ws.changed)world_work=static_cast<int64_t>(ws.boxes.size());
-            if(!bridge_world::publish(v.world,ws)){fleet.reset();return false;}
+            if(!bridge_world::publish(v.world,ws)){fleet.reset();invalidate_grid_buffer();return false;}
         }
-        if(world_work&&!bridge_fleet::refit_root(*fleet,static_cast<size_t>(instance))){fleet.reset();return false;}
+        if(world_work&&!bridge_fleet::refit_root(*fleet,static_cast<size_t>(instance))){fleet.reset();invalidate_grid_buffer();return false;}
+        if(world_work||!staged.changes.empty())invalidate_grid_buffer();
         v.stats={static_cast<int64_t>(staged.changes.size()),staged.computed,world_work};
         return true;
     }
