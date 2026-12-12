@@ -1,0 +1,1019 @@
+{
+  "tested_sha": "107053f722e7ebb41b25dd940a49ba3a14ab0d89",
+  "run": 48130915629,
+  "job": 147706547464,
+  "artifact": 16199482791,
+  "gal01": {
+    "status": "PASS",
+    "grids": 6,
+    "timed_samples": 1212,
+    "directed": {
+      "status": "PASS",
+      "cases": 192,
+      "exact_enclosure_checks": 10368,
+      "yaw_cases": 64,
+      "degenerate_cases": 38
+    },
+    "pmu": {
+      "status": "NOT_RUN",
+      "returncode": 1,
+      "reason": "PMU unavailable or unsupported; see raw diagnostic"
+    }
+  },
+  "gal02": {
+    "status": "PASS",
+    "scope": "synthetic scalar layout experiment; no SIMD or runtime integration",
+    "directed": {
+      "status": "PASS",
+      "historical_directed": 192,
+      "tail_cases": 7,
+      "candidate_checks": 995
+    },
+    "timed_queries": 3636,
+    "conversion_samples": 1212,
+    "eligible_end_to_end": [],
+    "executable_sha256": "8591bd35a96f9126878c7ff8d3538995cb231f462565f8de3696609fb272996d",
+    "pmu": {
+      "status": "NOT_RUN",
+      "returncode": 1,
+      "reason": "PMU unavailable or unsupported; see raw diagnostic"
+    },
+    "original_meshes": "NOT_RUN"
+  },
+  "summary": {
+    "status": "PASS",
+    "scope": "native binary64 SIMD with scalar fallback; synthetic swept AABB only",
+    "directed": {
+      "status": "PASS",
+      "historical": 192,
+      "tail": 13,
+      "mixed": 256,
+      "comparisons": 2766,
+      "auto_backend": 4,
+      "supported": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "timed_queries": 3636,
+    "eligible": [],
+    "unsupported": {},
+    "executable_sha256": "f70a0398ff229df286f5c9e8d7d16e021bb563a8732f8ff03ed234f1541c1ce7",
+    "pmu": {
+      "status": "NOT_RUN",
+      "returncode": 1,
+      "reason": "PMU unavailable or unsupported; see raw diagnostic"
+    },
+    "highway": "NOT_RUN",
+    "arm_neon": "NOT_RUN",
+    "original_meshes": "NOT_RUN"
+  },
+  "grids": [
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 2,
+        "triangles": 57856,
+        "components": 196,
+        "degenerate": 576,
+        "input_hash": "9588493656364397476",
+        "output_hash": "564778422089296772"
+      },
+      "arms": {
+        "original_aos": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 1323395,
+            "p95_ns": 1346739,
+            "p99_ns": 1427022,
+            "min_ns": 1301558,
+            "max_ns": 1833768,
+            "median_absolute_deviation_ns": 9694,
+            "triangles_per_s": 43717862.01398675
+          },
+          "memory": {
+            "vehicles": 2,
+            "arm": 0,
+            "peak_rss_kib": 18768,
+            "new_calls": 3,
+            "new_bytes": 2777136
+          },
+          "median_speedup": 1,
+          "speedup_vs_hoisted": 0.5719569742971675,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "scalar_hoisted": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 756925,
+            "p95_ns": 784131,
+            "p99_ns": 852277,
+            "min_ns": 728922,
+            "max_ns": 966999,
+            "median_absolute_deviation_ns": 6487,
+            "triangles_per_s": 76435578.16164085
+          },
+          "memory": {
+            "vehicles": 2,
+            "arm": 1,
+            "peak_rss_kib": 18768,
+            "new_calls": 3,
+            "new_bytes": 2777136
+          },
+          "median_speedup": 1.7483832612213892,
+          "speedup_vs_hoisted": 1,
+          "p95_ratio": 0.5822442210406025,
+          "p99_ratio": 0.5972416683134528,
+          "rss_ratio": 1
+        },
+        "sse2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 1120852,
+            "p95_ns": 1146377,
+            "p99_ns": 1170799,
+            "min_ns": 1115418,
+            "max_ns": 1435328,
+            "median_absolute_deviation_ns": 2608,
+            "triangles_per_s": 51617876.40116625
+          },
+          "memory": {
+            "vehicles": 2,
+            "arm": 2,
+            "peak_rss_kib": 18768,
+            "new_calls": 3,
+            "new_bytes": 2777136
+          },
+          "median_speedup": 1.1807044997912302,
+          "speedup_vs_hoisted": 0.6753121732396427,
+          "p95_ratio": 0.8512243278021948,
+          "p99_ratio": 0.8204491591580227,
+          "rss_ratio": 1
+        },
+        "avx2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 876129,
+            "p95_ns": 889057,
+            "p99_ns": 910456,
+            "min_ns": 852586,
+            "max_ns": 948983,
+            "median_absolute_deviation_ns": 1587,
+            "triangles_per_s": 66035937.63018916
+          },
+          "memory": {
+            "vehicles": 2,
+            "arm": 3,
+            "peak_rss_kib": 18768,
+            "new_calls": 3,
+            "new_bytes": 2777136
+          },
+          "median_speedup": 1.5105024488402963,
+          "speedup_vs_hoisted": 0.863942410307158,
+          "p95_ratio": 0.6601553827430556,
+          "p99_ratio": 0.6380111869333479,
+          "rss_ratio": 1
+        },
+        "avx512f": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 883746,
+            "p95_ns": 899197,
+            "p99_ns": 925797,
+            "min_ns": 860852,
+            "max_ns": 934287,
+            "median_absolute_deviation_ns": 1466,
+            "triangles_per_s": 65466774.389926516
+          },
+          "memory": {
+            "vehicles": 2,
+            "arm": 4,
+            "peak_rss_kib": 18768,
+            "new_calls": 3,
+            "new_bytes": 2777136
+          },
+          "median_speedup": 1.4974834398118917,
+          "speedup_vs_hoisted": 0.8564960972949242,
+          "p95_ratio": 0.6676846812931088,
+          "p99_ratio": 0.6487615467736306,
+          "rss_ratio": 1
+        },
+        "auto": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 883729,
+            "p95_ns": 904879,
+            "p99_ns": 914377,
+            "min_ns": 859630,
+            "max_ns": 929671,
+            "median_absolute_deviation_ns": 1088,
+            "triangles_per_s": 65468033.75242863
+          },
+          "memory": {
+            "vehicles": 2,
+            "arm": 5,
+            "peak_rss_kib": 18768,
+            "new_calls": 3,
+            "new_bytes": 2777136
+          },
+          "median_speedup": 1.4975122464013289,
+          "speedup_vs_hoisted": 0.8565125734246585,
+          "p95_ratio": 0.6719037616048841,
+          "p99_ratio": 0.6407588670672211,
+          "rss_ratio": 1
+        }
+      }
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 8,
+        "triangles": 231424,
+        "components": 784,
+        "degenerate": 2304,
+        "input_hash": "10106282447262627068",
+        "output_hash": "11757910115496094967"
+      },
+      "arms": {
+        "original_aos": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 5904808,
+            "p95_ns": 5953874,
+            "p99_ns": 6001798,
+            "min_ns": 5857239,
+            "max_ns": 8046565,
+            "median_absolute_deviation_ns": 17915,
+            "triangles_per_s": 39192468.239441484
+          },
+          "memory": {
+            "vehicles": 8,
+            "arm": 0,
+            "peak_rss_kib": 41744,
+            "new_calls": 9,
+            "new_bytes": 11108544
+          },
+          "median_speedup": 1,
+          "speedup_vs_hoisted": 0.5501769066835026,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "scalar_hoisted": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 3248689,
+            "p95_ns": 3278845,
+            "p99_ns": 3292198,
+            "min_ns": 3200149,
+            "max_ns": 3295397,
+            "median_absolute_deviation_ns": 12748,
+            "triangles_per_s": 71236120.17032102
+          },
+          "memory": {
+            "vehicles": 8,
+            "arm": 1,
+            "peak_rss_kib": 41756,
+            "new_calls": 9,
+            "new_bytes": 11108544
+          },
+          "median_speedup": 1.8175971907437123,
+          "speedup_vs_hoisted": 1,
+          "p95_ratio": 0.550707824854876,
+          "p99_ratio": 0.5485352889250854,
+          "rss_ratio": 1.000287466462246
+        },
+        "sse2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 4572329,
+            "p95_ns": 4604001,
+            "p99_ns": 4681839,
+            "min_ns": 4541107,
+            "max_ns": 4721508,
+            "median_absolute_deviation_ns": 11638,
+            "triangles_per_s": 50614030.617656775
+          },
+          "memory": {
+            "vehicles": 8,
+            "arm": 2,
+            "peak_rss_kib": 41636,
+            "new_calls": 9,
+            "new_bytes": 11108544
+          },
+          "median_speedup": 1.2914223801480602,
+          "speedup_vs_hoisted": 0.7105107703317062,
+          "p95_ratio": 0.7732782050812631,
+          "p99_ratio": 0.7800727382027852,
+          "rss_ratio": 0.9974128018397853
+        },
+        "avx2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 3503739,
+            "p95_ns": 3524183,
+            "p99_ns": 3544628,
+            "min_ns": 3482825,
+            "max_ns": 3551907,
+            "median_absolute_deviation_ns": 10835,
+            "triangles_per_s": 66050581.96401045
+          },
+          "memory": {
+            "vehicles": 8,
+            "arm": 3,
+            "peak_rss_kib": 41756,
+            "new_calls": 9,
+            "new_bytes": 11108544
+          },
+          "median_speedup": 1.6852876312990208,
+          "speedup_vs_hoisted": 0.9272063358600626,
+          "p95_ratio": 0.5919142729590852,
+          "p99_ratio": 0.5905943518925495,
+          "rss_ratio": 1.000287466462246
+        },
+        "avx512f": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 3552731,
+            "p95_ns": 3571896,
+            "p99_ns": 3586447,
+            "min_ns": 3519648,
+            "max_ns": 3589233,
+            "median_absolute_deviation_ns": 11861,
+            "triangles_per_s": 65139747.42247584
+          },
+          "memory": {
+            "vehicles": 8,
+            "arm": 4,
+            "peak_rss_kib": 41640,
+            "new_calls": 9,
+            "new_bytes": 11108544
+          },
+          "median_speedup": 1.662047590994083,
+          "speedup_vs_hoisted": 0.9144202023738921,
+          "p95_ratio": 0.5999280468481529,
+          "p99_ratio": 0.597562097224865,
+          "rss_ratio": 0.9975086239938674
+        },
+        "auto": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 3553186,
+            "p95_ns": 3577268,
+            "p99_ns": 3588159,
+            "min_ns": 3520522,
+            "max_ns": 3594964,
+            "median_absolute_deviation_ns": 12461,
+            "triangles_per_s": 65131406.01139372
+          },
+          "memory": {
+            "vehicles": 8,
+            "arm": 5,
+            "peak_rss_kib": 41756,
+            "new_calls": 9,
+            "new_bytes": 11108544
+          },
+          "median_speedup": 1.6618347590022025,
+          "speedup_vs_hoisted": 0.914303107126956,
+          "p95_ratio": 0.6008303165300442,
+          "p99_ratio": 0.5978473450789247,
+          "rss_ratio": 1.000287466462246
+        }
+      }
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 16,
+        "triangles": 462848,
+        "components": 1568,
+        "degenerate": 4608,
+        "input_hash": "3698486417402371203",
+        "output_hash": "16162964342428006466"
+      },
+      "arms": {
+        "original_aos": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 11996484,
+            "p95_ns": 12619096,
+            "p99_ns": 12972840,
+            "min_ns": 11767637,
+            "max_ns": 16237782,
+            "median_absolute_deviation_ns": 105702,
+            "triangles_per_s": 38581971.184223644
+          },
+          "memory": {
+            "vehicles": 16,
+            "arm": 0,
+            "peak_rss_kib": 79900,
+            "new_calls": 17,
+            "new_bytes": 22217088
+          },
+          "median_speedup": 1,
+          "speedup_vs_hoisted": 0.5545359790418593,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "scalar_hoisted": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 6652482,
+            "p95_ns": 6878730,
+            "p99_ns": 7034913,
+            "min_ns": 6538153,
+            "max_ns": 7671433,
+            "median_absolute_deviation_ns": 46599,
+            "triangles_per_s": 69575235.2279946
+          },
+          "memory": {
+            "vehicles": 16,
+            "arm": 1,
+            "peak_rss_kib": 79900,
+            "new_calls": 17,
+            "new_bytes": 22217088
+          },
+          "median_speedup": 1.803309501626611,
+          "speedup_vs_hoisted": 1,
+          "p95_ratio": 0.5451048157490838,
+          "p99_ratio": 0.5422801021210467,
+          "rss_ratio": 1
+        },
+        "sse2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 9151196,
+            "p95_ns": 9207887,
+            "p99_ns": 9253880,
+            "min_ns": 9117588,
+            "max_ns": 9318878,
+            "median_absolute_deviation_ns": 12657,
+            "triangles_per_s": 50577869.82160583
+          },
+          "memory": {
+            "vehicles": 16,
+            "arm": 2,
+            "peak_rss_kib": 79892,
+            "new_calls": 17,
+            "new_bytes": 22217088
+          },
+          "median_speedup": 1.3109197967129105,
+          "speedup_vs_hoisted": 0.7269521929155489,
+          "p95_ratio": 0.7296788137597178,
+          "p99_ratio": 0.7133272282707565,
+          "rss_ratio": 0.9998998748435545
+        },
+        "avx2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 7031259,
+            "p95_ns": 7075709,
+            "p99_ns": 7226418,
+            "min_ns": 7005913,
+            "max_ns": 7292774,
+            "median_absolute_deviation_ns": 9857,
+            "triangles_per_s": 65827186.85231194
+          },
+          "memory": {
+            "vehicles": 16,
+            "arm": 3,
+            "peak_rss_kib": 79900,
+            "new_calls": 17,
+            "new_bytes": 22217088
+          },
+          "median_speedup": 1.7061644294428637,
+          "speedup_vs_hoisted": 0.9461295622874936,
+          "p95_ratio": 0.5607144125062524,
+          "p99_ratio": 0.5570420971814961,
+          "rss_ratio": 1
+        },
+        "avx512f": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 7104762,
+            "p95_ns": 7154069,
+            "p99_ns": 7173491,
+            "min_ns": 7083618,
+            "max_ns": 7180946,
+            "median_absolute_deviation_ns": 8026,
+            "triangles_per_s": 65146165.34656615
+          },
+          "memory": {
+            "vehicles": 16,
+            "arm": 4,
+            "peak_rss_kib": 79900,
+            "new_calls": 17,
+            "new_bytes": 22217088
+          },
+          "median_speedup": 1.6885131409046497,
+          "speedup_vs_hoisted": 0.9363412877166047,
+          "p95_ratio": 0.5669240490760986,
+          "p99_ratio": 0.5529622657798909,
+          "rss_ratio": 1
+        },
+        "auto": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 7108307,
+            "p95_ns": 7155240,
+            "p99_ns": 7207804,
+            "min_ns": 7083908,
+            "max_ns": 7215879,
+            "median_absolute_deviation_ns": 11800,
+            "triangles_per_s": 65113676.1538296
+          },
+          "memory": {
+            "vehicles": 16,
+            "arm": 5,
+            "peak_rss_kib": 79900,
+            "new_calls": 17,
+            "new_bytes": 22217088
+          },
+          "median_speedup": 1.6876710586641799,
+          "speedup_vs_hoisted": 0.935874322816952,
+          "p95_ratio": 0.5670168449467379,
+          "p99_ratio": 0.5556072533076797,
+          "rss_ratio": 1
+        }
+      }
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 24,
+        "triangles": 694272,
+        "components": 2352,
+        "degenerate": 6912,
+        "input_hash": "3629811790964976723",
+        "output_hash": "1638570552154675926"
+      },
+      "arms": {
+        "original_aos": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 20145372,
+            "p95_ns": 21129061,
+            "p99_ns": 21435646,
+            "min_ns": 19079393,
+            "max_ns": 27242570,
+            "median_absolute_deviation_ns": 419384,
+            "triangles_per_s": 34463101.500433944
+          },
+          "memory": {
+            "vehicles": 24,
+            "arm": 0,
+            "peak_rss_kib": 117800,
+            "new_calls": 25,
+            "new_bytes": 33325632
+          },
+          "median_speedup": 1,
+          "speedup_vs_hoisted": 0.5348683062293415,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "scalar_hoisted": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 10775121,
+            "p95_ns": 11251196,
+            "p99_ns": 11422791,
+            "min_ns": 10416242,
+            "max_ns": 11660960,
+            "median_absolute_deviation_ns": 148551,
+            "triangles_per_s": 64432872.72597681
+          },
+          "memory": {
+            "vehicles": 24,
+            "arm": 1,
+            "peak_rss_kib": 117912,
+            "new_calls": 25,
+            "new_bytes": 33325632
+          },
+          "median_speedup": 1.8696190975488813,
+          "speedup_vs_hoisted": 1,
+          "p95_ratio": 0.5324986283110262,
+          "p99_ratio": 0.5328876489190015,
+          "rss_ratio": 1.0009507640067912
+        },
+        "sse2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 13951909,
+            "p95_ns": 14048550,
+            "p99_ns": 14112696,
+            "min_ns": 13828887,
+            "max_ns": 14153013,
+            "median_absolute_deviation_ns": 34687,
+            "triangles_per_s": 49761792.45435159
+          },
+          "memory": {
+            "vehicles": 24,
+            "arm": 2,
+            "peak_rss_kib": 117904,
+            "new_calls": 25,
+            "new_bytes": 33325632
+          },
+          "median_speedup": 1.4439150943430035,
+          "speedup_vs_hoisted": 0.772304420850222,
+          "p95_ratio": 0.6648923016503194,
+          "p99_ratio": 0.6583751196488317,
+          "rss_ratio": 1.0008828522920203
+        },
+        "avx2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 10712273,
+            "p95_ns": 10804152,
+            "p99_ns": 10871000,
+            "min_ns": 10623798,
+            "max_ns": 10947647,
+            "median_absolute_deviation_ns": 39926,
+            "triangles_per_s": 64810894.942651294
+          },
+          "memory": {
+            "vehicles": 24,
+            "arm": 3,
+            "peak_rss_kib": 117916,
+            "new_calls": 25,
+            "new_bytes": 33325632
+          },
+          "median_speedup": 1.8805879947234354,
+          "speedup_vs_hoisted": 1.0058669154529576,
+          "p95_ratio": 0.511340849458478,
+          "p99_ratio": 0.507145900804669,
+          "rss_ratio": 1.0009847198641766
+        },
+        "avx512f": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 10701560,
+            "p95_ns": 10771057,
+            "p99_ns": 10795556,
+            "min_ns": 10658576,
+            "max_ns": 10811788,
+            "median_absolute_deviation_ns": 18285,
+            "triangles_per_s": 64875775.12063662
+          },
+          "memory": {
+            "vehicles": 24,
+            "arm": 4,
+            "peak_rss_kib": 117788,
+            "new_calls": 25,
+            "new_bytes": 33325632
+          },
+          "median_speedup": 1.882470593072412,
+          "speedup_vs_hoisted": 1.0068738576431848,
+          "p95_ratio": 0.509774523344885,
+          "p99_ratio": 0.5036263427750206,
+          "rss_ratio": 0.9998981324278438
+        },
+        "auto": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 10698813,
+            "p95_ns": 10770489,
+            "p99_ns": 10800882,
+            "min_ns": 10645622,
+            "max_ns": 10810572,
+            "median_absolute_deviation_ns": 18479,
+            "triangles_per_s": 64892432.4595635
+          },
+          "memory": {
+            "vehicles": 24,
+            "arm": 5,
+            "peak_rss_kib": 117860,
+            "new_calls": 25,
+            "new_bytes": 33325632
+          },
+          "median_speedup": 1.8829539314314587,
+          "speedup_vs_hoisted": 1.0071323800126237,
+          "p95_ratio": 0.5097476409387053,
+          "p99_ratio": 0.5038748074119156,
+          "rss_ratio": 1.000509337860781
+        }
+      }
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 40,
+        "triangles": 1157120,
+        "components": 3920,
+        "degenerate": 11520,
+        "input_hash": "2954044568632035842",
+        "output_hash": "7098461051252447397"
+      },
+      "arms": {
+        "original_aos": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 36700665,
+            "p95_ns": 37954179,
+            "p99_ns": 38606404,
+            "min_ns": 35508521,
+            "max_ns": 50432927,
+            "median_absolute_deviation_ns": 466102,
+            "triangles_per_s": 31528584.018845435
+          },
+          "memory": {
+            "vehicles": 40,
+            "arm": 0,
+            "peak_rss_kib": 193948,
+            "new_calls": 41,
+            "new_bytes": 55542720
+          },
+          "median_speedup": 1,
+          "speedup_vs_hoisted": 0.5774288831006196,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "scalar_hoisted": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 21192024,
+            "p95_ns": 21702359,
+            "p99_ns": 22128506,
+            "min_ns": 19990643,
+            "max_ns": 22173224,
+            "median_absolute_deviation_ns": 272024,
+            "triangles_per_s": 54601674.66779011
+          },
+          "memory": {
+            "vehicles": 40,
+            "arm": 1,
+            "peak_rss_kib": 193948,
+            "new_calls": 41,
+            "new_bytes": 55542720
+          },
+          "median_speedup": 1.7318149979445097,
+          "speedup_vs_hoisted": 1,
+          "p95_ratio": 0.5718042010604418,
+          "p99_ratio": 0.5731822627147558,
+          "rss_ratio": 1
+        },
+        "sse2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 23808232,
+            "p95_ns": 23894327,
+            "p99_ns": 23930690,
+            "min_ns": 23669300,
+            "max_ns": 23931980,
+            "median_absolute_deviation_ns": 47758,
+            "triangles_per_s": 48601676.93258365
+          },
+          "memory": {
+            "vehicles": 40,
+            "arm": 2,
+            "peak_rss_kib": 193968,
+            "new_calls": 41,
+            "new_bytes": 55542720
+          },
+          "median_speedup": 1.5415115662515386,
+          "speedup_vs_hoisted": 0.8901133019873126,
+          "p95_ratio": 0.6295572089703219,
+          "p99_ratio": 0.6198632226922767,
+          "rss_ratio": 1.0001031204240312
+        },
+        "avx2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 18351195,
+            "p95_ns": 18456710,
+            "p99_ns": 18658679,
+            "min_ns": 18218566,
+            "max_ns": 18681868,
+            "median_absolute_deviation_ns": 36194,
+            "triangles_per_s": 63054204.37197687
+          },
+          "memory": {
+            "vehicles": 40,
+            "arm": 3,
+            "peak_rss_kib": 193948,
+            "new_calls": 41,
+            "new_bytes": 55542720
+          },
+          "median_speedup": 1.999906000671891,
+          "speedup_vs_hoisted": 1.1548034882741969,
+          "p95_ratio": 0.4862892700168801,
+          "p99_ratio": 0.4833052827194162,
+          "rss_ratio": 1
+        },
+        "avx512f": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 18024262,
+            "p95_ns": 18103089,
+            "p99_ns": 18122665,
+            "min_ns": 17967331,
+            "max_ns": 18127586,
+            "median_absolute_deviation_ns": 28660,
+            "triangles_per_s": 64197912.79110346
+          },
+          "memory": {
+            "vehicles": 40,
+            "arm": 4,
+            "peak_rss_kib": 193948,
+            "new_calls": 41,
+            "new_bytes": 55542720
+          },
+          "median_speedup": 2.0361812872005522,
+          "speedup_vs_hoisted": 1.1757498864585967,
+          "p95_ratio": 0.4769722195808794,
+          "p99_ratio": 0.46942121312308704,
+          "rss_ratio": 1
+        },
+        "auto": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 18026402,
+            "p95_ns": 18100489,
+            "p99_ns": 18154493,
+            "min_ns": 17927901,
+            "max_ns": 18345662,
+            "median_absolute_deviation_ns": 24882,
+            "triangles_per_s": 64190291.551248
+          },
+          "memory": {
+            "vehicles": 40,
+            "arm": 5,
+            "peak_rss_kib": 193820,
+            "new_calls": 41,
+            "new_bytes": 55542720
+          },
+          "median_speedup": 2.0359395624262677,
+          "speedup_vs_hoisted": 1.175610307592164,
+          "p95_ratio": 0.47690371592545844,
+          "p99_ratio": 0.47024563593128227,
+          "rss_ratio": 0.9993400292862005
+        }
+      }
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 64,
+        "triangles": 1851392,
+        "components": 6272,
+        "degenerate": 18432,
+        "input_hash": "17101978591234616080",
+        "output_hash": "12958152477468130436"
+      },
+      "arms": {
+        "original_aos": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 56272962,
+            "p95_ns": 58182287,
+            "p99_ns": 58451690,
+            "min_ns": 53418460,
+            "max_ns": 79420921,
+            "median_absolute_deviation_ns": 653471,
+            "triangles_per_s": 32900205.253101837
+          },
+          "memory": {
+            "vehicles": 64,
+            "arm": 0,
+            "peak_rss_kib": 307992,
+            "new_calls": 65,
+            "new_bytes": 88868352
+          },
+          "median_speedup": 1,
+          "speedup_vs_hoisted": 0.6270408868827626,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "scalar_hoisted": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 35285448,
+            "p95_ns": 36233316,
+            "p99_ns": 36823902,
+            "min_ns": 33897871,
+            "max_ns": 37816999,
+            "median_absolute_deviation_ns": 393888,
+            "triangles_per_s": 52468995.150635466
+          },
+          "memory": {
+            "vehicles": 64,
+            "arm": 1,
+            "peak_rss_kib": 308124,
+            "new_calls": 65,
+            "new_bytes": 88868352
+          },
+          "median_speedup": 1.5947923347891175,
+          "speedup_vs_hoisted": 1,
+          "p95_ratio": 0.6227551007061651,
+          "p99_ratio": 0.6299886624321727,
+          "rss_ratio": 1.000428582560586
+        },
+        "sse2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 38367780,
+            "p95_ns": 38532495,
+            "p99_ns": 38740073,
+            "min_ns": 38202160,
+            "max_ns": 38773919,
+            "median_absolute_deviation_ns": 54924,
+            "triangles_per_s": 48253821.30527229
+          },
+          "memory": {
+            "vehicles": 64,
+            "arm": 2,
+            "peak_rss_kib": 308008,
+            "new_calls": 65,
+            "new_bytes": 88868352
+          },
+          "median_speedup": 1.466672348517428,
+          "speedup_vs_hoisted": 0.9196635301807923,
+          "p95_ratio": 0.6622719213495337,
+          "p99_ratio": 0.6627707941378598,
+          "rss_ratio": 1.0000519494012832
+        },
+        "avx2": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 29469751,
+            "p95_ns": 29622250,
+            "p99_ns": 29849119,
+            "min_ns": 29284820,
+            "max_ns": 29941590,
+            "median_absolute_deviation_ns": 43981,
+            "triangles_per_s": 62823469.39409159
+          },
+          "memory": {
+            "vehicles": 64,
+            "arm": 3,
+            "peak_rss_kib": 308124,
+            "new_calls": 65,
+            "new_bytes": 88868352
+          },
+          "median_speedup": 1.9095160322189353,
+          "speedup_vs_hoisted": 1.1973446263594152,
+          "p95_ratio": 0.5091283194144637,
+          "p99_ratio": 0.5106630620945263,
+          "rss_ratio": 1.000428582560586
+        },
+        "avx512f": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 28863140,
+            "p95_ns": 29021176,
+            "p99_ns": 29098388,
+            "min_ns": 28754486,
+            "max_ns": 29753467,
+            "median_absolute_deviation_ns": 36241,
+            "triangles_per_s": 64143818.0322723
+          },
+          "memory": {
+            "vehicles": 64,
+            "arm": 4,
+            "peak_rss_kib": 308124,
+            "new_calls": 65,
+            "new_bytes": 88868352
+          },
+          "median_speedup": 1.9496479593003395,
+          "speedup_vs_hoisted": 1.2225089855088531,
+          "p95_ratio": 0.49879744328372655,
+          "p99_ratio": 0.4978194471366012,
+          "rss_ratio": 1.000428582560586
+        },
+        "auto": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 28864179,
+            "p95_ns": 29122879,
+            "p99_ns": 29360610,
+            "min_ns": 28762254,
+            "max_ns": 29384223,
+            "median_absolute_deviation_ns": 37857,
+            "triangles_per_s": 64141509.100258835
+          },
+          "memory": {
+            "vehicles": 64,
+            "arm": 5,
+            "peak_rss_kib": 308124,
+            "new_calls": 65,
+            "new_bytes": 88868352
+          },
+          "median_speedup": 1.9495777794338096,
+          "speedup_vs_hoisted": 1.2224649798631029,
+          "p95_ratio": 0.5005454495111201,
+          "p99_ratio": 0.5023055791885572,
+          "rss_ratio": 1.000428582560586
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,406 @@
+name: APEX GAL - scientific benchmark infrastructure
+on:
+  push:
+    branches: ['lab/geometry-acceleration']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gal-01-linux:
+    if: github.ref == 'refs/heads/lab/geometry-acceleration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact head and experimental-only change inventory
+        env:
+          BASE: bbc4a3fd19f5ec4702029472a93de9a4f8b24b16
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          mkdir -p ci-results/gal
+          git diff --name-only "$BASE" HEAD > ci-results/gal/changed-files.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          paths=Path("ci-results/gal/changed-files.txt").read_text().splitlines()
+          assert paths and all(x.startswith("tools/labs/geometry_acceleration/") or x==".github/workflows/gal.yml" for x in paths),paths
+          PY
+          git rev-parse HEAD HEAD^{tree} > ci-results/gal/revision.txt
+          git diff --exit-code "$BASE" HEAD -- game tools/native_sat_30651 tools/labs/tight_inclusion AGENTS.md
+          g++ --version > ci-results/gal/compiler.txt
+          cmake --version > ci-results/gal/cmake.txt
+          lscpu > ci-results/gal/lscpu.txt
+          python3 -m py_compile tools/labs/geometry_acceleration/measure.py
+      - name: Download hash-locked official ISPC 1.32.0
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/ispc-v1.32.0-linux.tar.gz"
+          curl --fail --location --retry 2 --max-time 300 'https://github.com/ispc/ispc/releases/download/v1.32.0/ispc-v1.32.0-linux.tar.gz' -o "$pkg"
+          echo "faf266bda2b702d68976ffd26bbd36c1ddba43424cc3c44f25b092cd1aa1f64a  $pkg" | sha256sum -c -
+          sha256sum "$pkg" > ci-results/gal/ispc-archive.sha256
+          mkdir -p "$RUNNER_TEMP/gal-ispc"
+          tar -tzf "$pkg" > ci-results/gal/ispc-archive-inventory.txt
+          tar -xzf "$pkg" -C "$RUNNER_TEMP/gal-ispc"
+          bin=$(find "$RUNNER_TEMP/gal-ispc" -type f -path '*/bin/ispc' -print -quit)
+          test -n "$bin" && test -x "$bin"
+          "$bin" --version | tee ci-results/gal/ispc-version.txt
+          grep -q '1\.32\.0' ci-results/gal/ispc-version.txt
+          sha256sum "$bin" > ci-results/gal/ispc-compiler.sha256
+          find "$RUNNER_TEMP/gal-ispc" -type f \( -iname '*license*' -o -iname '*notice*' \) > ci-results/gal/ispc-notice-inventory.txt
+          echo "GAL_ISPC_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Fetch exact Taskflow and oneTBB source revisions
+        run: |
+          set -euo pipefail
+          for dep in taskflow tbb; do
+            case "$dep" in
+              taskflow) url=https://github.com/taskflow/taskflow.git; rev=130f7952469c01eef8d7b635710bf9a8043f3172 ;;
+              tbb) url=https://github.com/uxlfoundation/oneTBB.git; rev=0c0ff192a2304e114bc9e6557582dfba101360ff ;;
+            esac
+            git init -q "$RUNNER_TEMP/gal-$dep"
+            git -C "$RUNNER_TEMP/gal-$dep" fetch --depth=1 "$url" "$rev"
+            git -C "$RUNNER_TEMP/gal-$dep" checkout --detach FETCH_HEAD
+            test "$(git -C "$RUNNER_TEMP/gal-$dep" rev-parse HEAD)" = "$rev"
+            git -C "$RUNNER_TEMP/gal-$dep" rev-parse HEAD HEAD^{tree} > "ci-results/gal/$dep-revision.txt"
+            git -C "$RUNNER_TEMP/gal-$dep" ls-files | grep -Ei '(^|/)(license|notice|copying)' > "ci-results/gal/$dep-notice-inventory.txt"
+          done
+          cmake -S "$RUNNER_TEMP/gal-tbb" -B "$RUNNER_TEMP/gal-tbb-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DTBB_TEST=OFF -DTBB_EXAMPLES=OFF -DTBBMALLOC_BUILD=OFF -DTBB_STRICT=OFF -DTBB_ENABLE_IPO=OFF -DTBB_DISABLE_HWLOC_AUTOMATIC_SEARCH=ON
+          cmake --build "$RUNNER_TEMP/gal-tbb-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/gal-tbb-build"
+      - name: Fetch exact Tracy source and build headless tools
+        run: |
+          set -euo pipefail
+          rev=5d542dc09f3d9378d005092a4ad446bd405f819a
+          src="$RUNNER_TEMP/gal-tracy"
+          git init -q "$src"
+          git -C "$src" fetch --depth=1 https://github.com/wolfpld/tracy.git "$rev"
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$rev"
+          git -C "$src" rev-parse HEAD HEAD^{tree} > ci-results/gal/tracy-revision.txt
+          git -C "$src" ls-files | grep -Ei '(^|/)(license|notice|copying)' > ci-results/gal/tracy-notice-inventory.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcapstone-dev libfreetype6-dev pkg-config
+          dpkg-query -W libcapstone-dev libfreetype6-dev pkg-config > ci-results/gal/tracy-system-deps.txt
+          for tool in capture csvexport; do
+            cmake -S "$src/$tool" -B "$RUNNER_TEMP/gal-tracy-$tool" -DCMAKE_BUILD_TYPE=Release -DNO_ISA_EXTENSIONS=ON -DNO_PARALLEL_STL=ON -DNO_FILESELECTOR=ON -DDOWNLOAD_CAPSTONE=OFF
+            cmake --build "$RUNNER_TEMP/gal-tracy-$tool" --target "tracy-$tool" --parallel 2
+          done
+      - name: GAL-11 Vulkan software device and compiler inventory
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers glslang-tools spirv-tools
+          dpkg-query -W libvulkan-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers glslang-tools spirv-tools > ci-results/gal/vulkan-deps.txt
+          icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          VK_ICD_FILENAMES="$icd" vulkaninfo --summary > ci-results/gal/vulkaninfo.txt 2>&1
+          glslangValidator --version > ci-results/gal/glslang-version.txt
+          spirv-val --version > ci-results/gal/spirv-version.txt
+      - name: Build strict scalar reference
+        run: |
+          set -euo pipefail
+          cmake -S tools/labs/geometry_acceleration -B "$RUNNER_TEMP/gal-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGAL_ISPC_EXECUTABLE="$GAL_ISPC_BIN" -DGAL_TASKFLOW_DIR="$RUNNER_TEMP/gal-taskflow" -DGAL_TBB_PREFIX="$RUNNER_TEMP/gal-tbb-install" -DGAL_TRACY_DIR="$RUNNER_TEMP/gal-tracy" -DGAL_VULKAN=ON 2>&1 | tee ci-results/gal/configure.log
+          cmake --build "$RUNNER_TEMP/gal-build" --parallel 2 --verbose 2>&1 | tee ci-results/gal/build.log
+          cp "$RUNNER_TEMP/gal-build/compile_commands.json" ci-results/gal/
+          ctest --test-dir "$RUNNER_TEMP/gal-build" --output-on-failure
+      - name: Scientific A/A baseline and independent exact oracle
+        run: |
+          set -euo pipefail
+          timeout 2100s python3 tools/labs/geometry_acceleration/measure.py "$RUNNER_TEMP/gal-build/gal_scalar" ci-results/gal
+      - name: GAL-02 same-run scalar layout comparisons
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_layouts.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_layouts.py "$RUNNER_TEMP/gal-build/gal_layouts" ci-results/gal/layouts
+      - name: GAL-03 exact native SIMD comparisons
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_simd.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_simd.py "$RUNNER_TEMP/gal-build/gal_simd" ci-results/gal/simd
+      - name: GAL-04 ISPC same-run comparisons
+        run: |
+          set -euo pipefail
+          objdump -d "$RUNNER_TEMP/gal-build/gal_ispc_generated.o" > ci-results/gal/ispc-disassembly.txt
+          if grep -Ei '\b(vfmadd|vfmsub|vfnmadd|vfnmsub)' ci-results/gal/ispc-disassembly.txt; then exit 1; fi
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_ispc.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_ispc.py "$RUNNER_TEMP/gal-build/gal_ispc" ci-results/gal/ispc
+      - name: GAL-05 persistent output and dynamic motion
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_memory.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_memory.py "$RUNNER_TEMP/gal-build/gal_memory" ci-results/gal/memory
+      - name: GAL-06 cache hint and alignment comparisons
+        run: |
+          set -euo pipefail
+          objdump -d "$RUNNER_TEMP/gal-build/gal_cache" > ci-results/gal/cache-disassembly.txt
+          for hint in prefetcht0 prefetcht1 prefetchnta; do grep -q "$hint" ci-results/gal/cache-disassembly.txt; done
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_cache.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_cache.py "$RUNNER_TEMP/gal-build/gal_cache" ci-results/gal/cache
+      - name: GAL-07 ThreadSanitizer directed gate
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -pthread -fsanitize=thread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize tools/labs/geometry_acceleration/threads.cpp -o "$RUNNER_TEMP/gal-threads-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 240s "$RUNNER_TEMP/gal-threads-tsan" --directed 2>&1 | tee ci-results/gal/tsan.log
+          grep -q 'GAL_THREADS_DIRECTED {"status":"PASS"' ci-results/gal/tsan.log
+          printf '%s\n' '{"status":"PASS","scope":"directed and partition lifecycle fixtures only"}' > ci-results/gal/tsan.json
+      - name: GAL-07 deterministic multithreading
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_threads.py
+          timeout 1800s python3 tools/labs/geometry_acceleration/compare_threads.py "$RUNNER_TEMP/gal-build/gal_threads" ci-results/gal/threads
+      - name: GAL-08 native ThreadSanitizer directed gate
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -pthread -fsanitize=thread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize tools/labs/geometry_acceleration/scheduler.cpp -o "$RUNNER_TEMP/gal-scheduler-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 240s "$RUNNER_TEMP/gal-scheduler-tsan" --directed 2>&1 | tee ci-results/gal/scheduler-tsan.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gal")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"scheduler-tsan.log").read_text().splitlines() if x.startswith("GAL_SCHED_DIRECTED ")]
+          assert len(rows)==1 and rows[0]["status"]=="PASS" and rows[0]["comparisons"]==493*(len(rows[0]["supported"])-1)
+          (p/"scheduler-tsan.json").write_text(json.dumps(dict(status="PASS",scope="native directed scheduler only",supported=rows[0]["supported"])))
+          PY
+      - name: GAL-08 task scheduling comparisons
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_scheduler.py
+          timeout 2400s python3 tools/labs/geometry_acceleration/compare_scheduler.py "$RUNNER_TEMP/gal-build/gal_scheduler" ci-results/gal/scheduler
+      - name: GAL-09 native profiling and real Tracy capture
+        run: |
+          set -euo pipefail
+          client="$RUNNER_TEMP/gal-build/gal_profile_tracy"
+          collector="$RUNNER_TEMP/gal-tracy-capture/tracy-capture"
+          export TRACY_ONLY_LOCALHOST=1
+          timeout 180s "$client" --capture > ci-results/gal/tracy-client.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 2
+          timeout 180s "$collector" -a 127.0.0.1 -o ci-results/gal/trace.tracy > ci-results/gal/tracy-capture.log 2>&1
+          wait "$pid"
+          trap - EXIT
+          timeout 180s "$RUNNER_TEMP/gal-tracy-csvexport/tracy-csvexport" ci-results/gal/trace.tracy > ci-results/gal/tracy-zones.csv
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_profile.py
+          timeout 2400s python3 tools/labs/geometry_acceleration/compare_profile.py "$RUNNER_TEMP/gal-build/gal_profile" ci-results/gal/profile
+      - name: GAL-10 spatial directed sanitizer gate
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize tools/labs/geometry_acceleration/spatial.cpp -o "$RUNNER_TEMP/gal-spatial-san"
+          ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 240s "$RUNNER_TEMP/gal-spatial-san" --directed 2>&1 | tee ci-results/gal/spatial-sanitizer.log
+          grep -q 'GAL_SPATIAL_DIRECTED {"status":"PASS"' ci-results/gal/spatial-sanitizer.log
+          printf '%s\n' '{"status":"PASS","scope":"ASan and UBSan directed fixtures"}' > ci-results/gal/spatial-sanitizer.json
+      - name: GAL-10 exact spatial organization comparisons
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_spatial.py
+          timeout 3600s python3 tools/labs/geometry_acceleration/compare_spatial.py "$RUNNER_TEMP/gal-build/gal_spatial" ci-results/gal/spatial
+      - name: GAL-11 exact Vulkan software compute comparisons
+        run: |
+          set -euo pipefail
+          spv="$RUNNER_TEMP/gal-build/range.spv"
+          spirv-val --target-env vulkan1.1 "$spv"
+          spirv-dis "$spv" > ci-results/gal/range.spvasm
+          grep -q 'OpCapability Float64' ci-results/gal/range.spvasm
+          grep -q 'NoContraction' ci-results/gal/range.spvasm
+          sha256sum "$spv" > ci-results/gal/range.sha256
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_vulkan.py
+          timeout 3000s python3 tools/labs/geometry_acceleration/compare_vulkan.py "$RUNNER_TEMP/gal-build/gal_vulkan" ci-results/gal/vulkan "$spv"
+      - name: GAL-12 directed sanitizer gates
+        run: |
+          set -euo pipefail
+          common=(-std=c++17 -O1 -g -pthread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize)
+          src=tools/labs/geometry_acceleration/large_grid.cpp
+          g++ "${common[@]}" -fsanitize=thread "$src" -o "$RUNNER_TEMP/gal-grid-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 300s "$RUNNER_TEMP/gal-grid-tsan" --directed 2>&1 | tee ci-results/gal/grid-tsan.log
+          grep -q 'GAL_GRID_DIRECTED {"status":"PASS"' ci-results/gal/grid-tsan.log
+          g++ "${common[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all "$src" -o "$RUNNER_TEMP/gal-grid-san"
+          ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 300s "$RUNNER_TEMP/gal-grid-san" --directed 2>&1 | tee ci-results/gal/grid-san.log
+          grep -q 'GAL_GRID_DIRECTED {"status":"PASS"' ci-results/gal/grid-san.log
+          printf '%s\n' '{"status":"PASS","tsan":"PASS","asan_ubsan":"PASS","scope":"directed suite"}' > ci-results/gal/grid-sanitizers.json
+      - name: GAL-12 large synthetic grid scaling
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_grid.py
+          timeout 3600s python3 tools/labs/geometry_acceleration/compare_grid.py "$RUNNER_TEMP/gal-build/gal_large_grid" ci-results/gal/large-grid
+      - name: GAL-13 installed standalone consumer and sanitizer gates
+        run: |
+          set -euo pipefail
+          src=tools/labs/geometry_acceleration
+          cmake -S "$src/library" -B "$RUNNER_TEMP/gal-lib-standalone" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/gal-lib-install"
+          cmake --build "$RUNNER_TEMP/gal-lib-standalone" --parallel 2
+          cmake --install "$RUNNER_TEMP/gal-lib-standalone"
+          cmake -S "$src/library/consumer" -B "$RUNNER_TEMP/gal-lib-consumer" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gal-lib-install"
+          cmake --build "$RUNNER_TEMP/gal-lib-consumer" --parallel 2
+          "$RUNNER_TEMP/gal-lib-consumer/consumer" | tee ci-results/gal/library-consumer.log
+          common=(-std=c++17 -O1 -g -pthread -fno-omit-frame-pointer -ffp-contract=off -fno-fast-math -fno-associative-math -fno-tree-vectorize -fno-tree-slp-vectorize)
+          g++ "${common[@]}" -fsanitize=thread "$src/library_bench.cpp" "$src/library/apex_gal.cpp" -o "$RUNNER_TEMP/gal-lib-tsan"
+          TSAN_OPTIONS='halt_on_error=1:exitcode=66' timeout 300s "$RUNNER_TEMP/gal-lib-tsan" --directed 2>&1 | tee ci-results/gal/library-tsan.log
+          grep -q 'GAL_LIBRARY_DIRECTED {"status":"PASS"' ci-results/gal/library-tsan.log
+          g++ "${common[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all "$src/library_bench.cpp" "$src/library/apex_gal.cpp" -o "$RUNNER_TEMP/gal-lib-san"
+          ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 300s "$RUNNER_TEMP/gal-lib-san" --directed 2>&1 | tee ci-results/gal/library-san.log
+          grep -q 'GAL_LIBRARY_DIRECTED {"status":"PASS"' ci-results/gal/library-san.log
+          printf '%s\n' '{"status":"PASS","tsan":"PASS","asan_ubsan":"PASS"}' > ci-results/gal/library-sanitizers.json
+      - name: GAL-13 public library overhead and parity
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/labs/geometry_acceleration/compare_library.py
+          timeout 3600s python3 tools/labs/geometry_acceleration/compare_library.py "$RUNNER_TEMP/gal-build/gal_library_bench" ci-results/gal/library
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-01-13-evidence
+          path: ci-results/gal/
+          if-no-files-found: error
+          retention-days: 14
+
+  gal-14-platform:
+    if: github.ref == 'refs/heads/lab/geometry-acceleration'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64-gcc
+            runner: ubuntu-24.04
+            cxx: g++
+          - label: linux-x64-clang
+            runner: ubuntu-24.04
+            cxx: clang++
+          - label: linux-arm
+            runner: ubuntu-24.04-arm
+            cxx: g++
+          - label: windows-msvc
+            runner: windows-2022
+            cxx: default
+          - label: macos-arm
+            runner: macos-15
+            cxx: clang++
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Installed library and native qualification executable
+        env:
+          GAL_CXX: ${{ matrix.cxx }}
+          GAL_LABEL: ${{ matrix.label }}
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          src=tools/labs/geometry_acceleration/library
+          mkdir -p ci-results/platform
+          git rev-parse HEAD HEAD^{tree} > ci-results/platform/revision.txt
+          cmake --version > ci-results/platform/cmake.txt
+          args=()
+          if [[ "$GAL_CXX" != default ]]; then args+=("-DCMAKE_CXX_COMPILER=$GAL_CXX"); fi
+          cmake -S "$src" -B gal-port-lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/gal-port-install" "${args[@]}" 2>&1 | tee ci-results/platform/library-config.log
+          cmake --build gal-port-lib --config Release --parallel 2
+          cmake --install gal-port-lib --config Release
+          cmake -S "$src/consumer" -B gal-port-consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/gal-port-install" "${args[@]}"
+          cmake --build gal-port-consumer --config Release --parallel 2
+          cmake -S "$src/qualification" -B gal-port-test -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/gal-port-install" "${args[@]}" 2>&1 | tee ci-results/platform/test-config.log
+          cmake --build gal-port-test --config Release --parallel 2
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            consumer=gal-port-consumer/Release/consumer.exe
+            exe=gal-port-test/Release/gal_portable.exe
+          else
+            consumer=gal-port-consumer/consumer
+            exe=gal-port-test/gal_portable
+          fi
+          "$consumer" | tee ci-results/platform/consumer.log
+          grep -qx 'GAL_LIBRARY_CONSUMER PASS' ci-results/platform/consumer.log
+          python3 "$src/qualification/measure_portable.py" "$exe" ci-results/platform "$GAL_LABEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-platform-${{ matrix.label }}
+          path: ci-results/platform/
+          if-no-files-found: error
+          retention-days: 14
+  gal-14-cross-platform:
+    if: always() && github.ref == 'refs/heads/lab/geometry-acceleration'
+    needs: [gal-01-linux, gal-14-platform]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: gal-platform-*
+          path: cross-platform
+      - name: Mandatory original Linux gates and strict cross-platform comparison
+        env:
+          LINUX_GATE: ${{ needs.gal-01-linux.result }}
+          PLATFORM_GATE: ${{ needs.gal-14-platform.result }}
+        run: |
+          set -euo pipefail
+          test "$LINUX_GATE" = success && test "$PLATFORM_GATE" = success
+          python3 tools/labs/geometry_acceleration/library/qualification/compare_platforms.py cross-platform
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-14-cross-platform
+          path: cross-platform/
+          if-no-files-found: error
+          retention-days: 14
+
+  gal-14-r5-math:
+    if: github.ref == 'refs/heads/lab/geometry-acceleration'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: linux-x64-gcc, runner: ubuntu-24.04, cc: gcc}
+          - {label: linux-x64-clang, runner: ubuntu-24.04, cc: clang}
+          - {label: linux-arm, runner: ubuntu-24.04-arm, cc: gcc}
+          - {label: macos-arm, runner: macos-15, cc: clang}
+          - {label: windows-clang, runner: windows-2022, cc: clang}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Standalone CORE-MATH and MPFR qualification
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results/r5
+          src=tools/labs/geometry_acceleration/library/qualification/r5
+          if [[ "$RUNNER_OS" == Linux && "$(uname -m)" == aarch64 ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev
+          fi
+          python3 -m venv gal-r5-venv
+          if [[ "$RUNNER_OS" == Windows ]]; then py=gal-r5-venv/Scripts/python.exe; else py=gal-r5-venv/bin/python; fi
+          "$py" -m pip install gmpy2==2.2.1 2>&1 | tee ci-results/r5/dependencies.log
+          cmake -S "$src" -B gal-r5-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" 2>&1 | tee ci-results/r5/configure.log
+          cmake --build gal-r5-build --verbose 2>&1 | tee ci-results/r5/build.log
+          lib=$(find gal-r5-build -type f \( -name 'libgal14_trig.so' -o -name 'libgal14_trig.dylib' -o -name 'gal14_trig.dll' -o -name 'libgal14_trig.dll' \) -print -quit)
+          test -n "$lib"
+          "$py" "$src/audit.py" "$lib" | tee ci-results/r5/math.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gal-r5-math-${{ matrix.label }}
+          path: ci-results/r5/
+          if-no-files-found: error
+          retention-days: 14
