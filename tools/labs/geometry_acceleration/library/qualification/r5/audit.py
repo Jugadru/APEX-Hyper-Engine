@@ -19,15 +19,15 @@ for k in range(-128,129):
 for _ in range(20000):
     x=val(rng.getrandbits(64))
     if math.isfinite(x): xs.append(x)
-# R4 diagnostic log is optional for exploration, mandatory for corpus claims.
+# Mandatory frozen R4 Linux GCC angle, cosine, sine words.
 legacy={}
-if len(sys.argv)>2:
-    for line in Path(sys.argv[2]).read_text().splitlines():
-        if line.startswith("GAL_PORTABLE_MATH "):
-            a=list(map(int,line.split()[1:]))
-            legacy[(a[0],a[1])]=(val(a[5]),val(a[6]),val(a[7]))
-    assert len(legacy)>=21
-    xs.extend(x[0] for x in legacy.values())
+for line in (ROOT/"r4_angles.txt").read_text().splitlines():
+    case,angle,cosine,sine=map(int,line.split())
+    assert case not in legacy
+    legacy[case]=(val(angle),val(cosine),val(sine))
+assert set(legacy)=={229,231,262,264,270,278,298,315,385,386,398,407,414,431,433,434,446,449,452,454,458}
+assert len(xs)==20767
+xs.extend(x[0] for x in legacy.values())
 errors=[]; legacy_errors=[]; timings={}
 for name,index in [("sin",2),("cos",1)]:
     fn=getattr(lib,"cr_"+name);fn.argtypes=[ctypes.c_double];fn.restype=ctypes.c_double
