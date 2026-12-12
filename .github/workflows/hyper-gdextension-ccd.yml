@@ -386,7 +386,8 @@ jobs:
           add_library(apex_ccd SHARED "${APEX_BRIDGE}")
           target_compile_features(apex_ccd PRIVATE cxx_std_17)
           target_compile_options(apex_ccd PRIVATE -O3 -ffp-contract=off -fno-fast-math -fno-associative-math)
-          target_link_libraries(apex_ccd PRIVATE godot-cpp)
+          find_package(Threads REQUIRED)
+          target_link_libraries(apex_ccd PRIVATE godot-cpp Threads::Threads)
           set_target_properties(apex_ccd PROPERTIES CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${PROBE}")
           EOF
           build="$RUNNER_TEMP/apex-gde-build"
@@ -956,6 +957,38 @@ jobs:
           assert len(result)==1
           assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,pairs=sum(r["pairs"] for r in rows),pages=sum(r["pages"] for r in rows),capacity_reuse=True,invalid_ranges=10,budget_checks=2,exact_budget=True,empty_complete=True,atomic_reject=True,motion_invalidation=True,reconfigure_invalidation=True,generation_invalidation=True,release=True).items())
           (p/"buffer-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
+          PY
+      - name: Compare deterministic native worker counts and strict shared budgets
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/parallel_replay.gd "$p/parallel_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://parallel_replay.gd 2>&1 | tee ci-results/gde/parallel.log
+          python3 - <<'PY'
+          import json,os,statistics,math
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"parallel.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_PARALLEL_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GRID_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_PARALLEL_CASE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_PARALLEL ")]
+          assert len(rows)==6 and [(r["name"],r["workers"]) for r in rows]==[(n,w) for n in ("clusters","moved") for w in (1,2,4)]
+          for r in rows:
+              ref=next(x for x in oracle["reports"] if x["name"]==r["name"])
+              assert r["pairs"]==ref["triangle_pairs"] and 0<r["visits"]<=2000000 and r["checks"]>0
+              a=sorted(r["samples_us"])
+              assert len(a)==32 and all(isinstance(x,int) and x>=0 for x in a)
+              r["median_us"]=statistics.median(a)
+              r["p95_us"]=a[math.ceil(.95*len(a))-1]
+              r["p99_us"]=a[math.ceil(.99*len(a))-1]
+          for name in ("clusters","moved"):
+              subset=[r for r in rows if r["name"]==name]
+              assert len({(r["pairs"],r["visits"],r["checks"]) for r in subset})==1
+          assert len(result)==1 and all(result[0][k]==v for k,v in dict(status="PASS",cases=2,workers=[1,2,4],repeats=32,candidate_comparisons=106780800,exact_budget_checks=6,budget_failures=54,buffer_isolation=True,empty_complete=True,generation_invalidation=True).items())
+          (p/"parallel-result.json").write_text(json.dumps(dict(summary=result[0],rows=rows,percentile_method="nearest rank, 32 per layout and worker count",scope="serial caller, independent native read-only pair workers"),indent=2)+"\n")
           PY
       - name: Run uninstrumented repeated grid profiling baseline
         run: |
