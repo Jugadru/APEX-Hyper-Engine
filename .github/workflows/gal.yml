@@ -385,12 +385,18 @@ jobs:
           set -euo pipefail
           mkdir -p ci-results/r5
           src=tools/labs/geometry_acceleration/library/qualification/r5
-          python3 -m pip install --user gmpy2==2.2.1
+          if [[ "$RUNNER_OS" == Linux && "$(uname -m)" == aarch64 ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev
+          fi
+          python3 -m venv gal-r5-venv
+          if [[ "$RUNNER_OS" == Windows ]]; then py=gal-r5-venv/Scripts/python.exe; else py=gal-r5-venv/bin/python; fi
+          "$py" -m pip install gmpy2==2.2.1 2>&1 | tee ci-results/r5/dependencies.log
           cmake -S "$src" -B gal-r5-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" 2>&1 | tee ci-results/r5/configure.log
           cmake --build gal-r5-build --verbose 2>&1 | tee ci-results/r5/build.log
           lib=$(find gal-r5-build -type f \( -name 'libgal14_trig.so' -o -name 'libgal14_trig.dylib' -o -name 'gal14_trig.dll' -o -name 'libgal14_trig.dll' \) -print -quit)
           test -n "$lib"
-          python3 "$src/audit.py" "$lib" | tee ci-results/r5/math.json
+          "$py" "$src/audit.py" "$lib" | tee ci-results/r5/math.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
