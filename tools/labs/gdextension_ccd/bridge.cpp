@@ -57,6 +57,8 @@ int main(int argc,char** argv) {
 #else
 #define APEX_PROFILE_ZONE(name) ((void)0)
 #endif
+#include <future>
+#include <thread>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
@@ -363,6 +365,58 @@ static void grid_search(const State& s,uint64_t n,int limit,uint64_t cap,Result&
     }
     if(profile)profile->sort_us=elapsed_us(t);
 }
+// PERF-02A: read-only parallel pair searches. Atomics enforce the actual
+// shared visit and candidate reservation caps, not merely output limits.
+// Successful results have identical scalar accounting and ordered IDs.
+// Failure returns a canonical empty header (visit field zero means not
+// reported on failure), independent of scheduling. No implicit retry.
+static Result grid_parallel_search(const State& s,uint64_t n,int limit,uint64_t cap,int workers){
+    if(workers==1){Result out{INVALID};grid_search(s,n,limit,cap,out);if(out.status!=COMPLETE)return {out.status};return out;}
+    const auto roots=root_pairs(s,cap);
+    if(roots.status!=COMPLETE)return {roots.status};
+    Result out{COMPLETE};out.visits=roots.visits;out.total=roots.total*n*n;out.culled=roots.culled*n*n;
+    if(roots.pairs.empty())return out;
+    if(roots.visits>=cap)return {BUDGET_EXCEEDED};
+    apex_multi::SharedBudget budget(cap-roots.visits,static_cast<uint64_t>(limit));
+    std::vector<Result> results(roots.pairs.size(),Result{INVALID});
+    std::atomic<size_t> cursor{0};
+    auto worker=[&](){
+        if(std::fesetround(FE_TONEAREST)!=0){budget.stopped.store(true);return false;}
+        while(!budget.stopped.load(std::memory_order_relaxed)){
+            const size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
+            if(i>=roots.pairs.size())return true;
+            const auto& p=roots.pairs[i];
+            const auto& a=s.instances[p.first].world;const auto& b=s.instances[p.second].world;
+            results[i]=a.forest->candidates(*b.forest,limit,cap-roots.visits,&budget);
+            if(results[i].status!=COMPLETE){budget.stopped.store(true);return true;}
+        }
+        return true;
+    };
+    // Futures are destroyed/joined before the borrowed state is released,
+    // including exceptions from launch or worker allocation.
+    try {
+        std::vector<std::future<bool>> jobs; jobs.reserve(workers);
+        for(int i=0;i<workers;++i)jobs.emplace_back(std::async(std::launch::async,worker));
+        bool ok=true;
+        for(auto& job:jobs)if(!job.get())ok=false;
+        if(!ok)return {INVALID};
+    }catch(...){return {INVALID};}
+    for(const auto& r:results)if(r.status==ACCOUNTING_ERROR)return {ACCOUNTING_ERROR};
+    if(budget.stopped.load())return {BUDGET_EXCEEDED};
+    out.pairs.reserve(static_cast<size_t>(budget.pairs.load()));
+    for(size_t i=0;i<results.size();++i){
+        const auto& r=results[i];const auto& p=roots.pairs[i];
+        if(r.status!=COMPLETE||r.total!=n*n||r.culled+r.pairs.size()!=r.total)return {ACCOUNTING_ERROR};
+        out.visits+=r.visits;out.culled+=r.culled;out.checks+=r.checks;
+        for(const auto& q:r.pairs)out.pairs.emplace_back(static_cast<int>(p.first*n+q.first),static_cast<int>(p.second*n+q.second));
+    }
+    std::sort(out.pairs.begin(),out.pairs.end());
+    if(out.visits!=roots.visits+budget.visits.load()||out.visits>cap||
+       out.pairs.size()!=budget.pairs.load()||out.pairs.size()>static_cast<size_t>(limit)||
+       out.culled+out.pairs.size()!=out.total||std::adjacent_find(out.pairs.begin(),out.pairs.end())!=out.pairs.end())
+        return {ACCOUNTING_ERROR};
+    return out;
+}
 static PackedFloat64Array encode_result(const Result& r){
         APEX_PROFILE_ZONE("APEX/EncodeFull");
     PackedFloat64Array out;if(out.resize(6+2*r.pairs.size())!=OK)return {};
@@ -413,6 +467,8 @@ protected:
         ClassDB::bind_method(D_METHOD("shared_mixed_contract_version"),&ApexCcdBridge::shared_mixed_contract_version);
         ClassDB::bind_method(D_METHOD("fleet_contract_version"),&ApexCcdBridge::fleet_contract_version);
         ClassDB::bind_method(D_METHOD("grid_contract_version"),&ApexCcdBridge::grid_contract_version);
+        ClassDB::bind_method(D_METHOD("parallel_grid_contract_version"),&ApexCcdBridge::parallel_grid_contract_version);
+        ClassDB::bind_method(D_METHOD("grid_parallel_candidates","epoch","workers","pair_limit","visit_limit"),&ApexCcdBridge::grid_parallel_candidates);
         ClassDB::bind_method(D_METHOD("grid_buffer_contract_version"),&ApexCcdBridge::grid_buffer_contract_version);
         ClassDB::bind_method(D_METHOD("tracy_connected"),&ApexCcdBridge::tracy_connected);
         ClassDB::bind_method(D_METHOD("grid_buffer_begin","epoch","pair_limit","visit_limit"),&ApexCcdBridge::grid_buffer_begin);
@@ -648,6 +704,17 @@ public:
     }
     int64_t mixed_cache_contract_version() const {return 1;}
     int64_t grid_contract_version() const {return 1;}
+    int64_t parallel_grid_contract_version() const {return 1;}
+    // Synchronous caller; only independent pair traversal is parallel.
+    // Do not mutate or access the bridge concurrently from other callers.
+    // Workers=1 retains the serial fallback. No Godot API on workers.
+    PackedFloat64Array grid_parallel_candidates(int64_t epoch,int64_t workers,int64_t pair_limit,int64_t visit_limit) const {
+        if(epoch!=generation||!fleet||(workers!=1&&workers!=2&&workers!=4)||
+           pair_limit<1||pair_limit>1000000||visit_limit<1||visit_limit>max_visits||
+           std::fegetround()!=FE_TONEAREST)return {};
+        return bridge_fleet::encode_result(bridge_fleet::grid_parallel_search(*fleet,geometry.size(),static_cast<int>(pair_limit),static_cast<uint64_t>(visit_limit),static_cast<int>(workers)));
+    }
+
     // Six-field header with vehicle IDs, no self pairs.
     PackedFloat64Array grid_vehicle_pairs(int64_t epoch,int64_t visit_limit) const {
         if(epoch!=generation||!fleet||visit_limit<1||visit_limit>max_visits)return {};
