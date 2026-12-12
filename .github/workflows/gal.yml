@@ -389,7 +389,14 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev
           fi
-          python3 -m venv gal-r5-venv
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            brew install gmp mpfr libmpc python@3.12
+            export CPPFLAGS="-I$(brew --prefix gmp)/include -I$(brew --prefix mpfr)/include -I$(brew --prefix libmpc)/include"
+            export LDFLAGS="-L$(brew --prefix gmp)/lib -L$(brew --prefix mpfr)/lib -L$(brew --prefix libmpc)/lib"
+            "$(brew --prefix python@3.12)/bin/python3.12" -m venv gal-r5-venv
+          else
+            python3 -m venv gal-r5-venv
+          fi
           if [[ "$RUNNER_OS" == Windows ]]; then py=gal-r5-venv/Scripts/python.exe; else py=gal-r5-venv/bin/python; fi
           "$py" -m pip install gmpy2==2.2.1 2>&1 | tee ci-results/r5/dependencies.log
           cmake -S "$src" -B gal-r5-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" 2>&1 | tee ci-results/r5/configure.log
