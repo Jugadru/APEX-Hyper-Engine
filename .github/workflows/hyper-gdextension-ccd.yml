@@ -1,0 +1,1097 @@
+name: Hyper GDExtension - binary64 CCD bridge
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/labs/gdextension_ccd/**'
+      - '.github/workflows/hyper-gdextension-ccd.yml'
+permissions:
+  contents: read
+jobs:
+  bridge-linux:
+    if: github.head_ref == 'hyper/3.0.6.6-ipc-toolkit' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: godotengine/godot-cpp
+          ref: 5ffd70e34d0ab87009a9f0ffa3361bc8f4b09731
+          path: .apex-external/godot-cpp
+          persist-credentials: false
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6
+        with:
+          version: '4.7.2'
+          use-dotnet: false
+      - name: Verify source identities and API
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-results/gde
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          ext="$GITHUB_WORKSPACE/.apex-external/godot-cpp"
+          test "$(git -C "$ext" rev-parse HEAD)" = 5ffd70e34d0ab87009a9f0ffa3361bc8f4b09731
+          test -z "$(git -C "$ext" status --porcelain)"
+          git -C "$ext" rev-parse HEAD HEAD^{tree} > ci-results/gde/godot-cpp-revision.txt
+          cp "$ext/LICENSE.md" ci-results/gde/godot-cpp-LICENSE.md
+          python3 - <<'PY'
+          import json
+          h=json.load(open(".apex-external/godot-cpp/gdextension/extension_api.json"))["header"]
+          assert (h["version_major"],h["version_minor"],h["precision"])==(4,7,"single"),h
+          print(h)
+          PY
+          godot --version | tee ci-results/gde/godot-version.txt
+          grep -q '^4\.7\.2\.stable' ci-results/gde/godot-version.txt
+      - name: Construct isolated Godot fixture and native reference
+        run: |
+          set -euo pipefail
+          export PROBE="$RUNNER_TEMP/apex-gde-project"
+          mkdir -p "$PROBE"
+          python3 - <<'PY'
+          import os, struct, random
+          from pathlib import Path
+          p=Path(os.environ["PROBE"])
+          tri=[0.,0.,0.,2.,0.,0.,0.,0.,2.]
+          z=[0.,0.,0.]
+          rows=[]
+          def row(a,b,c,wa=z,wb=z,d=1.,begin=0.,shape=tri):
+              return tri+shape+[0.,c,0.,0.,b,0.,0.,2*a,0.]+wa+wb+[d,begin]
+          for a,b,c in [(0,-2,1),(0,-1,1),(0,-1,2),(16,-16,3),(4,-4,1),(4,-4,2),(-1,0,1),(-4,0,1)]:
+              for k in (.5,1,2):
+                  rows.append(row(k*a,k*b,k*c))
+          rng=random.Random(3066)
+          for i in range(64):
+              rows.append(row(rng.uniform(-2,2),rng.uniform(-3,3),rng.uniform(.1,3),
+                  [rng.uniform(-1,1) for _ in range(3)],[rng.uniform(-1,1) for _ in range(3)],
+                  d=rng.uniform(.25,1),begin=0.))
+          rows.extend([row(0,0,1,d=-1),row(0,0,1,begin=2),row(0,0,1,shape=[0.]*9),
+                       row(0,0,float("nan")),row(0,0,1,d=0),row(0,0,0)])
+          assert len(rows)==94 and all(len(x)==35 for x in rows)
+          (p/"input.bin").write_bytes(b"".join(struct.pack("<35d",*x) for x in rows))
+          PY
+          g++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -fno-associative-math -DAPEX_BRIDGE_STANDALONE tools/labs/gdextension_ccd/bridge.cpp -o "$RUNNER_TEMP/apex-bridge-reference"
+          timeout 90s "$RUNNER_TEMP/apex-bridge-reference" "$PROBE/input.bin" "$PROBE/reference.bin"
+          cat > "$PROBE/project.godot" <<'EOF'
+          config_version=5
+          [application]
+          config/name="APEX isolated CCD bridge"
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          EOF
+          cat > "$PROBE/apex.gdextension" <<'EOF'
+          [configuration]
+          entry_symbol = "apex_ccd_init"
+          compatibility_minimum = "4.7"
+          [libraries]
+          linux.debug.x86_64 = "res://libapex_ccd.so"
+          linux.release.x86_64 = "res://libapex_ccd.so"
+          EOF
+          cat > "$PROBE/test.gd" <<'EOF'
+          extends SceneTree
+          func fail(message: String) -> void:
+              push_error(message)
+              quit(1)
+          func _initialize() -> void:
+              if not ClassDB.class_exists("ApexCcdBridge"):
+                  fail("native extension not registered")
+                  return
+              var bridge: Object = ClassDB.instantiate("ApexCcdBridge")
+              if bridge == null or bridge.call("contract_version") != 1:
+                  fail("contract")
+                  return
+              var input := FileAccess.get_file_as_bytes("res://input.bin").to_float64_array()
+              var reference := FileAccess.get_file_as_bytes("res://reference.bin").to_float64_array()
+              var values := PackedFloat64Array([1.0 + pow(2.0,-40), 0.5 + pow(2.0,-45), -0.125, 1.0e-100])
+              if bridge.call("binary64_roundtrip",values) != values:
+                  fail("binary64 roundtrip")
+                  return
+              var start := Time.get_ticks_usec()
+              var result: PackedFloat64Array = bridge.call("sweep_batch",input)
+              var elapsed := Time.get_ticks_usec() - start
+              if input.size() != 94*35 or result.size() != 94*5 or reference.size() != result.size():
+                  fail("row accounting")
+                  return
+              for i in range(result.size()):
+                  if result[i] != reference[i]:
+                      fail("field mismatch %d: %s vs %s" % [i,result[i],reference[i]])
+                      return
+              if result[0] != 4 or abs(result[2] - 0.5) > 2e-6 or result[6*5] != 3:
+                  fail("analytic directed checks")
+                  return
+              var oversized := PackedFloat64Array()
+              oversized.resize(4097*35)
+              for malformed in [PackedFloat64Array(),PackedFloat64Array([1.0]),oversized]:
+                  if not bridge.call("sweep_batch",malformed).is_empty():
+                      fail("malformed batch accepted")
+                      return
+              if bridge.call("sweep_batch",input) != result:
+                  fail("repeat determinism")
+                  return
+              if not test_geometry(bridge,input,reference):
+                  fail("persistent geometry contract")
+                  return
+              if not test_forest(bridge):
+                  fail("persistent component BVH contract")
+                  return
+              if not test_cache(bridge):
+                  fail("component motion cache contract")
+                  return
+              print("APEX_GDE_BRIDGE " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"binary64":4,"malformed_batches":3,"repeat":true,"batch_us":elapsed,"scope":"isolated read-only Linux native bridge"}))
+              quit(0)
+          func test_geometry(bridge: Object, input: PackedFloat64Array, reference: PackedFloat64Array) -> bool:
+              if bridge.call("geometry_contract_version") != 1:
+                  return false
+              var triangles := PackedFloat64Array()
+              var indexed := PackedFloat64Array()
+              for i in range(94):
+                  var offset: int = i*35
+                  # Keep both original triangle ordinals per fixture; no welding.
+                  triangles.append_array(input.slice(offset,offset+18))
+                  indexed.append(float(2*i))
+                  indexed.append(float(2*i+1))
+                  indexed.append_array(input.slice(offset+18,offset+35))
+              if triangles.size()!=188*9 or indexed.size()!=94*19:
+                  return false
+              if not bridge.call("sweep_indexed",0,indexed).is_empty():
+                  return false
+              var upload_start := Time.get_ticks_usec()
+              var epoch: int = bridge.call("upload_geometry",triangles)
+              var upload_us := Time.get_ticks_usec()-upload_start
+              if epoch<=0 or bridge.call("geometry_count",epoch)!=188:
+                  return false
+              var original := triangles.duplicate()
+              triangles[0]=123.0
+              var start := Time.get_ticks_usec()
+              var actual: PackedFloat64Array = bridge.call("sweep_indexed",epoch,indexed)
+              var batch_us := Time.get_ticks_usec()-start
+              if actual.size()!=470 or actual!=reference:
+                  return false
+              # Upload rejection is transactional; preserve previous snapshot.
+              var too_many := PackedFloat64Array()
+              too_many.resize(65537*9)
+              var invalid_uploads: Array = [PackedFloat64Array(),PackedFloat64Array([1.0]),too_many]
+              for x in [NAN,INF,-INF]:
+                  var bad := original.duplicate()
+                  bad[0]=x
+                  invalid_uploads.append(bad)
+              for malformed in invalid_uploads:
+                  if bridge.call("upload_geometry",malformed)!=-1:
+                      return false
+                  if bridge.call("geometry_count",epoch)!=188:
+                      return false
+              # Bad ordinal in the last row must invalidate the entire batch.
+              var invalid_indices: Array = [-1.0,188.0,0.5,NAN,INF,-INF,1.0e100]
+              for x in invalid_indices:
+                  var bad := indexed.duplicate()
+                  bad[bad.size()-18]=x
+                  if not bridge.call("sweep_indexed",epoch,bad).is_empty():
+                      return false
+              var oversized := PackedFloat64Array()
+              oversized.resize(4097*19)
+              for malformed in [PackedFloat64Array(),PackedFloat64Array([1.0]),oversized]:
+                  if not bridge.call("sweep_indexed",epoch,malformed).is_empty():
+                      return false
+              if bridge.call("sweep_indexed",epoch,indexed)!=reference:
+                  return false
+              # Replacing a snapshot invalidates its generation, even with same data.
+              var next: int = bridge.call("upload_geometry",original)
+              if next<=epoch or bridge.call("geometry_count",epoch)!=-1:
+                  return false
+              if not bridge.call("sweep_indexed",epoch,indexed).is_empty() or bridge.call("clear_geometry",epoch):
+                  return false
+              if bridge.call("sweep_indexed",next,indexed)!=reference:
+                  return false
+              var other: Object = ClassDB.instantiate("ApexCcdBridge")
+              if other==null or not other.call("sweep_indexed",next,indexed).is_empty():
+                  return false
+              var other_epoch: int = other.call("upload_geometry",original.slice(0,9))
+              if other_epoch<=0 or other.call("geometry_count",other_epoch)!=1 or bridge.call("geometry_count",next)!=188:
+                  return false
+              if not bridge.call("clear_geometry",next) or bridge.call("clear_geometry",next):
+                  return false
+              if bridge.call("geometry_count",next)!=-1 or not bridge.call("sweep_indexed",next,indexed).is_empty():
+                  return false
+              if other.call("geometry_count",other_epoch)!=1:
+                  return false
+              var final_epoch: int = bridge.call("upload_geometry",original)
+              if final_epoch<=next or bridge.call("sweep_indexed",final_epoch,indexed)!=reference:
+                  return false
+              if not bridge.call("clear_geometry",final_epoch):
+                  return false
+              print("APEX_GEO_PERSIST " + JSON.stringify({"status":"PASS","rows":94,"fields":470,"triangles":188,"invalid_uploads":6,"invalid_indices":7,"malformed_batches":3,"snapshot_lifecycle":true,"instance_isolation":true,"repeat":true,"stateless_bytes":94*35*8,"indexed_bytes":94*19*8,"upload_bytes":188*9*8,"upload_us":upload_us,"batch_us":batch_us}))
+              return true
+          func forest_ok(result: PackedFloat64Array, pairs: PackedFloat64Array, changed: int, reused: int, top: int) -> bool:
+              return result.size()==9+pairs.size() and result[0]==3 and result[1]==16 and result[2]+result[8]==16 and result[5]==changed and result[6]==reused and result[7]==top and result[8]*2==pairs.size() and result.slice(9)==pairs
+          func test_forest(bridge: Object) -> bool:
+              if bridge.call("forest_contract_version")!=1:
+                  return false
+              var coords := PackedFloat64Array()
+              for x in [0.0,3.0,6.0,12.0,0.0,4.0,8.0,12.0]:
+                  coords.append_array(PackedFloat64Array([x,0,0,x+1,0,0,x,0,1]))
+              var epoch: int=bridge.call("upload_geometry",coords)
+              var counts := PackedFloat64Array([2,2])
+              var a := PackedFloat64Array()
+              a.resize(26)
+              var b := a.duplicate()
+              if not bridge.call("forest_candidates",epoch,a,b,100,1000).is_empty():
+                  return false
+              if not bridge.call("configure_forest",epoch,counts,counts):
+                  return false
+              var initial := PackedFloat64Array([0,4,1,5,3,7])
+              var moved := PackedFloat64Array([1,4,2,5,3,7])
+              var first: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100,1000)
+              if not forest_ok(first,initial,0,4,0):
+                  return false
+              b[0]=2.0
+              var second: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100,1000)
+              if not forest_ok(second,moved,1,3,1):
+                  return false
+              var repeated: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100,1000)
+              if not forest_ok(repeated,moved,0,4,0):
+                  return false
+              # Bad configuration or motion must preserve the previous hierarchy.
+              for invalid in [PackedFloat64Array(),PackedFloat64Array([0,4]),PackedFloat64Array([1,1]),PackedFloat64Array([1.5,2.5]),PackedFloat64Array([NAN,4]),PackedFloat64Array([9])]:
+                  if bridge.call("configure_forest",epoch,invalid,counts):
+                      return false
+              for value in [NAN,INF,1.0e100]:
+                  var bad := b.duplicate()
+                  bad[0]=value
+                  if not bridge.call("forest_candidates",epoch,a,bad,100,1000).is_empty():
+                      return false
+              var bad_duration := b.duplicate()
+              bad_duration[12]=-1.0
+              if not bridge.call("forest_candidates",epoch,a,bad_duration,100,1000).is_empty():
+                  return false
+              if not bridge.call("forest_candidates",epoch,a,b.slice(0,25),100,1000).is_empty():
+                  return false
+              if not forest_ok(bridge.call("forest_candidates",epoch,a,b,100,1000),moved,0,4,0):
+                  return false
+              # No partial candidate list on budget exhaustion.
+              for budget in [[1,1000],[100,1]]:
+                  var limited: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,budget[0],budget[1])
+                  if limited.size()!=9 or limited[0]!=2 or limited[1]!=0 or limited[8]!=0:
+                      return false
+              # Motion across the interval, independently known swept overlap.
+              b[0]=0.0
+              b[3]=2.0
+              b[12]=1.0
+              var swept_pairs := PackedFloat64Array([0,4,1,4,1,5,2,5,3,7])
+              if not forest_ok(bridge.call("forest_candidates",epoch,a,b,100,1000),swept_pairs,1,3,1):
+                  return false
+              # Restore static scene and check exact ordinals again.
+              b[3]=0.0
+              b[12]=0.0
+              if not forest_ok(bridge.call("forest_candidates",epoch,a,b,100,1000),initial,1,3,1):
+                  return false
+              var next: int=bridge.call("upload_geometry",coords)
+              if next<=epoch or not bridge.call("forest_candidates",epoch,a,b,100,1000).is_empty() or not bridge.call("forest_candidates",next,a,b,100,1000).is_empty():
+                  return false
+              if not bridge.call("configure_forest",next,counts,counts):
+                  return false
+              if not forest_ok(bridge.call("forest_candidates",next,a,b,100,1000),initial,0,4,0):
+                  return false
+              if not bridge.call("clear_geometry",next) or not bridge.call("forest_candidates",next,a,b,100,1000).is_empty():
+                  return false
+              print("APEX_GEO_FOREST " + JSON.stringify({"status":"PASS","triangles":8,"components":4,"exact_candidate_states":6,"invalid_configs":6,"invalid_motions":5,"budget_exhaustions":2,"selective_refit":true,"generation_invalidation":true,"scope":"synthetic component broad phase"}))
+              return true
+          func cache_equals(bridge: Object, epoch: int, expected: Array) -> bool:
+              return bridge.call("forest_cache_stats",epoch)==PackedFloat64Array(expected)
+          func test_cache(bridge: Object) -> bool:
+              # 98 components per side, 80 with 295 and 18 with 296 faces:
+              # same aggregate inventory as the original corpus, synthetic.
+              var coords := PackedFloat64Array()
+              var counts := PackedFloat64Array()
+              for side in range(2):
+                  for g in range(98):
+                      var faces: int = 295 if g<80 else 296
+                      if side==0:
+                          counts.append(faces)
+                      for k in range(faces):
+                          var x: float = float(g*60+(k%20)*2)
+                          var z: float = float((k/20)*2)
+                          coords.append_array(PackedFloat64Array([x,0,z,x+0.5,0,z,x,0,z+0.5]))
+              var epoch: int=bridge.call("upload_geometry",coords)
+              if epoch<=0 or bridge.call("geometry_count",epoch)!=57856:
+                  return false
+              if not bridge.call("configure_forest",epoch,counts,counts):
+                  return false
+              if not bridge.call("forest_cache_stats",epoch).is_empty():
+                  return false
+              var a := PackedFloat64Array()
+              a.resize(98*13)
+              var b := a.duplicate()
+              # Identical static copies: each triangle overlaps exactly its twin.
+              var cold_start := Time.get_ticks_usec()
+              var first: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              var cold_us := Time.get_ticks_usec()-cold_start
+              if first.size()!=9+2*28928 or first[0]!=3 or first[1]!=836829184 or first[2]+first[8]!=first[1] or first[8]!=28928:
+                  return false
+              for i in range(28928):
+                  if first[9+2*i]!=i or first[10+2*i]!=28928+i:
+                      return false
+              if not cache_equals(bridge,epoch,[0,196,0,57856]):
+                  return false
+              # Translate the last component clear of all other triangles.
+              b[97*13+1]=10.0
+              var start := Time.get_ticks_usec()
+              var moved: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              var moved_us := Time.get_ticks_usec()-start
+              if moved.size()!=9+2*28632 or moved[0]!=3 or moved[8]!=28632 or moved[2]+moved[8]!=moved[1] or moved[5]!=1 or moved[6]!=195:
+                  return false
+              if moved.slice(9)!=first.slice(9,9+2*28632) or not cache_equals(bridge,epoch,[1,195,296,57560]):
+                  return false
+              var repeated: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              if repeated.slice(9)!=moved.slice(9) or not cache_equals(bridge,epoch,[0,196,0,57856]):
+                  return false
+              # Invalid B input after a changed A must not publish either side.
+              var bad := b.duplicate()
+              bad[0]=NAN
+              a[1]=10.0
+              if not bridge.call("forest_candidates",epoch,a,bad,100000,2000000).is_empty() or not cache_equals(bridge,epoch,[0,196,0,57856]):
+                  return false
+              a[1]=0.0
+              b[97*13+1]=0.0
+              var restored: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              if restored.slice(9)!=first.slice(9) or not cache_equals(bridge,epoch,[1,195,296,57560]):
+                  return false
+              # Cache must not reuse a different duration, even when bounds agree.
+              b[97*13+12]=0.5
+              var timed: PackedFloat64Array=bridge.call("forest_candidates",epoch,a,b,100000,2000000)
+              if timed.slice(9)!=first.slice(9) or not cache_equals(bridge,epoch,[1,195,296,57560]):
+                  return false
+              if not bridge.call("clear_geometry",epoch) or not bridge.call("forest_cache_stats",epoch).is_empty():
+                  return false
+              print("APEX_GEO_CACHE " + JSON.stringify({"status":"PASS","triangles":57856,"components":196,"static_pairs":28928,"moved_pairs":28632,"computed_triangles_one_change":296,"reused_triangles_one_change":57560,"computed_triangles_repeat":0,"atomic_reject":true,"duration_key":true,"invalidation":true,"initial_query_us":cold_us,"moved_query_us":moved_us,"scope":"synthetic full-inventory scale"}))
+              return true
+          EOF
+          cp "$PROBE/input.bin" "$PROBE/reference.bin" ci-results/gde/
+      - name: Build native GDExtension using pinned godot-cpp
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/apex-gde-build-source"
+          mkdir -p "$src"
+          printf '%s\n' '{"enabled_classes":["RefCounted","OS"]}' > "$src/profile.json"
+          cat > "$src/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(ApexCcdBridge LANGUAGES CXX)
+          set(GODOTCPP_TARGET template_debug CACHE STRING "" FORCE)
+          set(GODOTCPP_PRECISION single CACHE STRING "" FORCE)
+          set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/profile.json" CACHE PATH "" FORCE)
+          add_subdirectory("${GODOT_CPP}" godot-cpp)
+          add_library(apex_ccd SHARED "${APEX_BRIDGE}")
+          target_compile_features(apex_ccd PRIVATE cxx_std_17)
+          target_compile_options(apex_ccd PRIVATE -O3 -ffp-contract=off -fno-fast-math -fno-associative-math)
+          find_package(Threads REQUIRED)
+          target_link_libraries(apex_ccd PRIVATE godot-cpp Threads::Threads)
+          set_target_properties(apex_ccd PROPERTIES CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY "${PROBE}")
+          EOF
+          build="$RUNNER_TEMP/apex-gde-build"
+          timeout 180s cmake -G Ninja -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            -DGODOT_CPP="$GITHUB_WORKSPACE/.apex-external/godot-cpp" \
+            -DAPEX_BRIDGE="$GITHUB_WORKSPACE/tools/labs/gdextension_ccd/bridge.cpp" \
+            -DPROBE="$RUNNER_TEMP/apex-gde-project" > ci-results/gde/configure.log 2>&1 || { tail -100 ci-results/gde/configure.log; exit 1; }
+          timeout 600s cmake --build "$build" --target apex_ccd --parallel 2 > ci-results/gde/build.log 2>&1 || { tail -100 ci-results/gde/build.log; exit 1; }
+          test -f "$RUNNER_TEMP/apex-gde-project/libapex_ccd.so"
+      - name: Load actual Godot and verify binary64 batch
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/apex-gde-project"
+          mkdir -p "$p/.godot"
+          printf '%s\n' 'res://apex.gdextension' > "$p/.godot/extension_list.cfg"
+          timeout 90s godot --headless --path "$p" --script res://test.gd 2>&1 | tee ci-results/gde/run.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GDE_BRIDGE ")]
+          assert len(rows)==1 and all(rows[0][k]==v for k,v in dict(status="PASS",rows=94,fields=470,binary64=4,malformed_batches=3,repeat=True).items())
+          (p/"result.json").write_text(json.dumps(rows[0],indent=2)+"\n")
+          geo=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_PERSIST ")]
+          assert len(geo)==1 and all(geo[0][k]==v for k,v in dict(status="PASS",rows=94,fields=470,triangles=188,invalid_uploads=6,invalid_indices=7,malformed_batches=3,snapshot_lifecycle=True,instance_isolation=True,repeat=True,stateless_bytes=26320,indexed_bytes=14288,upload_bytes=13536).items())
+          (p/"geometry-result.json").write_text(json.dumps(geo[0],indent=2)+"\n")
+          forest=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_FOREST ")]
+          assert len(forest)==1 and all(forest[0][k]==v for k,v in dict(status="PASS",triangles=8,components=4,exact_candidate_states=6,invalid_configs=6,invalid_motions=5,budget_exhaustions=2,selective_refit=True,generation_invalidation=True).items())
+          (p/"forest-result.json").write_text(json.dumps(forest[0],indent=2)+"\n")
+          cache=[json.loads(x.split(" ",1)[1]) for x in (p/"run.log").read_text().splitlines() if x.startswith("APEX_GEO_CACHE ")]
+          assert len(cache)==1 and all(cache[0][k]==v for k,v in dict(status="PASS",triangles=57856,components=196,static_pairs=28928,moved_pairs=28632,computed_triangles_one_change=296,reused_triangles_one_change=57560,computed_triangles_repeat=0,atomic_reject=True,duration_key=True,invalidation=True).items())
+          (p/"cache-result.json").write_text(json.dumps(cache[0],indent=2)+"\n")
+          PY
+      - name: Export original 37 short-window meshes using existing Godot audit
+        run: |
+          set -euo pipefail
+          export XDG_DATA_HOME="$RUNNER_TEMP/apex-gde-original-user"
+          export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
+          export APEX_PREVIEW_CAPTURE_DIR="$RUNNER_TEMP/apex-gde-original-captures"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+          mkdir -p "$XDG_DATA_HOME" "$APEX_COMPONENT_EXPORT_DIR" "$APEX_PREVIEW_CAPTURE_DIR"
+          python3 tools/verify_evolution_inventory.py
+          timeout 300s godot --headless --path game --rendering-method gl_compatibility --editor --import > ci-results/gde/original-import.log 2>&1 || { tail -150 ci-results/gde/original-import.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:' ci-results/gde/original-import.log; then exit 1; fi
+          timeout --kill-after=30s 1500s xvfb-run -a -s "-screen 0 1600x1000x24" godot --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/test_physical_preview30651.gd -- --require-graphical > ci-results/gde/original-export.log 2>&1 || { tail -100 ci-results/gde/original-export.log; exit 1; }
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^FAIL ' ci-results/gde/original-export.log; then exit 1; fi
+          python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          d=Path(os.environ["APEX_COMPONENT_EXPORT_DIR"])
+          expected={(w,i) for w,n in (("dry",19),("wet",18)) for i in range(1,n+1)}
+          logs=(p/"original-export.log").read_text().splitlines()
+          preview=[json.loads(s.split(" ",1)[1]) for s in logs if s.startswith("HYPER30651_PHYSICAL_PREVIEW ")]
+          assert len(preview)==1 and preview[0]["status"]=="PASS" and preview[0]["graphical"] is True and preview[0]["captures"]==6, "graphical audit incomplete"
+          captures=Path(os.environ["APEX_PREVIEW_CAPTURE_DIR"])
+          assert {f.name for f in captures.glob("*.png")}=={f"{w}_{t:03}.png" for w in ("dry","wet") for t in (0,100,200)}, "graphical captures incomplete"
+          files=sorted(d.glob("*.bin"))
+          wanted={f"{w}_{i:02d}.bin" for w,i in expected}
+          actual={f.name for f in files}
+          assert actual==wanted, f"missing={sorted(wanted-actual)} unexpected={sorted(actual-wanted)}"
+          rows=[json.loads(s.split(" ",1)[1]) for s in (p/"original-export.log").read_text().splitlines() if s.startswith("HYPER30651_COMPONENT_EXPORT ")]
+          assert len(rows)==37 and {(r["weather"],r["index"]) for r in rows}==expected
+          assert all(r["parts"]==196 and r["triangles"]==57856 and r["degenerate"]==576 for r in rows)
+          assert sum(r["candidates"] for r in rows)==50954
+          by_key={(r["weather"],r["index"]):r for r in rows}
+          corpus=[]
+          for f in files:
+              w,i=f.stem.split("_");r=by_key[(w,int(i))]
+              assert f.stat().st_size==(19+2*(4+98+28928*15)+1+2*r["candidates"])*8
+              with f.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              corpus.append(dict(name=f.name,bytes=f.stat().st_size,sha256=digest,candidates=r["candidates"]))
+          (p/"original-corpus.json").write_text(json.dumps(corpus,indent=2)+"\n")
+          PY
+      - name: Replay original geometry through actual GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/real_mesh_replay.gd "$p/real_mesh_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://real_mesh_replay.gd 2>&1 | tee ci-results/gde/original-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"original-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_GEO_REAL_FAIL" in x for x in lines)
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GEO_REAL_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GEO_REAL ")]
+          corpus=json.loads((p/"original-corpus.json").read_text())
+          expected={r["name"]:r["candidates"] for r in corpus}
+          assert len(rows)==37 and {f'{r["weather"]}_{r["index"]:02d}.bin':r["candidates"] for r in rows}==expected
+          assert all(r["triangles"]==57856 and r["components"]==196 and r["repeat_reused"]==57856 and r["total"]==836829184 and r["culled"]+r["candidates"]==r["total"] for r in rows)
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=37,total=30962679808,culled=30962628854,candidates=50954,repeat_reused=2140672).items())
+          (p/"original-bridge-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
+      - name: Independent articulated oracle on two original full mesh exports
+        run: |
+          set -euo pipefail
+          export APEX_COMPONENT_EXPORT_DIR="$RUNNER_TEMP/apex-gde-original-exports"
+          export APEX_ARTICULATED_FIXTURE_DIR="$RUNNER_TEMP/apex-gde-articulated"
+          mkdir -p "$APEX_ARTICULATED_FIXTURE_DIR"
+          python3 -m py_compile tools/labs/gdextension_ccd/articulated_oracle.py
+          timeout 600s python3 tools/labs/gdextension_ccd/articulated_oracle.py | tee ci-results/gde/articulated-oracle.log
+          cp "$APEX_ARTICULATED_FIXTURE_DIR/oracle.json" ci-results/gde/articulated-oracle.json
+      - name: Compare articulated candidates and cache against independent oracle
+        run: |
+          set -euo pipefail
+          export APEX_ARTICULATED_FIXTURE_DIR="$RUNNER_TEMP/apex-gde-articulated"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/articulated_replay.gd "$p/articulated_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://articulated_replay.gd 2>&1 | tee ci-results/gde/articulated-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"articulated-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_ARTICULATED_FAIL" in x for x in lines)
+          oracle=json.loads((p/"articulated-oracle.json").read_text())
+          original={r["name"]:r["sha256"] for r in json.loads((p/"original-corpus.json").read_text())}
+          assert oracle["status"]=="PASS" and oracle["cases"]==6 and oracle["sampled_vertices"]==9372672
+          assert len(oracle["reports"])==2 and {r["name"] for r in oracle["reports"]}=={"dry_01","wet_01"}
+          assert all(r["source_sha256"]==original[r["name"]+".bin"] for r in oracle["reports"])
+          expected={(r["name"],x["state"]):x for r in oracle["reports"] for x in r["rows"]}
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_ARTICULATED_BRIDGE_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_ARTICULATED_BRIDGE ")]
+          assert len(rows)==len(expected)==6 and {(r["name"],r["state"]) for r in rows}==set(expected)
+          for r in rows:
+              e=expected[(r["name"],r["state"])]
+              assert all(r[k]==e[k] for k in ("pairs","computed_components","computed_triangles"))
+              assert r["reused_triangles"]+r["computed_triangles"]==57856 and r["repeat_computed"]==0
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=6,pairs=sum(r["pairs"] for r in rows),computed_triangles=sum(r["computed_triangles"] for r in rows),reused_triangles=sum(r["reused_triangles"] for r in rows),repeat_computed=0).items())
+          (p/"articulated-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
+      - name: Audit real joint pivots and affine transformations independently
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_JOINT_REPORT="$GITHUB_WORKSPACE/ci-results/gde/joint-result.json"
+          export XDG_DATA_HOME="$RUNNER_TEMP/apex-joint-audit-user"
+          mkdir -p "$XDG_DATA_HOME"
+          fixture=game/tests/hyper2/apex_joint_provenance_ci.gd
+          test ! -e "$fixture"
+          cp tools/labs/gdextension_ccd/joint_provenance.gd "$fixture"
+          trap 'rm -f "$fixture"' EXIT
+          timeout 90s godot --headless --path game --rendering-method gl_compatibility --script res://tests/hyper2/apex_joint_provenance_ci.gd 2>&1 | tee ci-results/gde/joint-export.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|^APEX_JOINT_FAIL' ci-results/gde/joint-export.log; then exit 1; fi
+          python3 -m py_compile tools/labs/gdextension_ccd/joint_oracle.py
+          timeout 90s python3 tools/labs/gdextension_ccd/joint_oracle.py | tee ci-results/gde/joint-oracle.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"joint-export.log").read_text().splitlines() if x.startswith("APEX_JOINT_EXPORT ")]
+          assert len(rows)==1 and all(rows[0][k]==v for k,v in dict(status="PASS",components=98,triangles=28928,wheel_axes=4,steering_pivots=2,links=8,states=3).items())
+          r=json.loads((p/"joint-result.json").read_text())
+          assert all(r[k]==v for k,v in dict(status="PASS",components=98,triangles=28928,states=3,vertices=260352,wheel_axes=4,links=8).items())
+          assert r["wheel_vertices"]>0 and r["nonrigid_count"]>0
+          assert all(0<=r[k]<=2e-6 for k in ("max_reconstruction_error","max_wheel_error","max_anchor_error"))
+          PY
+      - name: Exact rational oracle for affine-linear swept bounds
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_AFFINE_FIXTURE="$RUNNER_TEMP/apex-affine-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/affine_oracle.py
+          timeout 180s python3 tools/labs/gdextension_ccd/affine_oracle.py | tee ci-results/gde/affine-oracle.log
+      - name: Validate affine bound enclosure through real GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_AFFINE_FIXTURE="$RUNNER_TEMP/apex-affine-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/affine_replay.gd "$p/affine_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://affine_replay.gd 2>&1 | tee ci-results/gde/affine-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"affine-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_AFFINE_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"affine-oracle.log").read_text().splitlines() if x.startswith("APEX_AFFINE_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_AFFINE_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=57856,adversarial_rows=4,rows=57860,fields=347160,exact_interior_checks=520740).items())
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=57860,fields=347160,invalid_ordinals=5,invalid_coefficients=4,invalid_domain=1,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-9
+          (p/"affine-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
+      - name: Exact rational extrema oracle for quadratic affine trajectories
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_QUADRATIC_FIXTURE="$RUNNER_TEMP/apex-quadratic-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/quadratic_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/quadratic_oracle.py | tee ci-results/gde/quadratic-oracle.log
+      - name: Verify conservative quadratic enclosure and subdivision through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_QUADRATIC_FIXTURE="$RUNNER_TEMP/apex-quadratic-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/quadratic_replay.gd "$p/quadratic_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://quadratic_replay.gd 2>&1 | tee ci-results/gde/quadratic-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"quadratic-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_QUADRATIC_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"quadratic-oracle.log").read_text().splitlines() if x.startswith("APEX_QUADRATIC_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_QUADRATIC_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",rows=57862,original_rows=57856,adversarial_rows=6,fields=347172,scalar_polynomials=520758,depth=4).items())
+          assert 0<oracle[0]["interior_extrema"]<=520758
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=57862,fields_per_depth=347172,depths=[0,4],invalid_depths=2,invalid_ordinals=5,invalid_coefficients=4,invalid_domain=1,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True,interior_excursion=True).items())
+          assert 0<bridge[0]["improved_fields"]<=347172
+          assert 0<=bridge[0]["max_refined_excess"]<=bridge[0]["max_coarse_excess"]+1e-9
+          (p/"quadratic-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
+      - name: Independent rational wheel roll envelope and actual model sample comparison
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_WHEEL_FIXTURE="$RUNNER_TEMP/apex-wheel-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/wheel_oracle.py
+          timeout 180s python3 tools/labs/gdextension_ccd/wheel_oracle.py | tee ci-results/gde/wheel-oracle.log
+      - name: Verify conservative continuous nominal wheel roll bounds through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_WHEEL_FIXTURE="$RUNNER_TEMP/apex-wheel-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/wheel_replay.gd "$p/wheel_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://wheel_replay.gd 2>&1 | tee ci-results/gde/wheel-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"wheel-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_WHEEL_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"wheel-oracle.log").read_text().splitlines() if x.startswith("APEX_WHEEL_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_WHEEL_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=10208,adversarial_rows=6,rows=10214,fields=61284,parts=48,axes=4,sampled_vertices=153120).items())
+          assert 0<=oracle[0]["max_sample_error"]<=2e-6
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=10214,fields=61284,invalid_ordinals=5,invalid_coefficients=4,invalid_angles=5,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"wheel-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
+      - name: Independent rational composed body and DRS interval oracle
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_BODY_FIXTURE="$RUNNER_TEMP/apex-body-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/body_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/body_oracle.py | tee ci-results/gde/body-oracle.log
+      - name: Verify composed chassis and DRS enclosure through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_BODY_FIXTURE="$RUNNER_TEMP/apex-body-fixture"
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/body_replay.gd "$p/body_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://body_replay.gd 2>&1 | tee ci-results/gde/body-bridge.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"body-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_BODY_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"body-oracle.log").read_text().splitlines() if x.startswith("APEX_BODY_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_BODY_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          source=json.loads(Path(os.environ["APEX_JOINT_EXPORT"]).read_text())
+          n=sum(x["faces"] for x in source["parts"] if x["kind"] in ("chassis","drs"))
+          links=sum(x["faces"] for x in source["parts"] if x["kind"]=="link")
+          assert n+links+10208==28928 and n>0 and links>0
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=n,link_faces_excluded=links,adversarial_rows=4,rows=n+4,fields=6*(n+4),parts=42,states=5,sampled_vertices=15*n).items())
+          assert 0<=oracle[0]["max_sample_error"]<=2e-6
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=n+4,fields=6*(n+4),invalid_ordinals=5,invalid_coefficients=4,invalid_angles=15,invalid_heave=3,malformed_batches=3,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"body-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
+      - name: Independent rational telescoping link oracle and original sample reconstruction
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_LINK_FIXTURE="$RUNNER_TEMP/apex-link-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/link_oracle.py
+          timeout 120s python3 tools/labs/gdextension_ccd/link_oracle.py | tee ci-results/gde/link-oracle.log
+      - name: Verify continuous anchored telescoping bounds through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_LINK_FIXTURE="$RUNNER_TEMP/apex-link-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/link_replay.gd "$p/link_replay.gd"
+          timeout 90s godot --headless --path "$p" --script res://link_replay.gd 2>&1 | tee ci-results/gde/link-bridge.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"link-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_LINK_FAIL" in x for x in lines)
+          oracle=[json.loads(x.split(" ",1)[1]) for x in (p/"link-oracle.log").read_text().splitlines() if x.startswith("APEX_LINK_ORACLE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_LINK_BRIDGE ")]
+          assert len(oracle)==len(bridge)==1
+          assert all(oracle[0][k]==v for k,v in dict(status="PASS",original_rows=576,adversarial_rows=4,rows=580,fields=3480,links=8,states=5,sampled_vertices=8640,anchor_checks=80).items())
+          assert 0<=oracle[0]["max_sample_error"]<=2e-6 and 0<=oracle[0]["max_anchor_error"]<=2e-6
+          assert all(bridge[0][k]==v for k,v in dict(status="PASS",rows=580,fields=3480,invalid_ordinals=5,invalid_coefficients=4,invalid_heights=5,invalid_angles=10,invalid_heave=3,malformed_batches=3,collapse_rejected=True,atomic_reject=True,repeat=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"link-result.json").write_text(json.dumps(dict(oracle=oracle[0],bridge=bridge[0]),indent=2)+"\n")
+          PY
+      - name: Independent spatial hash reference for full mixed articulated vehicles
+        run: |
+          set -euo pipefail
+          export APEX_JOINT_EXPORT="$RUNNER_TEMP/apex-joint-provenance.json"
+          export APEX_WHEEL_FIXTURE="$RUNNER_TEMP/apex-wheel-fixture"
+          export APEX_BODY_FIXTURE="$RUNNER_TEMP/apex-body-fixture"
+          export APEX_LINK_FIXTURE="$RUNNER_TEMP/apex-link-fixture"
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/mixed_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/mixed_oracle.py | tee ci-results/gde/mixed-oracle.log
+      - name: Verify full mixed articulated candidate lists and budget rejection through GDExtension
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/mixed_replay.gd "$p/mixed_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://mixed_replay.gd 2>&1 | tee ci-results/gde/mixed-bridge.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"mixed-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_MIXED_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_MIXED_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_BRIDGE_CASE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_BRIDGE ")]
+          assert all(oracle[k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,original_inventory=True).items())
+          assert len(rows)==3 and [x["name"] for x in rows]==["separated","side","rear"]
+          assert len(oracle["reports"])==3
+          for a,b in zip(rows,oracle["reports"]):
+              assert a["name"]==b["name"] and a["pairs"]==b["pairs"] and a["culled"]+a["pairs"]==836829184
+              assert sum(b["by_kind"].values())==b["pairs"]
+          assert rows[0]["pairs"]==0 and all(x["pairs"]>1 for x in rows[1:])
+          assert len(bridge)==1 and all(bridge[0][k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,pairs=oracle["pairs"],total=2510487552,culled=2510487552-oracle["pairs"],budget_checks=4,invalid_checks=12,repeat=True,atomic_reject=True,stale_epoch=True).items())
+          (p/"mixed-result.json").write_text(json.dumps(dict(oracle=oracle,bridge=bridge[0],rows=rows),indent=2)+"\n")
+          PY
+      - name: Verify persistent mixed cache against full independent and transient references
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/mixed_cache_replay.gd "$p/mixed_cache_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://mixed_cache_replay.gd 2>&1 | tee ci-results/gde/mixed-cache.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"mixed-cache.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_MIXED_CACHE_FAIL" in x for x in lines)
+          root=Path(os.environ["APEX_MIXED_FIXTURE"])
+          oracle=json.loads((root/"oracle.json").read_text())
+          sel=json.loads((root/"selective-oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_CACHE_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_MIXED_CACHE ")]
+          assert sel["status"]=="PASS" and sel["changed_components"]==3 and sel["link_pairs"]>0
+          assert 0<sel["computed_triangles"]<28928 and sel["computed_triangles"]+sel["reused_triangles"]==57856
+          assert len(rows)==4 and [r["name"] for r in rows]==["separated","side","rear","selective"]
+          for i,r in enumerate(rows):
+              n=0 if i==0 else 28928 if i<3 else sel["computed_triangles"]
+              c=0 if i==0 else 98 if i<3 else 3
+              assert r["computed_components"]==c and r["computed_triangles"]==n and r["reused_triangles"]==57856-n
+              assert r["pairs"]==(oracle["reports"][i]["pairs"] if i<3 else sel["pairs"])
+              assert r["query_us"]>=0 and r["repeat_us"]>=0
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=4,triangles=57856,components=196,pairs=oracle["pairs"]+sel["pairs"],selective_components=3,selective_triangles=sel["computed_triangles"],selective_reused=sel["reused_triangles"],repeat_computed=0,atomic_reject=True,budget_retry=True,generation_invalidation=True).items())
+          assert summary[0]["build_us"]>=0
+          (p/"mixed-cache-result.json").write_text(json.dumps(dict(oracle=sel,summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
+      - name: Independent rational global motion envelope and spatial hash
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/global_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/global_oracle.py | tee ci-results/gde/global-oracle.log
+      - name: Verify global mixed motion enclosure and unchanged local cache
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/global_replay.gd "$p/global_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://global_replay.gd 2>&1 | tee ci-results/gde/global-bridge.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"global-bridge.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_GLOBAL_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GLOBAL_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GLOBAL_BRIDGE_CASE ")]
+          bridge=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GLOBAL_BRIDGE ")]
+          assert all(oracle[k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,fields=1041408,interior_excursion=True).items())
+          assert len(rows)==len(oracle["reports"])==3 and [x["name"] for x in rows]==["separated","lateral","rear"]
+          for a,b in zip(rows,oracle["reports"]):
+              assert a["name"]==b["name"] and a["pairs"]==b["pairs"] and a["culled"]+a["pairs"]==836829184
+              assert b["fields"]==347136 and a["query_us"]>=0
+          assert rows[0]["pairs"]==0 and all(x["pairs"]>1 for x in rows[1:])
+          assert len(bridge)==1 and all(bridge[0][k]==v for k,v in dict(status="PASS",cases=3,triangles=57856,components=196,fields=1041408,pairs=oracle["pairs"],budget_checks=4,invalid_checks=10,repeat=True,local_cache_unchanged=True,interior_excursion=True,stale_epoch=True).items())
+          assert 0<=bridge[0]["max_excess"]<=1e-8
+          (p/"global-result.json").write_text(json.dumps(dict(oracle=oracle,bridge=bridge[0],rows=rows),indent=2)+"\n")
+          PY
+      - name: Verify persistent world hierarchy and local cache invalidation
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/world_cache_replay.gd "$p/world_cache_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://world_cache_replay.gd 2>&1 | tee ci-results/gde/world-cache.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"world-cache.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_WORLD_CACHE_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GLOBAL_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_WORLD_CACHE_CASE ")]
+          summary=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_WORLD_CACHE ")]
+          assert len(rows)==len(oracle["reports"])==3 and [x["name"] for x in rows]==["separated","lateral","rear"]
+          for i,(a,b) in enumerate(zip(rows,oracle["reports"])):
+              assert a["name"]==b["name"] and a["pairs"]==b["pairs"]
+              assert a["transformed_sides"]==i and a["transformed_triangles"]==i*28928 and a["reused_triangles"]==57856-i*28928
+              assert a["query_us"]>=0 and a["repeat_us"]>=0
+          assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=3,components=196,triangles=57856,pairs=oracle["pairs"],repeat_transformed=0,atomic_reject=True,budget_retry=True,local_mutation_invalidation=True,local_reconfigure_invalidation=True,generation_invalidation=True).items())
+          assert summary[0]["build_us"]>=0
+          (p/"world-cache-result.json").write_text(json.dumps(dict(oracle=oracle,summary=summary[0],rows=rows),indent=2)+"\n")
+          PY
+      - name: Verify shared original geometry and independent articulated instance states
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/shared_replay.gd "$p/shared_replay.gd"
+          timeout 180s godot --headless --path "$p" --script res://shared_replay.gd 2>&1 | tee ci-results/gde/shared.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"shared.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_SHARED_FAIL" in x for x in lines)
+          m=Path(os.environ["APEX_MIXED_FIXTURE"])
+          g=Path(os.environ["APEX_GLOBAL_FIXTURE"])
+          local=json.loads((m/"oracle.json").read_text())
+          selective=json.loads((m/"selective-oracle.json").read_text())
+          world=json.loads((g/"oracle.json").read_text())
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_SHARED ")]
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",stored_triangles=28928,logical_triangles=57856,components=196,triangle_bytes=72,stored_payload_bytes=2082816,duplicate_payload_bytes=4165632,local_cases=4,local_pairs=local["pairs"]+selective["pairs"],global_cases=3,global_pairs=world["pairs"],selective_triangles=selective["computed_triangles"],instance_isolation=True,atomic_reject=True,repeat=True,generation_invalidation=True).items())
+          (p/"shared-result.json").write_text(json.dumps(result[0],indent=2)+"\n")
+          PY
+      - name: Independent fleet separation and selective local reference
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          export APEX_FLEET_FIXTURE="$RUNNER_TEMP/apex-fleet-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/fleet_oracle.py
+          timeout 180s python3 tools/labs/gdextension_ccd/fleet_oracle.py | tee ci-results/gde/fleet-oracle.log
+      - name: Verify shared fleet pair parity at 2 8 16 and 24 instances
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GLOBAL_FIXTURE="$RUNNER_TEMP/apex-global-fixture"
+          export APEX_FLEET_FIXTURE="$RUNNER_TEMP/apex-fleet-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/fleet_replay.gd "$p/fleet_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://fleet_replay.gd 2>&1 | tee ci-results/gde/fleet.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"fleet.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_FLEET_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_FLEET_FIXTURE"])/"oracle.json").read_text())
+          glob=json.loads((Path(os.environ["APEX_GLOBAL_FIXTURE"])/"oracle.json").read_text())
+          sel=json.loads((Path(os.environ["APEX_MIXED_FIXTURE"])/"selective-oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_FLEET_SCALE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_FLEET ")]
+          assert oracle["status"]=="PASS" and oracle["scales"]==[2,8,16,24] and oracle["separation_checks"]==1100
+          assert oracle["selective_triangles"]==sel["computed_triangles"] and oracle["rear_local_pairs"]>0 and oracle["selective_pairs"]>0
+          assert [x["instances"] for x in rows]==[2,8,16,24]
+          lateral=next(x["pairs"] for x in glob["reports"] if x["name"]=="lateral")
+          for row in rows:
+              n=row["instances"]
+              assert all(row[k]==v for k,v in dict(stored_triangles=28928,logical_triangles=n*28928,components=n*98,stored_payload_bytes=2082816,duplicated_payload_bytes=n*2082816,pair_checks=n*(n-1)//2,candidates=lateral).items())
+              assert row["build_us"]>=0 and row["query_us"]>=0
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",scales=[2,8,16,24],pair_checks=425,additional_isolation_checks=550,stored_triangles=28928,logical_triangles=694272,components=2352,stored_payload_bytes=2082816,duplicated_payload_bytes=49987584,rear_local_pairs=oracle["rear_local_pairs"],selective_pairs=oracle["selective_pairs"],selective_triangles=oracle["selective_triangles"],repeat_work=0,instance_isolation=True,atomic_reject=True,budget_retry=True,generation_invalidation=True).items())
+          assert result[0]["selective_us"]>=0
+          (p/"fleet-result.json").write_text(json.dumps(dict(oracle=oracle,scales=rows,summary=result[0]),indent=2)+"\n")
+          PY
+      - name: Independent rational multi-cluster grid reference
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          python3 -m py_compile tools/labs/gdextension_ccd/grid_oracle.py
+          timeout 240s python3 tools/labs/gdextension_ccd/grid_oracle.py | tee ci-results/gde/grid-oracle.log
+      - name: Verify fleet TLAS multi-pair candidate parity and shared budgets
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/grid_replay.gd "$p/grid_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://grid_replay.gd 2>&1 | tee ci-results/gde/grid.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"grid.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_GRID_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GRID_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GRID_CASE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_GRID ")]
+          assert all(oracle[k]==v for k,v in dict(status="PASS",instances=24,cases=2,triangles=694272,components=2352,vehicle_pair_checks=552).items())
+          assert len(rows)==len(oracle["reports"])==2 and [r["name"] for r in rows]==["clusters","moved"]
+          for a,b in zip(rows,oracle["reports"]):
+              assert a["name"]==b["name"] and a["vehicle_pairs"]==b["vehicle_pairs"] and a["triangle_pairs"]==b["triangle_pairs"]
+              assert 1<a["vehicle_pairs"]<276 and b["nonempty_pairs"]>1 and b["pair_checks"]==276
+              assert a["total"]==276*28928**2 and a["culled"]+a["triangle_pairs"]==a["total"]
+              assert 0<a["root_visits"]<=a["visits"]<=2000000
+              assert all(a[k]>=0 for k in ("root_us","grid_us","pair_us"))
+          assert rows[1]["vehicle_pairs"]<rows[0]["vehicle_pairs"] and rows[1]["triangle_pairs"]<rows[0]["triangle_pairs"]
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,instances=24,triangles=694272,components=2352,pair_checks=552,vehicle_pairs=sum(r["vehicle_pairs"] for r in rows),triangle_pairs=sum(r["triangle_pairs"] for r in rows),budget_checks=6,repeat=True,root_refit=True,atomic_reject=True,generation_invalidation=True).items())
+          (p/"grid-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
+          PY
+      - name: Verify reusable grid candidate buffer, paged parity and token lifecycle
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/buffer_replay.gd "$p/buffer_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://buffer_replay.gd 2>&1 | tee ci-results/gde/buffer.log
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"buffer.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_BUFFER_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GRID_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_BUFFER_CASE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_BUFFER ")]
+          assert len(rows)==len(oracle["reports"])==2 and [r["name"] for r in rows]==["clusters","moved"]
+          for a,b in zip(rows,oracle["reports"]):
+              n=b["triangle_pairs"]
+              assert a["name"]==b["name"] and a["pairs"]==n and a["pages"]==(n+4095)//4096
+              assert a["payload_bytes"]==8*n and a["full_transfer_bytes"]==16*n and a["page_max_bytes"]==65536
+              assert a["capacity_bytes"]>=a["payload_bytes"]
+              assert all(a[k]>=0 for k in ("root_us","search_us","append_us","sort_us","begin_us","paged_validation_us","full_us"))
+          assert rows[0]["capacity_bytes"]==rows[1]["capacity_bytes"]
+          assert len(result)==1
+          assert all(result[0][k]==v for k,v in dict(status="PASS",cases=2,pairs=sum(r["pairs"] for r in rows),pages=sum(r["pages"] for r in rows),capacity_reuse=True,invalid_ranges=10,budget_checks=2,exact_budget=True,empty_complete=True,atomic_reject=True,motion_invalidation=True,reconfigure_invalidation=True,generation_invalidation=True,release=True).items())
+          (p/"buffer-result.json").write_text(json.dumps(dict(oracle=oracle,rows=rows,summary=result[0]),indent=2)+"\n")
+          PY
+      - name: Compare deterministic native worker counts and strict shared budgets
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/parallel_replay.gd "$p/parallel_replay.gd"
+          timeout 240s godot --headless --path "$p" --script res://parallel_replay.gd 2>&1 | tee ci-results/gde/parallel.log
+          python3 - <<'PY'
+          import json,os,statistics,math
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          lines=(p/"parallel.log").read_text().splitlines()
+          assert not any("SCRIPT ERROR:" in x or "Parse Error:" in x or x.startswith("ERROR:") or "APEX_PARALLEL_FAIL" in x for x in lines)
+          oracle=json.loads((Path(os.environ["APEX_GRID_FIXTURE"])/"oracle.json").read_text())
+          rows=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_PARALLEL_CASE ")]
+          result=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("APEX_PARALLEL ")]
+          assert len(rows)==6 and [(r["name"],r["workers"]) for r in rows]==[(n,w) for n in ("clusters","moved") for w in (1,2,4)]
+          for r in rows:
+              ref=next(x for x in oracle["reports"] if x["name"]==r["name"])
+              assert r["pairs"]==ref["triangle_pairs"] and 0<r["visits"]<=2000000 and r["checks"]>0
+              a=sorted(r["samples_us"])
+              assert len(a)==32 and all(isinstance(x,int) and x>=0 for x in a)
+              r["median_us"]=statistics.median(a)
+              r["p95_us"]=a[math.ceil(.95*len(a))-1]
+              r["p99_us"]=a[math.ceil(.99*len(a))-1]
+          for name in ("clusters","moved"):
+              subset=[r for r in rows if r["name"]==name]
+              assert len({(r["pairs"],r["visits"],r["checks"]) for r in subset})==1
+          assert len(result)==1 and all(result[0][k]==v for k,v in dict(status="PASS",cases=2,workers=[1,2,4],repeats=32,candidate_comparisons=106780800,exact_budget_checks=6,budget_failures=54,buffer_isolation=True,empty_complete=True,generation_invalidation=True).items())
+          (p/"parallel-result.json").write_text(json.dumps(dict(summary=result[0],rows=rows,percentile_method="nearest rank, 32 per layout and worker count",scope="serial caller, independent native read-only pair workers"),indent=2)+"\n")
+          PY
+      - name: Run uninstrumented repeated grid profiling baseline
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          export APEX_TRACE_REQUIRED=0
+          p="$RUNNER_TEMP/apex-gde-project"
+          cp tools/labs/gdextension_ccd/tracy_replay.gd "$p/tracy_replay.gd"
+          timeout 120s godot --headless --path "$p" --script res://tracy_replay.gd 2>&1 | tee ci-results/gde/tracy-baseline.log
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: wolfpld/tracy
+          ref: 5d542dc09f3d9378d005092a4ad446bd405f819a
+          path: .apex-external/tracy
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: capstone-engine/capstone
+          ref: 5cca00533dadfe53181f1de3525f859769f69b65
+          path: .apex-external/capstone
+          persist-credentials: false
+      - name: Build pinned Tracy CLI and isolated instrumented GDExtension
+        run: |
+          set -euo pipefail
+          tracy="$GITHUB_WORKSPACE/.apex-external/tracy"
+          cap="$GITHUB_WORKSPACE/.apex-external/capstone"
+          test "$(git -C "$tracy" rev-parse HEAD)" = 5d542dc09f3d9378d005092a4ad446bd405f819a
+          test "$(git -C "$cap" rev-parse HEAD)" = 5cca00533dadfe53181f1de3525f859769f69b65
+          test -z "$(git -C "$tracy" status --porcelain)"
+          test -z "$(git -C "$cap" status --porcelain)"
+          git -C "$tracy" rev-parse HEAD HEAD^{tree} > ci-results/gde/tracy-revision.txt
+          git -C "$cap" rev-parse HEAD HEAD^{tree} > ci-results/gde/capstone-revision.txt
+          cp "$tracy/LICENSE" ci-results/gde/tracy-LICENSE
+          # R1 stopped here before any CMake log: FreeType development
+          # metadata was not discoverable. Install only the missing build
+          # prerequisites and retain the pinned Tracy/Capstone revisions.
+          if ! pkg-config --exists freetype2; then
+            sudo apt-get update 2>&1 | tee ci-results/gde/tracy-apt-update.log
+            sudo apt-get install -y --no-install-recommends libfreetype6-dev pkg-config 2>&1 | tee ci-results/gde/tracy-apt-install.log
+          fi
+          {
+            pkg-config --print-errors --exists freetype2
+            pkg-config --modversion freetype2
+            pkg-config --cflags --libs freetype2
+            dpkg-query -W -f='${Package} ${Version}\n' libfreetype6-dev pkg-config
+          } 2>&1 | tee ci-results/gde/tracy-freetype-dependency.log
+          for util in capture csvexport; do
+            target="$RUNNER_TEMP/apex-tracy-$util"
+            timeout 180s cmake -G Ninja -S "$tracy/$util" -B "$target" -DCMAKE_BUILD_TYPE=Release \
+              -DNO_ISA_EXTENSIONS=ON -DNO_PARALLEL_STL=ON -DNO_FILESELECTOR=ON \
+              -DCPM_capstone_SOURCE="$cap" > "ci-results/gde/tracy-$util-config.log" 2>&1 || { tail -100 "ci-results/gde/tracy-$util-config.log"; exit 1; }
+            timeout 480s cmake --build "$target" --target "tracy-$util" --parallel 2 > "ci-results/gde/tracy-$util-build.log" 2>&1 || { tail -100 "ci-results/gde/tracy-$util-build.log"; exit 1; }
+            test -x "$target/tracy-$util"
+          done
+          src="$RUNNER_TEMP/apex-gde-build-source"
+          build="$RUNNER_TEMP/apex-gde-build"
+          p="$RUNNER_TEMP/apex-gde-traced-project"
+          cp -a "$RUNNER_TEMP/apex-gde-project" "$p"
+          cat >> "$src/CMakeLists.txt" <<'EOF'
+          set(TRACY_STATIC ON CACHE BOOL "" FORCE)
+          set(TRACY_ENABLE ON CACHE BOOL "" FORCE)
+          set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
+          set(TRACY_ONLY_LOCALHOST ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_BROADCAST ON CACHE BOOL "" FORCE)
+          set(TRACY_ONLY_IPV4 ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CODE_TRANSFER ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CONTEXT_SWITCH ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_SAMPLING ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_SYSTEM_TRACING ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CALLSTACK ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_CRASH_HANDLER ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_FRAME_IMAGE ON CACHE BOOL "" FORCE)
+          set(TRACY_NO_EXIT ON CACHE BOOL "" FORCE)
+          add_subdirectory("${TRACY_ROOT}" tracy)
+          set_target_properties(TracyClient PROPERTIES POSITION_INDEPENDENT_CODE ON)
+          target_link_libraries(apex_ccd PRIVATE Tracy::TracyClient)
+          target_compile_definitions(apex_ccd PRIVATE APEX_TRACY_PROFILE=1)
+          EOF
+          timeout 180s cmake -S "$src" -B "$build" -DTRACY_ROOT="$tracy" -DPROBE="$p" > ci-results/gde/tracy-client-config.log 2>&1 || { tail -100 ci-results/gde/tracy-client-config.log; exit 1; }
+          timeout 480s cmake --build "$build" --target apex_ccd --parallel 2 > ci-results/gde/tracy-client-build.log 2>&1 || { tail -100 ci-results/gde/tracy-client-build.log; exit 1; }
+          test -f "$p/libapex_ccd.so"
+      - name: Capture actual Tracy trace and export per-zone events
+        run: |
+          set -euo pipefail
+          export APEX_MIXED_FIXTURE="$RUNNER_TEMP/apex-mixed-fixture"
+          export APEX_GRID_FIXTURE="$RUNNER_TEMP/apex-grid-fixture"
+          export APEX_TRACE_REQUIRED=1
+          p="$RUNNER_TEMP/apex-gde-traced-project"
+          out="$GITHUB_WORKSPACE/ci-results/gde"
+          timeout --kill-after=10s 150s "$RUNNER_TEMP/apex-tracy-capture/tracy-capture" -a 127.0.0.1 -p 8086 -o "$out/grid.tracy" > "$out/tracy-capture.log" 2>&1 &
+          collector=$!
+          trap 'kill "$collector" 2>/dev/null || true' EXIT
+          timeout --kill-after=10s 120s godot --headless --path "$p" --script res://tracy_replay.gd 2>&1 | tee "$out/tracy-workload.log"
+          wait "$collector"
+          trap - EXIT
+          test -s "$out/grid.tracy"
+          timeout 90s "$RUNNER_TEMP/apex-tracy-csvexport/tracy-csvexport" -u -f APEX/ "$out/grid.tracy" > "$out/tracy-events.csv"
+          python3 tools/labs/gdextension_ccd/tracy_audit.py "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gdextension-ccd-linux
+          path: ci-results/gde/
+          if-no-files-found: error
+          retention-days: 7
