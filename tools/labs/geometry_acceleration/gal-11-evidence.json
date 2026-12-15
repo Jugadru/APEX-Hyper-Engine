@@ -1,0 +1,2041 @@
+{
+  "tested_sha": "15049585a2f9abfe7baa9f4cc02348038502d42e",
+  "run": 48367266101,
+  "job": 148529500045,
+  "artifact": 16322888670,
+  "regressions": [
+    {
+      "status": "PASS",
+      "grids": 6,
+      "timed_samples": 1212,
+      "directed": {
+        "status": "PASS",
+        "cases": 192,
+        "exact_enclosure_checks": 10368,
+        "yaw_cases": 64,
+        "degenerate_cases": 38
+      },
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      }
+    },
+    {
+      "status": "PASS",
+      "scope": "synthetic scalar layout experiment; no SIMD or runtime integration",
+      "directed": {
+        "status": "PASS",
+        "historical_directed": 192,
+        "tail_cases": 7,
+        "candidate_checks": 995
+      },
+      "timed_queries": 3636,
+      "conversion_samples": 1212,
+      "eligible_end_to_end": [],
+      "executable_sha256": "8591bd35a96f9126878c7ff8d3538995cb231f462565f8de3696609fb272996d",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      },
+      "original_meshes": "NOT_RUN"
+    },
+    {
+      "status": "PASS",
+      "scope": "native binary64 SIMD with scalar fallback; synthetic swept AABB only",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "comparisons": 2305,
+        "auto_backend": 3,
+        "supported": [
+          0,
+          1,
+          2,
+          3,
+          5
+        ]
+      },
+      "timed_queries": 3030,
+      "eligible": [],
+      "unsupported": {
+        "avx512f": "NOT_RUN"
+      },
+      "executable_sha256": "f70a0398ff229df286f5c9e8d7d16e021bb563a8732f8ff03ed234f1541c1ce7",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      },
+      "highway": "NOT_RUN",
+      "arm_neon": "NOT_RUN",
+      "original_meshes": "NOT_RUN"
+    },
+    {
+      "status": "PASS",
+      "scope": "ISPC AVX2 synthetic binary64 swept AABB; packing and output conversion included end-to-end",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "comparisons": 2766,
+        "supported": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "timed_queries": 4242,
+      "eligible": [],
+      "executable_sha256": "fd2c0d117f57df5e969dd6032c873e8ef13bde4f8d273c1b2ab8cebd67e8f309",
+      "original_meshes": "NOT_RUN",
+      "cross_platform": "NOT_RUN",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      }
+    },
+    {
+      "status": "PASS",
+      "scope": "persistent output buffers and contiguous arena; dynamic synthetic swept AABB only",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "comparisons": 2766,
+        "supported": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "lifecycle": {
+        "status": "PASS",
+        "motion_updates": 5,
+        "shrink": true,
+        "empty": true,
+        "regrow": true,
+        "invalid_rejections": 4,
+        "release": true,
+        "fixed_shape_allocations": 0
+      },
+      "timed_queries": 4242,
+      "eligible": [],
+      "executable_sha256": "ca66014e4b6f941f5be3cd98073dc5ba7e18a31a0e3a7ef4ed196f3122b18832",
+      "original_meshes": "NOT_RUN",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      },
+      "mimalloc": "NOT_RUN"
+    },
+    {
+      "status": "PASS",
+      "scope": "AVX2 software prefetch and output alignment; dynamic synthetic swept AABB only",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "prefetch_boundary": 14,
+        "comparisons": 3800
+      },
+      "cache_topology": {
+        "index2": {
+          "level": "2",
+          "type": "Unified",
+          "size": "512K",
+          "coherency_line_size": "64",
+          "shared_cpu_list": "0-1"
+        },
+        "index0": {
+          "level": "1",
+          "type": "Data",
+          "size": "32K",
+          "coherency_line_size": "64",
+          "shared_cpu_list": "0-1"
+        },
+        "index3": {
+          "level": "3",
+          "type": "Unified",
+          "size": "32768K",
+          "coherency_line_size": "64",
+          "shared_cpu_list": "0-3"
+        },
+        "index1": {
+          "level": "1",
+          "type": "Instruction",
+          "size": "32K",
+          "coherency_line_size": "64",
+          "shared_cpu_list": "0-1"
+        }
+      },
+      "timed_queries": 5454,
+      "eligible": [],
+      "executable_sha256": "69810e015b583d8bab2f5441fc37582006fadabe7780bf79faec8e023d81c24f",
+      "original_meshes": "NOT_RUN",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      },
+      "cache_miss_attribution": "NOT_RUN"
+    },
+    {
+      "status": "PASS",
+      "scope": "static vehicle partitions and persistent worker threads; synthetic swept AABB",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "partition_epochs": 32,
+        "comparisons": 2766,
+        "cpus": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "supported": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      "tsan": {
+        "status": "PASS",
+        "scope": "directed and partition lifecycle fixtures only"
+      },
+      "logical_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "timed_queries": 4242,
+      "sync_samples": 1818,
+      "eligible": [],
+      "unsupported": {},
+      "executable_sha256": "176b07c905c148b7ea4e28c7ea3a3fe5cc1e883897b45e5c7c291b44ad440843",
+      "original_meshes": "NOT_RUN",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      }
+    },
+    {
+      "status": "PASS",
+      "scope": "native and external task scheduling; two full synthetic swept AABB motion profiles",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "partition_epochs": 32,
+        "comparisons": 5423,
+        "workers": 4,
+        "supported": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ]
+      },
+      "tsan": {
+        "status": "PASS",
+        "scope": "native directed scheduler only",
+        "supported": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "external_tsan": "NOT_RUN",
+      "external_allocation_coverage": "caller_only",
+      "external_promotion": "BLOCKED",
+      "logical_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "timed_queries": 14544,
+      "sync_samples": 9696,
+      "eligible": [],
+      "executable_sha256": "873b56c18efc24dd5881da5beebea0a07f9c82ecf1700b88478ec946e0c262f9",
+      "original_meshes": "NOT_RUN",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      }
+    },
+    {
+      "status": "PASS",
+      "scope": "native task profiling, two synthetic motion profiles, full six-scale paired timing; Tracy capture separate diagnostic",
+      "tracy": {
+        "status": "PASS",
+        "capture_queries": 48,
+        "minimum_job_zones": 11904,
+        "zone_counts": {
+          "GAL query": 66,
+          "GAL job": 16368,
+          "GAL dispatch and barrier": 66,
+          "GAL build descriptors": 66
+        },
+        "trace_bytes": 72708,
+        "trace_sha256": "69760595394bb9c95246ba0cfb78423a6561c4e4edd5323074f8447591b5e26b"
+      },
+      "timed_queries": 7272,
+      "profiled_queries": 3636,
+      "executable_sha256": "bcf21c4e300c699661e299c3623d2242e9e920899964d320c27b339d4b3d8246",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      },
+      "original_meshes": "NOT_RUN",
+      "external_worker_profiling": "NOT_RUN"
+    },
+    {
+      "status": "PASS",
+      "scope": "exact range queries over unchanged synthetic swept boxes; not collision detection",
+      "directed": {
+        "status": "PASS",
+        "historical": 192,
+        "tail": 13,
+        "mixed": 256,
+        "partition_epochs": 32,
+        "spatial_adversarial": 8,
+        "comparisons": 2004
+      },
+      "sanitizer": {
+        "status": "PASS",
+        "scope": "ASan and UBSan directed fixtures"
+      },
+      "timed_queries": 6060,
+      "oracle_rounds": 1212,
+      "oracle_checks": 5399353344,
+      "eligible": [],
+      "executable_sha256": "0ee9809560e66ba7cbbda92392618c291ca4087b552ecc0b753b3474e9ab6adb",
+      "pmu": {
+        "status": "NOT_RUN",
+        "returncode": 1,
+        "reason": "PMU unavailable or unsupported; see raw diagnostic"
+      },
+      "original_meshes": "NOT_RUN",
+      "meshoptimizer": "NOT_RUN"
+    }
+  ],
+  "summary": {
+    "status": "PASS",
+    "scope": "Vulkan CPU software driver binary64 region lookup only",
+    "device": {
+      "name": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "type": 4,
+      "vendor": 65541,
+      "device": 0,
+      "driver": 104865800,
+      "api": 4211006,
+      "float64": true,
+      "timestamp_bits": 64,
+      "allocated_bytes": 2083104,
+      "memory_flags": [
+        15,
+        15,
+        15
+      ]
+    },
+    "directed": {
+      "status": "PASS",
+      "historical": 192,
+      "tail": 13,
+      "mixed": 256,
+      "partition_epochs": 32,
+      "spatial_adversarial": 8,
+      "comparisons": 1002
+    },
+    "timed_queries": 3636,
+    "oracle_checks": 5399353344,
+    "physical_gpu": "NOT_RUN",
+    "discrete_transfer": "NOT_RUN",
+    "gpu_promotion": "BLOCKED",
+    "external_device_memory": "NOT_RUN",
+    "original_meshes": "NOT_RUN",
+    "spirv_sha256": "50b03b7b14323326af9d98ea362ddbfafc85bb7eb028383f4a73124e6040317f",
+    "executable_sha256": "69c2b6c8fbae55c46c0ae9ed936c7c5567b41a07053436c8482f5a4275a37f92",
+    "pmu": {
+      "status": "NOT_RUN",
+      "returncode": 1,
+      "reason": "PMU unavailable or unsupported; see raw diagnostic"
+    }
+  },
+  "grids": [
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 2,
+        "profile": 0,
+        "triangles": 57856,
+        "components": 196,
+        "degenerate": 576,
+        "input_hash": "9588493656364397476",
+        "output_hash": "564778422089296772",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 640917,
+            "p95_ns": 665459,
+            "p99_ns": 678188,
+            "min_ns": 606267,
+            "max_ns": 978816,
+            "median_absolute_deviation_ns": 12995,
+            "triangles_per_s": 90270659.0712994
+          },
+          "memory": {
+            "vehicles": 2,
+            "profile": 0,
+            "arm": 0,
+            "rss_kib": 19196,
+            "host_result_capacity_bytes": 59168,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 3523566,
+            "p95_ns": 3571646,
+            "p99_ns": 3668062,
+            "min_ns": 2543259,
+            "max_ns": 3869229,
+            "median_absolute_deviation_ns": 20439,
+            "triangles_per_s": 16419729.33102431
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.9898083527196189,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 634385,
+            "p95_ns": 682576,
+            "p99_ns": 705178,
+            "min_ns": 591765,
+            "max_ns": 872246,
+            "median_absolute_deviation_ns": 17488,
+            "triangles_per_s": 91200138.71702515
+          },
+          "memory": {
+            "vehicles": 2,
+            "profile": 0,
+            "arm": 1,
+            "rss_kib": 19196,
+            "host_result_capacity_bytes": 59168,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 3522379,
+            "p95_ns": 3610681,
+            "p99_ns": 3680365,
+            "min_ns": 2530617,
+            "max_ns": 3739576,
+            "median_absolute_deviation_ns": 24592,
+            "triangles_per_s": 16425262.585315209
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.0102965864577504,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 1.0257220955761361,
+          "p99_ratio": 1.0397972243684641,
+          "rss_ratio": 1
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 2987317,
+            "p95_ns": 3060554,
+            "p99_ns": 4179582,
+            "min_ns": 2405683,
+            "max_ns": 4575668,
+            "median_absolute_deviation_ns": 51897,
+            "triangles_per_s": 19367211.447596624
+          },
+          "memory": {
+            "vehicles": 2,
+            "profile": 0,
+            "arm": 2,
+            "rss_kib": 128072,
+            "host_result_capacity_bytes": 59168,
+            "vulkan_allocated_bytes": 4166208,
+            "setup_ns": 62739088
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 5868844,
+            "p95_ns": 5961989,
+            "p99_ns": 6533476,
+            "min_ns": 4395477,
+            "max_ns": 7069995,
+            "median_absolute_deviation_ns": 80442,
+            "triangles_per_s": 9858159.460363915
+          },
+          "pack_p50_ns": 118281,
+          "dispatch_p50_ns": 2616088,
+          "read_p50_ns": 254868,
+          "device_timestamp_p50_ns": 2384020,
+          "speedup_vs_serial": 0.21454602909567347,
+          "speedup_vs_best_cpu": 0.21235945164172398,
+          "p95_ratio": 4.599162382656182,
+          "p99_ratio": 6.16286634384566,
+          "rss_ratio": 6.671806626380496
+        }
+      },
+      "oracle_checks": 35060736
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 8,
+        "profile": 0,
+        "triangles": 231424,
+        "components": 784,
+        "degenerate": 2304,
+        "input_hash": "10106282447262627068",
+        "output_hash": "11757910115496094967",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 2611930,
+            "p95_ns": 2842644,
+            "p99_ns": 3022443,
+            "min_ns": 2539193,
+            "max_ns": 3333338,
+            "median_absolute_deviation_ns": 48832,
+            "triangles_per_s": 88602680.7762842
+          },
+          "memory": {
+            "vehicles": 8,
+            "profile": 0,
+            "arm": 0,
+            "rss_kib": 32132,
+            "host_result_capacity_bytes": 258688,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 14063509,
+            "p95_ns": 14302969,
+            "p99_ns": 14877933,
+            "min_ns": 13045170,
+            "max_ns": 15649124,
+            "median_absolute_deviation_ns": 197882,
+            "triangles_per_s": 16455637.067534141
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.9889258134789217,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 2583005,
+            "p95_ns": 2762563,
+            "p99_ns": 2772402,
+            "min_ns": 2335068,
+            "max_ns": 2801807,
+            "median_absolute_deviation_ns": 62828,
+            "triangles_per_s": 89594871.09006758
+          },
+          "memory": {
+            "vehicles": 8,
+            "profile": 0,
+            "arm": 1,
+            "rss_kib": 32076,
+            "host_result_capacity_bytes": 258688,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 13993535,
+            "p95_ns": 14233128,
+            "p99_ns": 14698083,
+            "min_ns": 12940182,
+            "max_ns": 15607496,
+            "median_absolute_deviation_ns": 232148,
+            "triangles_per_s": 16537922.690728255
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.0111981974483208,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.9718286918798134,
+          "p99_ratio": 0.917271888998403,
+          "rss_ratio": 0.9982571890949832
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 9694099,
+            "p95_ns": 13387615,
+            "p99_ns": 13840589,
+            "min_ns": 9222841,
+            "max_ns": 14123131,
+            "median_absolute_deviation_ns": 278324,
+            "triangles_per_s": 23872667.279341795
+          },
+          "memory": {
+            "vehicles": 8,
+            "profile": 0,
+            "arm": 2,
+            "rss_kib": 160840,
+            "host_result_capacity_bytes": 258688,
+            "vulkan_allocated_bytes": 16664832,
+            "setup_ns": 63105267
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 21095233,
+            "p95_ns": 24826530,
+            "p99_ns": 25645493,
+            "min_ns": 19885254,
+            "max_ns": 26088847,
+            "median_absolute_deviation_ns": 711409,
+            "triangles_per_s": 10970440.572995804
+          },
+          "pack_p50_ns": 740114,
+          "dispatch_p50_ns": 7859093,
+          "read_p50_ns": 1062872,
+          "device_timestamp_p50_ns": 7490400,
+          "speedup_vs_serial": 0.2694350449691096,
+          "speedup_vs_best_cpu": 0.2664512710258065,
+          "p95_ratio": 4.709564405532315,
+          "p99_ratio": 4.57927213184831,
+          "rss_ratio": 5.005601892194697
+        }
+      },
+      "oracle_checks": 140242944
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 16,
+        "profile": 0,
+        "triangles": 462848,
+        "components": 1568,
+        "degenerate": 4608,
+        "input_hash": "3698486417402371203",
+        "output_hash": "16162964342428006466",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 5421154,
+            "p95_ns": 5743200,
+            "p99_ns": 5789608,
+            "min_ns": 5213263,
+            "max_ns": 8372429,
+            "median_absolute_deviation_ns": 109667,
+            "triangles_per_s": 85378131.66716902
+          },
+          "memory": {
+            "vehicles": 16,
+            "profile": 0,
+            "arm": 0,
+            "rss_kib": 59952,
+            "host_result_capacity_bytes": 547072,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 27552401,
+            "p95_ns": 28629300,
+            "p99_ns": 28806291,
+            "min_ns": 27191503,
+            "max_ns": 30442281,
+            "median_absolute_deviation_ns": 158157,
+            "triangles_per_s": 16798826.352737825
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.8659385068197657,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 4694386,
+            "p95_ns": 5200067,
+            "p99_ns": 5287423,
+            "min_ns": 4017913,
+            "max_ns": 5987630,
+            "median_absolute_deviation_ns": 168227,
+            "triangles_per_s": 98596067.72855918
+          },
+          "memory": {
+            "vehicles": 16,
+            "profile": 0,
+            "arm": 1,
+            "rss_kib": 60080,
+            "host_result_capacity_bytes": 547072,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 26798573,
+            "p95_ns": 27789759,
+            "p99_ns": 27976851,
+            "min_ns": 26151765,
+            "max_ns": 28299687,
+            "median_absolute_deviation_ns": 225213,
+            "triangles_per_s": 17271367.39706252
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.1548164126256342,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.9054302479453963,
+          "p99_ratio": 0.9132609668910227,
+          "rss_ratio": 1.0021350413664265
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 19525072,
+            "p95_ns": 26246864,
+            "p99_ns": 26386928,
+            "min_ns": 18479674,
+            "max_ns": 26395173,
+            "median_absolute_deviation_ns": 749821,
+            "triangles_per_s": 23705315.913815837
+          },
+          "memory": {
+            "vehicles": 16,
+            "profile": 0,
+            "arm": 2,
+            "rss_kib": 205188,
+            "host_result_capacity_bytes": 547072,
+            "vulkan_allocated_bytes": 33329664,
+            "setup_ns": 63609070
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 41714348,
+            "p95_ns": 48303581,
+            "p99_ns": 49099980,
+            "min_ns": 40399834,
+            "max_ns": 49251165,
+            "median_absolute_deviation_ns": 782814,
+            "triangles_per_s": 11095654.665392349
+          },
+          "pack_p50_ns": 1686896,
+          "dispatch_p50_ns": 15594393,
+          "read_p50_ns": 2141200,
+          "device_timestamp_p50_ns": 15218200,
+          "speedup_vs_serial": 0.27765090955874583,
+          "speedup_vs_best_cpu": 0.24042861404045016,
+          "p95_ratio": 4.570076612341552,
+          "p99_ratio": 4.557636371927081,
+          "rss_ratio": 3.4225380304243394
+        }
+      },
+      "oracle_checks": 280485888
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 24,
+        "profile": 0,
+        "triangles": 694272,
+        "components": 2352,
+        "degenerate": 6912,
+        "input_hash": "3629811790964976723",
+        "output_hash": "1638570552154675926",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 8494402,
+            "p95_ns": 8673480,
+            "p99_ns": 8762136,
+            "min_ns": 8236612,
+            "max_ns": 9180384,
+            "median_absolute_deviation_ns": 89816,
+            "triangles_per_s": 81732887.14143738
+          },
+          "memory": {
+            "vehicles": 24,
+            "profile": 0,
+            "arm": 0,
+            "rss_kib": 87488,
+            "host_result_capacity_bytes": 814464,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 41906637,
+            "p95_ns": 42126620,
+            "p99_ns": 42609883,
+            "min_ns": 40736449,
+            "max_ns": 54759785,
+            "median_absolute_deviation_ns": 96957,
+            "triangles_per_s": 16567113.223616583
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.7240334281330222,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 6150231,
+            "p95_ns": 6767993,
+            "p99_ns": 6984940,
+            "min_ns": 5459634,
+            "max_ns": 7110567,
+            "median_absolute_deviation_ns": 242375,
+            "triangles_per_s": 112885516.00744753
+          },
+          "memory": {
+            "vehicles": 24,
+            "profile": 0,
+            "arm": 1,
+            "rss_kib": 87536,
+            "host_result_capacity_bytes": 814464,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 39536376,
+            "p95_ns": 40258021,
+            "p99_ns": 40530417,
+            "min_ns": 38196615,
+            "max_ns": 51879645,
+            "median_absolute_deviation_ns": 326433,
+            "triangles_per_s": 17560334.81672675
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.3811516998304616,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.7803088264456711,
+          "p99_ratio": 0.7971732006898774,
+          "rss_ratio": 1.0005486466715434
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 28745159,
+            "p95_ns": 38815428,
+            "p99_ns": 41587882,
+            "min_ns": 27897503,
+            "max_ns": 41888414,
+            "median_absolute_deviation_ns": 745722,
+            "triangles_per_s": 24152658.19194112
+          },
+          "memory": {
+            "vehicles": 24,
+            "profile": 0,
+            "arm": 2,
+            "rss_kib": 249120,
+            "host_result_capacity_bytes": 814464,
+            "vulkan_allocated_bytes": 49994496,
+            "setup_ns": 62346987
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 61915868,
+            "p95_ns": 72263295,
+            "p99_ns": 75048647,
+            "min_ns": 60377185,
+            "max_ns": 82307293,
+            "median_absolute_deviation_ns": 594267,
+            "triangles_per_s": 11213151.368563548
+          },
+          "pack_p50_ns": 2843640,
+          "dispatch_p50_ns": 22702523,
+          "read_p50_ns": 3207064,
+          "device_timestamp_p50_ns": 22289400,
+          "speedup_vs_serial": 0.2955072191460134,
+          "speedup_vs_best_cpu": 0.21395710491634434,
+          "p95_ratio": 4.475185046832413,
+          "p99_ratio": 4.746317792830424,
+          "rss_ratio": 2.8474762253108996
+        }
+      },
+      "oracle_checks": 420728832
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 40,
+        "profile": 0,
+        "triangles": 1157120,
+        "components": 3920,
+        "degenerate": 11520,
+        "input_hash": "2954044568632035842",
+        "output_hash": "7098461051252447397",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 14270997,
+            "p95_ns": 14508916,
+            "p99_ns": 14986734,
+            "min_ns": 14043642,
+            "max_ns": 15061111,
+            "median_absolute_deviation_ns": 70201,
+            "triangles_per_s": 81081931.41656466
+          },
+          "memory": {
+            "vehicles": 40,
+            "profile": 0,
+            "arm": 0,
+            "rss_kib": 142908,
+            "host_result_capacity_bytes": 1366144,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 74813988,
+            "p95_ns": 75584388,
+            "p99_ns": 75945604,
+            "min_ns": 74130562,
+            "max_ns": 76547229,
+            "median_absolute_deviation_ns": 184160,
+            "triangles_per_s": 15466626.374736233
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.6265330305934477,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 8941251,
+            "p95_ns": 9462659,
+            "p99_ns": 9695059,
+            "min_ns": 8241050,
+            "max_ns": 9780939,
+            "median_absolute_deviation_ns": 251657,
+            "triangles_per_s": 129413658.11115246
+          },
+          "memory": {
+            "vehicles": 40,
+            "profile": 0,
+            "arm": 1,
+            "rss_kib": 142912,
+            "host_result_capacity_bytes": 1366144,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 69396267,
+            "p95_ns": 70305169,
+            "p99_ns": 70962547,
+            "min_ns": 68353646,
+            "max_ns": 71230876,
+            "median_absolute_deviation_ns": 240496,
+            "triangles_per_s": 16674095.740625357
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.59608504447532,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.6521961392567164,
+          "p99_ratio": 0.6469093933341313,
+          "rss_ratio": 1.0000279900355473
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 47192284,
+            "p95_ns": 64233922,
+            "p99_ns": 69658839,
+            "min_ns": 46297981,
+            "max_ns": 69698940,
+            "median_absolute_deviation_ns": 543561,
+            "triangles_per_s": 24519262.513337985
+          },
+          "memory": {
+            "vehicles": 40,
+            "profile": 0,
+            "arm": 2,
+            "rss_kib": 337028,
+            "host_result_capacity_bytes": 1366144,
+            "vulkan_allocated_bytes": 83324160,
+            "setup_ns": 62405448
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 107682215,
+            "p95_ns": 124846055,
+            "p99_ns": 130265377,
+            "min_ns": 106653829,
+            "max_ns": 130287781,
+            "median_absolute_deviation_ns": 614146,
+            "triangles_per_s": 10745692.777586345
+          },
+          "pack_p50_ns": 5075984,
+          "dispatch_p50_ns": 36751926,
+          "read_p50_ns": 5334806,
+          "device_timestamp_p50_ns": 36363100,
+          "speedup_vs_serial": 0.30240106624210006,
+          "speedup_vs_best_cpu": 0.18946425648735288,
+          "p95_ratio": 4.4272033830783775,
+          "p99_ratio": 4.6480333206688,
+          "rss_ratio": 2.35835642511266
+        }
+      },
+      "oracle_checks": 701214720
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 64,
+        "profile": 0,
+        "triangles": 1851392,
+        "components": 6272,
+        "degenerate": 18432,
+        "input_hash": "17101978591234616080",
+        "output_hash": "12958152477468130436",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 23061553,
+            "p95_ns": 23508097,
+            "p99_ns": 25000607,
+            "min_ns": 22730477,
+            "max_ns": 25077540,
+            "median_absolute_deviation_ns": 116333,
+            "triangles_per_s": 80280456.39424196
+          },
+          "memory": {
+            "vehicles": 64,
+            "profile": 0,
+            "arm": 0,
+            "rss_kib": 225952,
+            "host_result_capacity_bytes": 2203136,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 120218500,
+            "p95_ns": 121207942,
+            "p99_ns": 124526998,
+            "min_ns": 118441870,
+            "max_ns": 124902621,
+            "median_absolute_deviation_ns": 320963,
+            "triangles_per_s": 15400225.422875848
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.570824349947291,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 13164096,
+            "p95_ns": 13777234,
+            "p99_ns": 15252624,
+            "min_ns": 12548403,
+            "max_ns": 23145909,
+            "median_absolute_deviation_ns": 254347,
+            "triangles_per_s": 140639509.16189003
+          },
+          "memory": {
+            "vehicles": 64,
+            "profile": 0,
+            "arm": 1,
+            "rss_kib": 226124,
+            "host_result_capacity_bytes": 2203136,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 110255724,
+            "p95_ns": 112187087,
+            "p99_ns": 115724578,
+            "min_ns": 108548010,
+            "max_ns": 120175164,
+            "median_absolute_deviation_ns": 357035,
+            "triangles_per_s": 16791799.399004444
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.7518523869774272,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.586063346599259,
+          "p99_ratio": 0.6100901470112305,
+          "rss_ratio": 1.0007612236227164
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 92956976,
+            "p95_ns": 100063861,
+            "p99_ns": 102127613,
+            "min_ns": 87789585,
+            "max_ns": 108787320,
+            "median_absolute_deviation_ns": 886584,
+            "triangles_per_s": 19916654.77586104
+          },
+          "memory": {
+            "vehicles": 64,
+            "profile": 0,
+            "arm": 2,
+            "rss_kib": 468996,
+            "host_result_capacity_bytes": 2203136,
+            "vulkan_allocated_bytes": 133318656,
+            "setup_ns": 62163329
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 190246347,
+            "p95_ns": 197093116,
+            "p99_ns": 199365960,
+            "min_ns": 183879633,
+            "max_ns": 205177742,
+            "median_absolute_deviation_ns": 1267153,
+            "triangles_per_s": 9731550.85075037
+          },
+          "pack_p50_ns": 6806142,
+          "dispatch_p50_ns": 77414831,
+          "read_p50_ns": 8553663,
+          "device_timestamp_p50_ns": 76987400,
+          "speedup_vs_serial": 0.2480884597622883,
+          "speedup_vs_best_cpu": 0.1416149337732329,
+          "p95_ratio": 4.256570023511474,
+          "p99_ratio": 4.085005336070441,
+          "rss_ratio": 2.0756443846480668
+        }
+      },
+      "oracle_checks": 1121943552
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 2,
+        "profile": 1,
+        "triangles": 57856,
+        "components": 196,
+        "degenerate": 576,
+        "input_hash": "9588493656364397476",
+        "output_hash": "564778422089296772",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 657667,
+            "p95_ns": 684918,
+            "p99_ns": 732076,
+            "min_ns": 623682,
+            "max_ns": 939115,
+            "median_absolute_deviation_ns": 8004,
+            "triangles_per_s": 87971572.2394464
+          },
+          "memory": {
+            "vehicles": 2,
+            "profile": 1,
+            "arm": 0,
+            "rss_kib": 19836,
+            "host_result_capacity_bytes": 72480,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 2590310,
+            "p95_ns": 2632591,
+            "p99_ns": 2694035,
+            "min_ns": 2558620,
+            "max_ns": 2867961,
+            "median_absolute_deviation_ns": 11783,
+            "triangles_per_s": 22335550.571167156
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 658789,
+            "p95_ns": 699125,
+            "p99_ns": 779405,
+            "min_ns": 615788,
+            "max_ns": 906895,
+            "median_absolute_deviation_ns": 18214,
+            "triangles_per_s": 87821745.65756258
+          },
+          "memory": {
+            "vehicles": 2,
+            "profile": 1,
+            "arm": 1,
+            "rss_kib": 19836,
+            "host_result_capacity_bytes": 72480,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 2594669,
+            "p95_ns": 2643581,
+            "p99_ns": 2695458,
+            "min_ns": 2533273,
+            "max_ns": 2835331,
+            "median_absolute_deviation_ns": 18875,
+            "triangles_per_s": 22298027.224281788
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 0.9982968750237178,
+          "speedup_vs_best_cpu": 0.9982968750237178,
+          "p95_ratio": 1.0207426290446449,
+          "p99_ratio": 1.064650391489408,
+          "rss_ratio": 1
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 2999540,
+            "p95_ns": 3070583,
+            "p99_ns": 3352483,
+            "min_ns": 2410432,
+            "max_ns": 3648269,
+            "median_absolute_deviation_ns": 67868,
+            "triangles_per_s": 19288290.871266928
+          },
+          "memory": {
+            "vehicles": 2,
+            "profile": 1,
+            "arm": 2,
+            "rss_kib": 128096,
+            "host_result_capacity_bytes": 72480,
+            "vulkan_allocated_bytes": 4166208,
+            "setup_ns": 62209136
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 4926853,
+            "p95_ns": 5006053,
+            "p99_ns": 5280919,
+            "min_ns": 4343106,
+            "max_ns": 5583047,
+            "median_absolute_deviation_ns": 75052,
+            "triangles_per_s": 11742992.940930042
+          },
+          "pack_p50_ns": 111078,
+          "dispatch_p50_ns": 2611250,
+          "read_p50_ns": 266421,
+          "device_timestamp_p50_ns": 2383670,
+          "speedup_vs_serial": 0.2192559525793955,
+          "speedup_vs_best_cpu": 0.2192559525793955,
+          "p95_ratio": 4.483139587512666,
+          "p99_ratio": 4.579419349903562,
+          "rss_ratio": 6.457753579350675
+        }
+      },
+      "oracle_checks": 35060736
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 8,
+        "profile": 1,
+        "triangles": 231424,
+        "components": 784,
+        "degenerate": 2304,
+        "input_hash": "10106282447262627068",
+        "output_hash": "11757910115496094967",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 2675267,
+            "p95_ns": 2966091,
+            "p99_ns": 3108909,
+            "min_ns": 2574918,
+            "max_ns": 3462302,
+            "median_absolute_deviation_ns": 66152,
+            "triangles_per_s": 86505010.52792114
+          },
+          "memory": {
+            "vehicles": 8,
+            "profile": 1,
+            "arm": 0,
+            "rss_kib": 32092,
+            "host_result_capacity_bytes": 273280,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 10439719,
+            "p95_ns": 10743143,
+            "p99_ns": 11167629,
+            "min_ns": 10279623,
+            "max_ns": 11392601,
+            "median_absolute_deviation_ns": 58024,
+            "triangles_per_s": 22167646.46634646
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.9713879025906573,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 2598722,
+            "p95_ns": 2896450,
+            "p99_ns": 2996087,
+            "min_ns": 2296906,
+            "max_ns": 3261987,
+            "median_absolute_deviation_ns": 109215,
+            "triangles_per_s": 89053003.7456873
+          },
+          "memory": {
+            "vehicles": 8,
+            "profile": 1,
+            "arm": 1,
+            "rss_kib": 32148,
+            "host_result_capacity_bytes": 273280,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 10354274,
+            "p95_ns": 10629817,
+            "p99_ns": 11013611,
+            "min_ns": 10071332,
+            "max_ns": 11121853,
+            "median_absolute_deviation_ns": 109926,
+            "triangles_per_s": 22350577.162628688
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.0294548628133366,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.9765209496269669,
+          "p99_ratio": 0.9637100989446781,
+          "rss_ratio": 1.0017449831733765
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 10406471,
+            "p95_ns": 13692983,
+            "p99_ns": 14043080,
+            "min_ns": 9207434,
+            "max_ns": 14098353,
+            "median_absolute_deviation_ns": 1057914,
+            "triangles_per_s": 22238470.65926576
+          },
+          "memory": {
+            "vehicles": 8,
+            "profile": 1,
+            "arm": 2,
+            "rss_kib": 161052,
+            "host_result_capacity_bytes": 273280,
+            "vulkan_allocated_bytes": 16664832,
+            "setup_ns": 62311139
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 18244688,
+            "p95_ns": 21456530,
+            "p99_ns": 21739871,
+            "min_ns": 16944721,
+            "max_ns": 21875153,
+            "median_absolute_deviation_ns": 1164873,
+            "triangles_per_s": 12684459.16970463
+          },
+          "pack_p50_ns": 693464,
+          "dispatch_p50_ns": 8681087,
+          "read_p50_ns": 1088050,
+          "device_timestamp_p50_ns": 8344660,
+          "speedup_vs_serial": 0.25707725510405977,
+          "speedup_vs_best_cpu": 0.24972173563929598,
+          "p95_ratio": 4.616508057237623,
+          "p99_ratio": 4.5170444036798765,
+          "rss_ratio": 5.018446964975695
+        }
+      },
+      "oracle_checks": 140242944
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 16,
+        "profile": 1,
+        "triangles": 462848,
+        "components": 1568,
+        "degenerate": 4608,
+        "input_hash": "3698486417402371203",
+        "output_hash": "16162964342428006466",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 5500170,
+            "p95_ns": 5781419,
+            "p99_ns": 5846661,
+            "min_ns": 5229872,
+            "max_ns": 5877239,
+            "median_absolute_deviation_ns": 160342,
+            "triangles_per_s": 84151580.76932168
+          },
+          "memory": {
+            "vehicles": 16,
+            "profile": 1,
+            "arm": 0,
+            "rss_kib": 59876,
+            "host_result_capacity_bytes": 572928,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 21012580,
+            "p95_ns": 21229668,
+            "p99_ns": 21434826,
+            "min_ns": 20613941,
+            "max_ns": 21502693,
+            "median_absolute_deviation_ns": 121788,
+            "triangles_per_s": 22027185.619281404
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.8691725892108789,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 4780597,
+            "p95_ns": 5223611,
+            "p99_ns": 5260049,
+            "min_ns": 3972218,
+            "max_ns": 5527882,
+            "median_absolute_deviation_ns": 160452,
+            "triangles_per_s": 96818033.39624737
+          },
+          "memory": {
+            "vehicles": 16,
+            "profile": 1,
+            "arm": 1,
+            "rss_kib": 59788,
+            "host_result_capacity_bytes": 572928,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 20230640,
+            "p95_ns": 20655066,
+            "p99_ns": 20927411,
+            "min_ns": 19310782,
+            "max_ns": 21012440,
+            "median_absolute_deviation_ns": 147486,
+            "triangles_per_s": 22878564.395392336
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.1505194853278784,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.9035171123213869,
+          "p99_ratio": 0.8996671775565575,
+          "rss_ratio": 0.9985302959449529
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 19561543,
+            "p95_ns": 26305281,
+            "p99_ns": 27854022,
+            "min_ns": 18435766,
+            "max_ns": 28013100,
+            "median_absolute_deviation_ns": 816424,
+            "triangles_per_s": 23661119.166315254
+          },
+          "memory": {
+            "vehicles": 16,
+            "profile": 1,
+            "arm": 2,
+            "rss_kib": 205372,
+            "host_result_capacity_bytes": 572928,
+            "vulkan_allocated_bytes": 33329664,
+            "setup_ns": 62924294
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 34967033,
+            "p95_ns": 41713185,
+            "p99_ns": 43276544,
+            "min_ns": 33869088,
+            "max_ns": 43376992,
+            "median_absolute_deviation_ns": 769787,
+            "triangles_per_s": 13236696.404867979
+          },
+          "pack_p50_ns": 1653138,
+          "dispatch_p50_ns": 15616787,
+          "read_p50_ns": 2170911,
+          "device_timestamp_p50_ns": 15277900,
+          "speedup_vs_serial": 0.281172604840017,
+          "speedup_vs_best_cpu": 0.24438752096396485,
+          "p95_ratio": 4.549969652779015,
+          "p99_ratio": 4.764090478308901,
+          "rss_ratio": 3.4299552408310507
+        }
+      },
+      "oracle_checks": 280485888
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 24,
+        "profile": 1,
+        "triangles": 694272,
+        "components": 2352,
+        "degenerate": 6912,
+        "input_hash": "3629811790964976723",
+        "output_hash": "1638570552154675926",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 8553700,
+            "p95_ns": 8728838,
+            "p99_ns": 8818314,
+            "min_ns": 8296062,
+            "max_ns": 8865705,
+            "median_absolute_deviation_ns": 82752,
+            "triangles_per_s": 81166278.92023335
+          },
+          "memory": {
+            "vehicles": 24,
+            "profile": 1,
+            "arm": 0,
+            "rss_kib": 87496,
+            "host_result_capacity_bytes": 858496,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 31723497,
+            "p95_ns": 32390921,
+            "p99_ns": 33082478,
+            "min_ns": 31425207,
+            "max_ns": 34143596,
+            "median_absolute_deviation_ns": 87646,
+            "triangles_per_s": 21885103.020010687
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.7384388042601447,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 6316384,
+            "p95_ns": 6978648,
+            "p99_ns": 7159097,
+            "min_ns": 5577236,
+            "max_ns": 7228718,
+            "median_absolute_deviation_ns": 253476,
+            "triangles_per_s": 109916053.23552209
+          },
+          "memory": {
+            "vehicles": 24,
+            "profile": 1,
+            "arm": 1,
+            "rss_kib": 87896,
+            "host_result_capacity_bytes": 858496,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 29491158,
+            "p95_ns": 30301346,
+            "p99_ns": 31080633,
+            "min_ns": 28838458,
+            "max_ns": 32162701,
+            "median_absolute_deviation_ns": 260780,
+            "triangles_per_s": 23541700.193664826
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.3542083571866435,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.7994933575351038,
+          "p99_ratio": 0.8118441915313971,
+          "rss_ratio": 1.0045716375605742
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 28716308,
+            "p95_ns": 32431838,
+            "p99_ns": 35342886,
+            "min_ns": 27938970,
+            "max_ns": 39322952,
+            "median_absolute_deviation_ns": 650210,
+            "triangles_per_s": 24176924.13662648
+          },
+          "memory": {
+            "vehicles": 24,
+            "profile": 1,
+            "arm": 2,
+            "rss_kib": 249152,
+            "host_result_capacity_bytes": 858496,
+            "vulkan_allocated_bytes": 49994496,
+            "setup_ns": 62761376
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 52110460,
+            "p95_ns": 55959822,
+            "p99_ns": 59573751,
+            "min_ns": 51002458,
+            "max_ns": 62433472,
+            "median_absolute_deviation_ns": 862127,
+            "triangles_per_s": 13323083.31187251
+          },
+          "pack_p50_ns": 2897903,
+          "dispatch_p50_ns": 22485932,
+          "read_p50_ns": 3248361,
+          "device_timestamp_p50_ns": 22077600,
+          "speedup_vs_serial": 0.2978690714697725,
+          "speedup_vs_best_cpu": 0.2199580809622184,
+          "p95_ratio": 3.715481717039542,
+          "p99_ratio": 4.007896067207405,
+          "rss_ratio": 2.847581603730456
+        }
+      },
+      "oracle_checks": 420728832
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 40,
+        "profile": 1,
+        "triangles": 1157120,
+        "components": 3920,
+        "degenerate": 11520,
+        "input_hash": "2954044568632035842",
+        "output_hash": "7098461051252447397",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 14456448,
+            "p95_ns": 14750931,
+            "p99_ns": 16262149,
+            "min_ns": 14168324,
+            "max_ns": 21273259,
+            "median_absolute_deviation_ns": 79392,
+            "triangles_per_s": 80041791.73196624
+          },
+          "memory": {
+            "vehicles": 40,
+            "profile": 1,
+            "arm": 0,
+            "rss_kib": 143032,
+            "host_result_capacity_bytes": 1446016,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 53029078,
+            "p95_ns": 53856833,
+            "p99_ns": 55866029,
+            "min_ns": 52583321,
+            "max_ns": 61597274,
+            "median_absolute_deviation_ns": 120045,
+            "triangles_per_s": 21820481.208441906
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.6491014943643141,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 9383702,
+            "p95_ns": 10011236,
+            "p99_ns": 11226212,
+            "min_ns": 8278186,
+            "max_ns": 16151662,
+            "median_absolute_deviation_ns": 268854,
+            "triangles_per_s": 123311673.7935625
+          },
+          "memory": {
+            "vehicles": 40,
+            "profile": 1,
+            "arm": 1,
+            "rss_kib": 143240,
+            "host_result_capacity_bytes": 1446016,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 47989229,
+            "p95_ns": 49046235,
+            "p99_ns": 50798118,
+            "min_ns": 46880284,
+            "max_ns": 54693104,
+            "median_absolute_deviation_ns": 304260,
+            "triangles_per_s": 24112077.316349465
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.540591122778622,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.6786850267281435,
+          "p99_ratio": 0.6903277051513917,
+          "rss_ratio": 1.0014542200346777
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 47139135,
+            "p95_ns": 57010723,
+            "p99_ns": 65067923,
+            "min_ns": 46501305,
+            "max_ns": 70054445,
+            "median_absolute_deviation_ns": 359060,
+            "triangles_per_s": 24546907.786916327
+          },
+          "memory": {
+            "vehicles": 40,
+            "profile": 1,
+            "arm": 2,
+            "rss_kib": 337096,
+            "host_result_capacity_bytes": 1446016,
+            "vulkan_allocated_bytes": 83324160,
+            "setup_ns": 62399350
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 85762838,
+            "p95_ns": 96447319,
+            "p99_ns": 103492275,
+            "min_ns": 85003943,
+            "max_ns": 108557851,
+            "median_absolute_deviation_ns": 440024,
+            "triangles_per_s": 13492090.82843084
+          },
+          "pack_p50_ns": 5187746,
+          "dispatch_p50_ns": 36495153,
+          "read_p50_ns": 5414691,
+          "device_timestamp_p50_ns": 36096400,
+          "speedup_vs_serial": 0.3066761407480218,
+          "speedup_vs_best_cpu": 0.19906394124542168,
+          "p95_ratio": 3.8648898161072003,
+          "p99_ratio": 4.001188465312918,
+          "rss_ratio": 2.3567872923541584
+        }
+      },
+      "oracle_checks": 701214720
+    },
+    {
+      "status": "PASS",
+      "inventory": {
+        "vehicles": 64,
+        "profile": 1,
+        "triangles": 1851392,
+        "components": 6272,
+        "degenerate": 18432,
+        "input_hash": "17101978591234616080",
+        "output_hash": "12958152477468130436",
+        "changed_rounds": 101
+      },
+      "arms": {
+        "cpu_serial": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 23106700,
+            "p95_ns": 23411010,
+            "p99_ns": 23893188,
+            "min_ns": 22692892,
+            "max_ns": 28227565,
+            "median_absolute_deviation_ns": 126629,
+            "triangles_per_s": 80123600.5141366
+          },
+          "memory": {
+            "vehicles": 64,
+            "profile": 1,
+            "arm": 0,
+            "rss_kib": 226060,
+            "host_result_capacity_bytes": 2306304,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 84828687,
+            "p95_ns": 85587564,
+            "p99_ns": 88304459,
+            "min_ns": 84320394,
+            "max_ns": 89917612,
+            "median_absolute_deviation_ns": 195932,
+            "triangles_per_s": 21825069.62532616
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1,
+          "speedup_vs_best_cpu": 0.5910953965732882,
+          "p95_ratio": 1,
+          "p99_ratio": 1,
+          "rss_ratio": 1
+        },
+        "cpu_static_fresh_threads": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 13658264,
+            "p95_ns": 14292906,
+            "p99_ns": 14451901,
+            "min_ns": 12888428,
+            "max_ns": 14623937,
+            "median_absolute_deviation_ns": 304210,
+            "triangles_per_s": 135551048.0687736
+          },
+          "memory": {
+            "vehicles": 64,
+            "profile": 1,
+            "arm": 1,
+            "rss_kib": 226424,
+            "host_result_capacity_bytes": 2306304,
+            "vulkan_allocated_bytes": 0,
+            "setup_ns": 0
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 75419042,
+            "p95_ns": 76102606,
+            "p99_ns": 78561889,
+            "min_ns": 74552739,
+            "max_ns": 78775341,
+            "median_absolute_deviation_ns": 286012,
+            "triangles_per_s": 24548071.029594887
+          },
+          "pack_p50_ns": 0,
+          "dispatch_p50_ns": 0,
+          "read_p50_ns": 0,
+          "device_timestamp_p50_ns": null,
+          "speedup_vs_serial": 1.6917742986956468,
+          "speedup_vs_best_cpu": 1,
+          "p95_ratio": 0.6105206909056893,
+          "p99_ratio": 0.6048544463802821,
+          "rss_ratio": 1.001610191984429
+        },
+        "vulkan_mapped": {
+          "stats": {
+            "samples": 101,
+            "p50_ns": 94486529,
+            "p95_ns": 101068665,
+            "p99_ns": 109435468,
+            "min_ns": 91724589,
+            "max_ns": 109561293,
+            "median_absolute_deviation_ns": 903087,
+            "triangles_per_s": 19594242.899958786
+          },
+          "memory": {
+            "vehicles": 64,
+            "profile": 1,
+            "arm": 2,
+            "rss_kib": 469364,
+            "host_result_capacity_bytes": 2306304,
+            "vulkan_allocated_bytes": 133318656,
+            "setup_ns": 62152369
+          },
+          "combined": {
+            "samples": 101,
+            "p50_ns": 156165099,
+            "p95_ns": 163048533,
+            "p99_ns": 171155454,
+            "min_ns": 153447972,
+            "max_ns": 171186589,
+            "median_absolute_deviation_ns": 911376,
+            "triangles_per_s": 11855350.599175813
+          },
+          "pack_p50_ns": 7805440,
+          "dispatch_p50_ns": 77262993,
+          "read_p50_ns": 8703998,
+          "device_timestamp_p50_ns": 76844000,
+          "speedup_vs_serial": 0.24455020461170712,
+          "speedup_vs_best_cpu": 0.14455250017703583,
+          "p95_ratio": 4.317142447079387,
+          "p99_ratio": 4.5801953259648736,
+          "rss_ratio": 2.076280633460143
+        }
+      },
+      "oracle_checks": 1121943552
+    }
+  ]
+}

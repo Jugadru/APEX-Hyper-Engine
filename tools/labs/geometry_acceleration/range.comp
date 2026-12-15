@@ -1,0 +1,20 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+layout(local_size_x=128) in;
+layout(std430,binding=0) readonly buffer Bounds { double boxes[]; };
+layout(std430,binding=1) readonly buffer Queries { double queries[]; };
+layout(std430,binding=2) writeonly buffer Flags { uint flags[]; };
+layout(push_constant) uniform Params { uint faces; uint cars; uint total; } p;
+void main(){
+ uint id=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*128u+gl_LocalInvocationID.x;
+ if(id>=p.total)return;
+ uint query_id=id/p.faces, car=query_id/6u;
+ uint box_id=car*p.faces+id%p.faces;
+ bool hit=true;
+ for(uint k=0u;k<3u;++k){
+  precise double a=boxes[box_id*6u+k]-queries[query_id*6u+k+3u];
+  precise double b=queries[query_id*6u+k]-boxes[box_id*6u+k+3u];
+  if(a>1.0e-7LF||b>1.0e-7LF)hit=false;
+ }
+ flags[id]=hit?1u:0u;
+}
