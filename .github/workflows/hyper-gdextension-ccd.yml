@@ -486,6 +486,29 @@ jobs:
           assert len(summary)==1 and all(summary[0][k]==v for k,v in dict(status="PASS",cases=37,total=30962679808,culled=30962628854,candidates=50954,repeat_reused=2140672).items())
           (p/"original-bridge-result.json").write_text(json.dumps(dict(summary=summary[0],rows=rows),indent=2)+"\n")
           PY
+      - name: Consume real committed preview impacts without sporting state mutation
+        run: |
+          set -euo pipefail
+          export XDG_DATA_HOME="$RUNNER_TEMP/apex-impact-observer-user"
+          export APEX_IMPACT_EXPORT="$RUNNER_TEMP/apex-impact-traces.json"
+          mkdir -p "$XDG_DATA_HOME"
+          # Use an isolated test script; no production solver or asset changes.
+          cp tools/labs/gdextension_ccd/impact_export.gd game/tests/hyper2/impact_export.gd
+          trap 'rm -f game/tests/hyper2/impact_export.gd' EXIT
+          timeout 180s godot --headless --path game --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/hyper2/impact_export.gd 2>&1 | tee ci-results/gde/impact-export.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|^ERROR:|APEX_IMPACT_EXPORT_FAIL' ci-results/gde/impact-export.log; then exit 1; fi
+          python3 -m py_compile tools/labs/gdextension_ccd/impact_ledger.py
+          timeout 90s python3 tools/labs/gdextension_ccd/impact_ledger.py "$APEX_IMPACT_EXPORT" ci-results/gde/original-export.log ci-results/gde/impact-ledger.json | tee ci-results/gde/impact-ledger.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("ci-results/gde")
+          rows=[json.loads(x.split(" ",1)[1]) for x in (p/"impact-export.log").read_text().splitlines() if x.startswith("APEX_IMPACT_EXPORT ")]
+          assert len(rows)==1 and all(rows[0][k]==v for k,v in dict(status="PASS",climates=2,ticks=60,actors_per_tick=24,read_only=True,repeat=True).items())
+          report=json.loads((p/"impact-result.json").read_text())
+          assert all(report[k]==v for k,v in dict(status="PASS",ticks=60,pair_impulses=37,dry=19,wet=18,source_unchanged=True,repeat=True,geometry_identity=True,invalid_inputs=2).items())
+          assert report["event_groups"]>0 and report["max_velocity_trace_error_mm_s"]<=1e-6 and report["max_event_energy_error_j"]<=1e-5
+          PY
       - name: Independent articulated oracle on two original full mesh exports
         run: |
           set -euo pipefail
