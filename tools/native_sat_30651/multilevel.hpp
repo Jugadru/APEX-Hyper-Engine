@@ -1,9 +1,30 @@
 #pragma once
 #include "refit.hpp"
 #include <optional>
+#include <atomic>
 // Precomputed conservative boxes only. Group membership never changes on refit.
 // Requires the homologated BVH types and operations from bvh.cpp.
 namespace apex_multi {
+// Optional strict shared budget for parallel read-only traversal.
+// Reservations never exceed either cap. No cancellation depends on task order;
+// callers discard all partial results if any reservation fails.
+struct SharedBudget {
+ const std::uint64_t visit_cap,pair_cap;
+ std::atomic<std::uint64_t> visits{0},pairs{0};
+ std::atomic<bool> stopped{false};
+ SharedBudget(std::uint64_t v,std::uint64_t p):visit_cap(v),pair_cap(p){}
+ bool reserve(std::atomic<std::uint64_t>& counter,std::uint64_t cap){
+  if(stopped.load(std::memory_order_relaxed))return false;
+  auto n=counter.load(std::memory_order_relaxed);
+  while(n<cap){
+   if(counter.compare_exchange_weak(n,n+1,std::memory_order_relaxed))return true;
+  }
+  stopped.store(true,std::memory_order_relaxed);return false;
+ }
+ bool visit(){return reserve(visits,visit_cap);}
+ bool pair(){return reserve(pairs,pair_cap);}
+};
+
 struct Group {
  std::vector<int> ids;
  std::vector<Box> boxes;
@@ -23,10 +44,10 @@ class Forest {
  }
  // One shared visit budget for both hierarchy levels. No partial candidates on failure.
  template<class Cull,class Hit>
- static bool walk(const Tree& a,const Tree& b,const std::vector<Box>& aa,const std::vector<Box>& bb,std::uint64_t& visits,std::uint64_t cap,Cull cull,Hit hit){
+ static bool walk(const Tree& a,const Tree& b,const std::vector<Box>& aa,const std::vector<Box>& bb,std::uint64_t& visits,std::uint64_t cap,Cull cull,Hit hit,SharedBudget* shared=nullptr){
   std::vector<Pair> stack{{0,0}};
   while(!stack.empty()){
-   if(visits>=cap)return false;
+   if(visits>=cap||(shared&&!shared->visit()))return false;
    auto p=stack.back();stack.pop_back();++visits;
    const auto& l=a.nodes[p.first];const auto& r=b.nodes[p.second];
    if(!overlap(l.box,r.box)){cull(l,r);continue;}
@@ -65,7 +86,7 @@ class Forest {
   if(stats.top_changed){bounds=std::move(next_bounds);top->nodes=std::move(top_nodes);}
   report=stats;return true;
  }
- Result candidates(const Forest& b,int limit=100000,std::uint64_t cap=max_visits)const{
+ Result candidates(const Forest& b,int limit=100000,std::uint64_t cap=max_visits,SharedBudget* shared=nullptr)const{
   if(!top||!b.top||limit<1||limit>1000000||cap<1||cap>max_visits)return {INVALID};
   Result result{COMPLETE};result.total=static_cast<std::uint64_t>(count)*b.count;
   std::uint64_t covered=0;
@@ -75,11 +96,11 @@ class Forest {
    covered+=static_cast<std::uint64_t>(a.ids.size())*h.ids.size();
    auto reject=[&](const Node& l,const Node& r){result.culled+=static_cast<std::uint64_t>(l.count)*r.count;};
    auto leaf_hit=[&](int x,int y,bool ov){++result.checks;if(!ov){++result.culled;return true;}
-    if(result.pairs.size()>=static_cast<std::size_t>(limit))return false;
+    if(result.pairs.size()>=static_cast<std::size_t>(limit)||(shared&&!shared->pair()))return false;
     result.pairs.emplace_back(a.ids[x],h.ids[y]);return true;};
-   return walk(a.tree,h.tree,a.boxes,h.boxes,result.visits,cap,reject,leaf_hit);
+   return walk(a.tree,h.tree,a.boxes,h.boxes,result.visits,cap,reject,leaf_hit,shared);
   };
-  if(!walk(*top,*b.top,bounds,b.bounds,result.visits,cap,[](const Node&,const Node&){},group_hit))return {BUDGET_EXCEEDED,0,0,0,result.visits};
+  if(!walk(*top,*b.top,bounds,b.bounds,result.visits,cap,[](const Node&,const Node&){},group_hit,shared))return {BUDGET_EXCEEDED,0,0,0,result.visits};
   if(covered>result.total||result.culled+result.pairs.size()!=covered)return {ACCOUNTING_ERROR};
   result.culled+=result.total-covered;
   std::sort(result.pairs.begin(),result.pairs.end());

@@ -23,17 +23,20 @@ bool prepare_mesh(const std::vector<T>& a,bool allow,double& radius){
 }
 Box unite(const Box& a,const Box& b){Box r;for(int i=0;i<3;++i){r[i]=std::min(a[i],b[i]);r[i+3]=std::max(a[i+3],b[i+3]);}return r;}
 bool overlap(const Box& a,const Box& b){for(int i=0;i<3;++i)if(a[i]-b[i+3]>guard||b[i]-a[i+3]>guard)return false;return true;}
-std::vector<Box> swept(const std::vector<T>& points,V o,V v,V acc,V w,double duration){
+std::vector<Box> swept_range(const T* points,std::size_t count,V o,V v,V acc,V w,double duration){
  double mid=duration*0.5;
  V center=add(o,mul(add(v,mul(acc,0.5*mid)),mid)),end_v=add(v,mul(acc,duration));
- double rate=norm(w);std::vector<Box> boxes;boxes.reserve(points.size());
- for(const T& t:points){
+ double rate=norm(w);std::vector<Box> boxes;boxes.reserve(count);
+ for(std::size_t k=0;k<count;++k){const T& t=points[k];
   double rotation_pad=radius_t(t)*rate*mid;Box box{inf,inf,inf,-inf,-inf,-inf};
   for(V p:rotate(t,w,mid)){V q=add(p,center);for(int i=0;i<3;++i){box[i]=std::min(box[i],q[i]);box[i+3]=std::max(box[i+3],q[i]);}}
   for(int i=0;i<3;++i){double pad=rotation_pad+std::max(std::abs(v[i]),std::abs(end_v[i]))*mid+guard;box[i]-=pad;box[i+3]+=pad;}
   boxes.push_back(box);
  }
  return boxes;
+}
+std::vector<Box> swept(const std::vector<T>& points,V o,V v,V acc,V w,double duration){
+ return swept_range(points.data(),points.size(),o,v,acc,w,duration);
 }
 struct Node{Box box;int count,left=-1,right=-1;std::vector<int> ids;};
 struct Tree{
