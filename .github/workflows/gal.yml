@@ -404,6 +404,9 @@ jobs:
           lib=$(find gal-r5-build -type f \( -name 'libgal14_trig.so' -o -name 'libgal14_trig.dylib' -o -name 'gal14_trig.dll' -o -name 'libgal14_trig.dll' \) -print -quit)
           test -n "$lib"
           "$py" "$src/audit.py" "$lib" | tee ci-results/r5/math.json
+          probe=$(find gal-r5-build -type f \( -name gal_r5_geometry -o -name gal_r5_geometry.exe \) -print -quit)
+          test -n "$probe"
+          "$probe" | tee ci-results/r5/geometry.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
